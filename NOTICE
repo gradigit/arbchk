@@ -9,7 +9,7 @@ Version 2.0. See LICENSE for the full text.
 
 Third-party code and notices retain their own terms. See
 third_party/NOTICES.txt (NOTICES.txt beside this file in a native install).
-The IXWebSocket patch carries its own notice. Market data, exchange content,
+The IXWebSocket patches carry their own notices. Market data, exchange content,
 and exchange names and marks remain subject to their respective terms.
 
 This software uses the GNU MP Library (GMP), including its C++ interface.

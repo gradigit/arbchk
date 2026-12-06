@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(arbitrage_checker VERSION 1.10.1 LANGUAGES C CXX)
+project(arbitrage_checker VERSION 1.10.2 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -79,16 +79,20 @@ if(BUILD_TESTING)
   if(UNIX)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_test(NAME cli-live-selection COMMAND "${Python3_EXECUTABLE}"
-             "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/live_selection.py" $<TARGET_FILE:arb-check>)
+             "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/live_selection.py" --offline
+             WORKING_DIRECTORY "$<TARGET_FILE_DIR:arb-check>")
     add_test(NAME cli-diagnostics COMMAND "${Python3_EXECUTABLE}"
-             "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/cli_diagnostics.py" $<TARGET_FILE:arb-check>)
+             "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/cli_diagnostics.py" --offline
+             WORKING_DIRECTORY "$<TARGET_FILE_DIR:arb-check>")
     add_test(NAME live-verifier COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/live_events_test.py")
+    add_test(NAME tui-pty-parser COMMAND "${Python3_EXECUTABLE}"
+             "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/tui_pty_test.py")
     set_tests_properties(cli-live-selection PROPERTIES TIMEOUT 30)
     add_executable(arb-tui-fixture native/tests/tui_fixture.cpp)
     target_link_libraries(arb-tui-fixture PRIVATE arbcore)
-    add_test(NAME tui-pty COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/tui_pty.py"
-             $<TARGET_FILE:arb-tui-fixture>)
+    add_test(NAME tui-pty COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/tui_pty.py" --offline
+             WORKING_DIRECTORY "$<TARGET_FILE_DIR:arb-tui-fixture>")
     set_tests_properties(tui-pty PROPERTIES TIMEOUT 35)
   endif()
   add_executable(arb-bench native/tests/bench.cpp)

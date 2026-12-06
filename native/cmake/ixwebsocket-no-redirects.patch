@@ -1,0 +1,129 @@
+IXWebSocket redirect rejection patch by the arbchk contributors.
+Modifies IXWebSocketTransport.cpp to reject all HTTP 3xx upgrade responses.
+The patch is distributed under the BSD 3-Clause License for IXWebSocket.
+Upstream file copyright (c) 2017-2019 Machine Zone, Inc. All rights reserved.
+The file retains its MIT notice for easywsclient (c) 2012, 2013 <dhbaird@gmail.com>.
+Patch copyright (c) 2026 the arbchk contributors.
+See third_party/NOTICES.txt for the license texts.
+
+--- a/ixwebsocket/IXWebSocketTransport.cpp
++++ b/ixwebsocket/IXWebSocketTransport.cpp
+@@ -122,2 +122,6 @@
+-        std::string remoteUrl(url);
+-        WebSocketHttpHeaders requestHeaders(headers);
++        if (!UrlParser::parse(url, protocol, host, path, query, port))
++        {
++            std::stringstream ss;
++            ss << "Could not parse url: '" << url << "'";
++            return WebSocketInitResult(false, 0, ss.str());
++        }
+@@ -126,2 +130,6 @@
+-        WebSocketInitResult result;
+-        const int maxRedirections = 10;
++        std::string errorMsg;
++        const bool tls = protocol == "wss";
++        _socket = alreadyConnected
++                      ? std::move(connectedSocket)
++                      : createSocket(tls, -1, errorMsg, _socketTLSOptions, _proxyOptions);
++        _perMessageDeflate = ix::make_unique<WebSocketPerMessageDeflate>();
+@@ -129 +137 @@
+-        for (int i = 0; i < maxRedirections; ++i)
++        if (!_socket)
+@@ -131,6 +139,2 @@
+-            if (!UrlParser::parse(remoteUrl, protocol, host, path, query, port))
+-            {
+-                std::stringstream ss;
+-                ss << "Could not parse url: '" << url << "'";
+-                return WebSocketInitResult(false, 0, ss.str());
+-            }
++            return WebSocketInitResult(false, 0, errorMsg);
++        }
+@@ -138,6 +142,14 @@
+-            std::string errorMsg;
+-            bool tls = protocol == "wss";
+-            _socket = alreadyConnected
+-                          ? std::move(connectedSocket)
+-                          : createSocket(tls, -1, errorMsg, _socketTLSOptions, _proxyOptions);
+-            _perMessageDeflate = ix::make_unique<WebSocketPerMessageDeflate>();
++        WebSocketHandshake webSocketHandshake(_requestInitCancellation,
++                                              _socket,
++                                              _perMessageDeflate,
++                                              _perMessageDeflateOptions,
++                                              _enablePerMessageDeflate);
++        auto result = webSocketHandshake.clientHandshake(url,
++                                                         headers,
++                                                         protocol,
++                                                         host,
++                                                         path,
++                                                         port,
++                                                         timeoutSecs,
++                                                         disabledDefaultHeaders,
++                                                         alreadyConnected);
+@@ -145,10 +157,5 @@
+-            if (!_socket)
+-            {
+-                return WebSocketInitResult(false, 0, errorMsg);
+-            }
+-
+-            WebSocketHandshake webSocketHandshake(_requestInitCancellation,
+-                                                  _socket,
+-                                                  _perMessageDeflate,
+-                                                  _perMessageDeflateOptions,
+-                                                  _enablePerMessageDeflate);
++        if (result.http_status >= 300 && result.http_status < 400)
++        {
++            _socket.reset();
++            return WebSocketInitResult(false, result.http_status, "WebSocket redirects are disabled");
++        }
+@@ -156,41 +163,3 @@
+-            result = webSocketHandshake.clientHandshake(remoteUrl,
+-                                                        requestHeaders,
+-                                                        protocol,
+-                                                        host,
+-                                                        path,
+-                                                        port,
+-                                                        timeoutSecs,
+-                                                        disabledDefaultHeaders,
+-                                                        alreadyConnected);
+-
+-            if (!alreadyConnected && result.http_status >= 300 && result.http_status < 400)
+-            {
+-                auto it = result.headers.find("Location");
+-                if (it == result.headers.end())
+-                {
+-                    std::stringstream ss;
+-                    ss << "Missing Location Header for HTTP Redirect response. "
+-                       << "Rejecting connection to " << url << ", status: " << result.http_status;
+-                    result.errorStr = ss.str();
+-                    break;
+-                }
+-
+-                if (!UrlParser::isSameOrigin(remoteUrl, it->second))
+-                {
+-                    requestHeaders.erase("Authorization");
+-                    requestHeaders.erase("Cookie");
+-                }
+-                remoteUrl = it->second;
+-                continue;
+-            }
+-
+-            if (result.success)
+-            {
+-                setReadyState(ReadyState::OPEN);
+-            }
+-            else if (alreadyConnected)
+-            {
+-                // An unsuccessful upgrade cannot return to HTTP or reconnect implicitly.
+-                _socket.reset();
+-            }
+-            return result;
++        if (result.success)
++        {
++            setReadyState(ReadyState::OPEN);
+@@ -198 +167,5 @@
+-
++        else if (alreadyConnected)
++        {
++            // An unsuccessful upgrade cannot return to HTTP or reconnect implicitly.
++            _socket.reset();
++        }

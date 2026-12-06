@@ -4,14 +4,16 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cwchar>
 #include <cwctype>
+#include <fcntl.h>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <locale.h>
+#include <random>
 #include <set>
+#include <sys/stat.h>
 #include <system_error>
 #include <utility>
 #include <unistd.h>
@@ -21,12 +23,13 @@ namespace {
 namespace fs = std::filesystem;
 constexpr int workspace_version = 1;
 constexpr size_t config_limit = 64 * 1024, ticker_limit = 128, decimal_limit = 150;
+constexpr char workspace_name[] = "workspace.json";
 
-fs::path workspace_file() {
+fs::path workspace_config_home() {
     if (const char *xdg = std::getenv("XDG_CONFIG_HOME"); xdg && fs::path(xdg).is_absolute())
-        return fs::path(xdg) / "arbchk/workspace.json";
+        return fs::path(xdg);
     if (const char *home = std::getenv("HOME"); home && fs::path(home).is_absolute())
-        return fs::path(home) / ".config/arbchk/workspace.json";
+        return fs::path(home) / ".config";
     throw std::runtime_error("No absolute XDG_CONFIG_HOME or HOME is set");
 }
 
@@ -72,15 +75,124 @@ string venue_quote(const TuiWorkspaceState &state, const string &venue) {
     throw std::system_error(errno, std::generic_category(), action);
 }
 
-void write_workspace(const fs::path &path, std::string_view payload) {
-    fs::create_directories(path.parent_path());
-    string temp = path.string() + ".XXXXXX";
-    int fd = mkstemp(temp.data());
-    if (fd < 0)
+struct Descriptor {
+    explicit Descriptor(int value) : fd(value) {}
+    Descriptor(const Descriptor &) = delete;
+    Descriptor &operator=(const Descriptor &) = delete;
+    ~Descriptor() {
+        reset(-1);
+    }
+    void reset(int value) {
+        if (fd >= 0)
+            ::close(fd);
+        fd = value;
+    }
+    int fd;
+};
+
+#if defined(O_SEARCH)
+constexpr int directory_access = O_SEARCH;
+#elif defined(O_PATH)
+constexpr int directory_access = O_PATH;
+#else
+constexpr int directory_access = O_RDONLY;
+#endif
+constexpr int directory_flags = directory_access | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+
+int open_directory(int parent, const char *name, bool create) {
+    int fd = ::openat(parent, name, directory_flags);
+    if (fd < 0 && errno == ENOENT && create) {
+        if (::mkdirat(parent, name, 0700) < 0 && errno != EEXIST)
+            file_error("Create workspace directory");
+        fd = ::openat(parent, name, directory_flags);
+    }
+    if (fd < 0 && (create || errno != ENOENT))
+        file_error("Open workspace directory");
+    return fd;
+}
+
+Descriptor workspace_directory(bool create) {
+    const auto configured = workspace_config_home();
+    for (const auto &part : configured.relative_path())
+        if (part == "..")
+            throw std::runtime_error("Workspace configuration path contains parent traversal");
+
+    // The configured base can intentionally use aliases, including macOS /var and /tmp.
+    // Reopen its resolved components by descriptor and keep the app directory separate.
+    std::error_code error;
+    const auto base = fs::weakly_canonical(configured, error);
+    if (error)
+        throw std::system_error(error, "Resolve workspace configuration directory");
+    Descriptor directory(::open("/", directory_flags));
+    if (directory.fd < 0)
+        file_error("Open filesystem root");
+    for (const auto &part : base.relative_path()) {
+        const auto &name = part.native();
+        if (name.empty() || name == ".")
+            continue;
+        if (name == ".." || name.find('/') != string::npos)
+            throw std::runtime_error("Invalid workspace configuration directory component");
+        directory.reset(open_directory(directory.fd, name.c_str(), create));
+        if (directory.fd < 0)
+            return Descriptor(-1);
+    }
+    return Descriptor(open_directory(directory.fd, "arbchk", create));
+}
+
+std::optional<string> read_workspace() {
+    const auto directory = workspace_directory(false);
+    if (directory.fd < 0)
+        return {};
+    const Descriptor file(::openat(directory.fd, workspace_name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
+    if (file.fd < 0) {
+        if (errno == ENOENT)
+            return {};
+        file_error("Open workspace file");
+    }
+    struct stat info{};
+    if (::fstat(file.fd, &info) < 0)
+        file_error("Inspect workspace file");
+    if (!S_ISREG(info.st_mode))
+        throw std::runtime_error("Expected a regular workspace file");
+    if (info.st_size <= 0 || info.st_size > static_cast<off_t>(config_limit))
+        throw std::runtime_error("Workspace file is empty or too large");
+
+    string data(config_limit + 1, '\0');
+    size_t used = 0;
+    while (used < data.size()) {
+        const auto n = ::read(file.fd, data.data() + used, data.size() - used);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0)
+            file_error("Read workspace file");
+        if (n == 0)
+            break;
+        used += static_cast<size_t>(n);
+    }
+    if (used == 0 || used > config_limit)
+        throw std::runtime_error("Workspace file is empty or too large");
+    data.resize(used);
+    return data;
+}
+
+void write_workspace(std::string_view payload) {
+    const auto directory = workspace_directory(true);
+    std::random_device random;
+    string temp;
+    Descriptor file(-1);
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        temp = ".workspace." + std::to_string(random()) + "." + std::to_string(random());
+        file.reset(::openat(directory.fd, temp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+        if (file.fd >= 0)
+            break;
+        if (errno != EEXIST)
+            file_error("Create temporary workspace");
+    }
+    if (file.fd < 0)
         file_error("Create temporary workspace");
     try {
         while (!payload.empty()) {
-            const auto n = write(fd, payload.data(), payload.size());
+            const auto n = ::write(file.fd, payload.data(), payload.size());
             if (n < 0 && errno == EINTR)
                 continue;
             if (n < 0)
@@ -89,17 +201,22 @@ void write_workspace(const fs::path &path, std::string_view payload) {
                 throw std::runtime_error("Workspace write ended early");
             payload.remove_prefix(static_cast<size_t>(n));
         }
-        if (fsync(fd) < 0)
+        if (::fsync(file.fd) < 0)
             file_error("Sync workspace");
-        const auto closing = std::exchange(fd, -1);
-        if (close(closing) < 0)
+        if (::close(std::exchange(file.fd, -1)) < 0)
             file_error("Close workspace");
-        if (rename(temp.c_str(), path.c_str()) < 0)
+
+        struct stat info{};
+        if (::fstatat(directory.fd, workspace_name, &info, AT_SYMLINK_NOFOLLOW) == 0) {
+            if (!S_ISREG(info.st_mode))
+                throw std::runtime_error("Expected a regular workspace file");
+        } else if (errno != ENOENT) {
+            file_error("Inspect workspace file");
+        }
+        if (::renameat(directory.fd, temp.c_str(), directory.fd, workspace_name) < 0)
             file_error("Replace workspace");
     } catch (...) {
-        if (fd >= 0)
-            close(fd);
-        unlink(temp.c_str());
+        ::unlinkat(directory.fd, temp.c_str(), 0);
         throw;
     }
 }
@@ -107,19 +224,10 @@ void write_workspace(const fs::path &path, std::string_view payload) {
 
 TuiWorkspaceLoad load_tui_workspace() {
     try {
-        const auto path = workspace_file();
-        if (!fs::exists(path))
+        const auto data = read_workspace();
+        if (!data)
             return {};
-        if (!fs::is_regular_file(path))
-            throw std::runtime_error("Expected a regular workspace file");
-        std::ifstream file(path, std::ios::ate | std::ios::binary);
-        const auto n = file.tellg();
-        if (n <= 0 || static_cast<std::uintmax_t>(n) > config_limit)
-            throw std::runtime_error("Workspace file is empty, unreadable or too large");
-        string data(static_cast<size_t>(n), '\0');
-        if (!file.seekg(0).read(data.data(), n))
-            throw std::runtime_error("Cannot read workspace file");
-        const auto doc = Json::parse(data, nullptr, false);
+        const auto doc = Json::parse(*data, nullptr, false);
         if (!doc.is_object() || doc.value("version", 0) != workspace_version)
             throw std::runtime_error("Unsupported or malformed workspace file");
         TuiWorkspaceState state;
@@ -421,7 +529,7 @@ void save_tui_workspace(const TuiWorkspaceState &state) {
     auto payload = doc.dump(2) + '\n';
     if (payload.size() > config_limit)
         throw std::invalid_argument("Workspace exceeds the file size limit");
-    write_workspace(workspace_file(), payload);
+    write_workspace(payload);
 }
 
 WorkspaceEditor::WorkspaceEditor(const TuiWorkspaceState &state, const TuiWorkspaceOptions &options,

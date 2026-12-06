@@ -102,12 +102,12 @@ def levels(rows, bids, limit):
     return parsed
 
 
-def sample(command, seconds, spool):
+def sample(binary, command, seconds, spool):
     # Timestamp lines before parsing or walking any depth. Keep verifier CPU work
     # out of the reported local socket-callback to stdout-reader interval.
     with (
         tempfile.TemporaryFile() as errors,
-        subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors) as process,
+        subprocess.Popen(command, executable=binary, stdout=subprocess.PIPE, stderr=errors) as process,
     ):
         watchdog = threading.Timer(seconds + 20, process.kill)
         watchdog.start()
@@ -867,7 +867,7 @@ def main():
     output = {"started_utc": datetime.now(UTC).isoformat(), "command": command}
     try:
         with args.capture.open("x+b") if args.capture else tempfile.TemporaryFile() as capture:
-            rc, stderr = sample(command, args.seconds, capture)
+            rc, stderr = sample(binary, command, args.seconds, capture)
             output.update(stderr=stderr, sampled_utc=datetime.now(UTC).isoformat())
             capture.seek(0)
             for i, record in enumerate(capture, start=1):

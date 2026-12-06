@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "arbitrage-checker"
-version = "1.10.1"
+version = "1.10.2"
 description = "C++ cross-exchange market scanner, streaming CLI, live terminal and agent skills."
 readme = "README.md"
 requires-python = ">=3.11"

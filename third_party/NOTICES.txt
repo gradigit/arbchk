@@ -80,12 +80,15 @@ https://github.com/machinezone/IXWebSocket/tree/3d9c87b546f2eb9ac42f4f5d213ea0f1
 
 IXSocketConnect.cpp by Benjamin Sergeant is modified in the POSIX build by
 the arbchk contributors' TCP address fallback patch at
-native/cmake/ixwebsocket-address-race.patch. The patch is distributed under
-the following BSD 3-Clause License and carries the upstream copyright.
+native/cmake/ixwebsocket-address-race.patch. IXWebSocketTransport.cpp by
+Benjamin Sergeant is modified by the arbchk contributors' WebSocket redirect
+rejection patch at native/cmake/ixwebsocket-no-redirects.patch. The patches
+are distributed under the following BSD 3-Clause License and carry the
+upstream copyrights. The transport file retains its easywsclient notice below.
 
 Copyright (c) 2018 Machine Zone, Inc. All rights reserved.
 Copyright (c) 2017–2026 Machine Zone, Inc. (individual upstream files).
-Copyright (c) 2026 the arbchk contributors (TCP address fallback patch).
+Copyright (c) 2026 the arbchk contributors (TCP address fallback and WebSocket redirect rejection patches).
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are

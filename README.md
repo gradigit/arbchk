@@ -25,7 +25,7 @@ On Ubuntu 24.04 install the compiler, Python test runner and development librari
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y build-essential cmake python3 patch libcurl4-openssl-dev libgmp-dev libssl-dev zlib1g-dev
+sudo apt-get install -y build-essential cmake python3 patch libcurl4-openssl-dev libgmp-dev libssl-dev openssl zlib1g-dev
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel 4
 ctest --test-dir build --output-on-failure
