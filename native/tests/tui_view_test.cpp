@@ -1,8 +1,14 @@
 #include "../src/tui_view.hpp"
 #include "../src/tui_workspace.hpp"
 #include <algorithm>
+#include <cstdlib>
+#include <fcntl.h>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace {
 using namespace arb;
@@ -568,6 +574,150 @@ void bounded_quoted_edges(const Fixture &f) {
     if (occurrences(all, " CLOSED ") != 32 || occurrences(all, " OPEN ") != 0)
         throw std::runtime_error("TUI exceeded its completed opportunity budget\n" + all);
 }
+
+namespace fs = std::filesystem;
+
+void require(bool condition, const char *message) {
+    if (!condition)
+        throw std::runtime_error(message);
+}
+
+struct WorkspaceScratch {
+    fs::path path;
+
+    WorkspaceScratch() {
+        auto pattern = (fs::temp_directory_path() / "arb-workspace-XXXXXX").string();
+        require(::mkdtemp(pattern.data()) != nullptr, "could not create workspace fixture directory");
+        path = pattern;
+    }
+
+    ~WorkspaceScratch() {
+        std::error_code ignored;
+        fs::remove_all(path, ignored);
+    }
+};
+
+struct WorkspaceEnv {
+    const char *name;
+    std::optional<string> previous;
+
+    WorkspaceEnv(const char *key, const fs::path &value) : name(key) {
+        if (const char *saved = std::getenv(name))
+            previous = saved;
+        require(::setenv(name, value.c_str(), 1) == 0, "could not set workspace fixture environment");
+    }
+
+    ~WorkspaceEnv() {
+        if (previous)
+            ::setenv(name, previous->c_str(), 1);
+        else
+            ::unsetenv(name);
+    }
+};
+
+struct SearchOnlyDirectory {
+    fs::path path;
+    fs::perms previous;
+
+    explicit SearchOnlyDirectory(const fs::path &directory)
+        : path(directory), previous(fs::status(path).permissions()) {
+        fs::permissions(path, fs::perms::owner_exec);
+    }
+
+    ~SearchOnlyDirectory() {
+        std::error_code ignored;
+        fs::permissions(path, previous, ignored);
+    }
+};
+
+void workspace_files(const Fixture &f) {
+    const WorkspaceScratch scratch;
+    const auto root = scratch.path;
+    fs::create_directory(root / "home");
+    fs::create_directory_symlink(root / "home", root / "home-alias");
+    const WorkspaceEnv home("HOME", root / "home-alias");
+    TuiWorkspaceState initial{.asset = f.scan.asset, .quote = f.scan.quote, .size = f.scan.pricing.size,
+                              .venues = {"kraken"}};
+    {
+        const WorkspaceEnv relative_xdg("XDG_CONFIG_HOME", "relative");
+        detail::save_tui_workspace(initial);
+        const auto restored = load_tui_workspace();
+        require(restored.state == initial && restored.warning.empty() &&
+                    fs::is_regular_file(root / "home/.config/arbchk/workspace.json"),
+                "relative XDG path did not fall back to the configured home");
+    }
+
+    fs::create_directory(root / "real");
+    fs::create_directory_symlink(root / "real", root / "config-alias");
+    const WorkspaceEnv xdg("XDG_CONFIG_HOME", root / "config-alias/new/config");
+    const auto missing = load_tui_workspace();
+    require(!missing.state && missing.warning.empty(), "missing XDG workspace fell back to home");
+    const auto app = root / "real/new/config/arbchk";
+    const auto file = app / "workspace.json";
+    fs::create_directory(root / "real/new");
+    auto next = initial;
+    next.size = "12.34";
+    {
+#if defined(O_SEARCH) || defined(O_PATH)
+        const SearchOnlyDirectory search_only(root / "real");
+#endif
+        detail::save_tui_workspace(initial);
+        detail::save_tui_workspace(next);
+        const auto restored = load_tui_workspace();
+        require(restored.state == next && restored.warning.empty(), "XDG workspace did not round trip");
+    }
+    require(fs::status(file).permissions() == (fs::perms::owner_read | fs::perms::owner_write),
+            "workspace file permissions changed");
+
+    auto require_load_rejection = [] {
+        const auto load = load_tui_workspace();
+        require(!load.state && !load.warning.empty(), "invalid workspace was loaded");
+    };
+    auto require_save_rejection = [&] {
+        try {
+            detail::save_tui_workspace(initial);
+        } catch (const std::runtime_error &) {
+            return;
+        }
+        throw std::runtime_error("unsafe workspace destination was replaced");
+    };
+
+    const auto outside = root / "outside";
+    fs::create_directory(outside);
+    const auto target = outside / "workspace.json";
+    fs::rename(file, target);
+    fs::create_symlink(target, file);
+    require_load_rejection();
+    require_save_rejection();
+    require(fs::is_symlink(file), "workspace symlink changed after failed save");
+    fs::remove(file);
+
+    require(::mkfifo(file.c_str(), 0600) == 0, "could not create workspace FIFO fixture");
+    require_load_rejection();
+    require_save_rejection();
+    require(fs::is_fifo(file), "workspace FIFO changed after failed save");
+    for (const auto &entry : fs::directory_iterator(app))
+        require(entry.path() == file, "failed workspace save left a temporary file");
+    fs::remove(file);
+
+    {
+        std::ofstream oversized(file, std::ios::binary);
+        oversized << string(64 * 1024 + 1, ' ');
+    }
+    require_load_rejection();
+    fs::remove(file);
+    fs::remove(app);
+    fs::create_directory_symlink(outside, app);
+    require_load_rejection();
+    require_save_rejection();
+    require(fs::is_symlink(app), "workspace directory symlink changed after failed save");
+    std::ifstream unchanged(target);
+    require(Json::parse(unchanged).at("size") == next.size, "workspace symlink target changed after failed save");
+
+    const WorkspaceEnv traversal("XDG_CONFIG_HOME", root / "real/new/../new/config");
+    require_load_rejection();
+    require_save_rejection();
+}
 } // namespace
 
 void test_tui_view() {
@@ -581,4 +731,5 @@ void test_tui_view() {
     full_depth_and_tape_pages(f);
     skipped_venue_pages(f);
     bounded_quoted_edges(f);
+    workspace_files(f);
 }

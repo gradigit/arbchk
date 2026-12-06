@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - name: Install Linux development libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libgmp-dev libssl-dev zlib1g-dev
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libgmp-dev libssl-dev openssl zlib1g-dev
       - name: Install macOS development libraries
         if: runner.os == 'macOS'
         run: brew install gmp

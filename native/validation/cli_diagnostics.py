@@ -9,9 +9,9 @@ import tempfile
 from pathlib import Path
 
 
-def exercise(binary, root):
+def exercise(root):
     def run(*args):
-        return subprocess.run([binary, *args], capture_output=True, timeout=8)
+        return subprocess.run(["./arb-check", *args], capture_output=True, timeout=8)
 
     def reject(expected, *args):
         result = run(*args)
@@ -51,5 +51,7 @@ def exercise(binary, root):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] != ["--offline"]:
+        raise SystemExit("Run cli-diagnostics through CTest in a trusted build directory.")
     with tempfile.TemporaryDirectory() as directory:
-        exercise(sys.argv[1], Path(directory))
+        exercise(Path(directory))

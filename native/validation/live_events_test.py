@@ -1,5 +1,6 @@
 """Offline rejection checks for the live-event verifier."""
 
+import os
 import shutil
 import tempfile
 import unittest
@@ -246,13 +247,47 @@ class LiveTestBinaryTest(unittest.TestCase):
             alias.symlink_to(installed)
             scratch = home / "check"
             shutil.copy2(installed, scratch)
-            with patch.object(Path, "home", return_value=home):
+            with patch("live_binary.account_home", return_value=home):
                 self.assertEqual(live_test_binary(), installed)
                 self.assertEqual(live_test_binary(alias), installed)
                 with self.assertRaisesRegex(SystemExit, "Local live tests require"):
                     live_test_binary(scratch)
                 installed.unlink()
                 with self.assertRaisesRegex(SystemExit, "Missing executable"):
+                    live_test_binary()
+
+    @patch.dict("os.environ", {"ARBCHK_MARKET_DATA": "1"})
+    def test_no_config_cannot_select_an_executable_from_arguments_home_or_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            installed = home / ".local/bin/arb-check"
+            installed.parent.mkdir(parents=True)
+            installed.touch(mode=0o700)
+            other = home / "arb-check"
+            other.touch(mode=0o700)
+            with patch("live_binary.account_home", return_value=home), patch.dict(
+                "os.environ", {"HOME": str(home / "other"), "PATH": str(home)}
+            ):
+                self.assertEqual(live_test_binary("arb-check"), installed)
+                with self.assertRaisesRegex(SystemExit, "Local live tests require"):
+                    live_test_binary(other)
+                config = home / ".config/arbchk/live-test-binary"
+                config.parent.mkdir(parents=True)
+                config.write_text(f"{other}\n")
+                with self.assertRaisesRegex(SystemExit, "Local live tests require"):
+                    live_test_binary()
+                config.unlink()
+                os.mkfifo(config)
+                with self.assertRaisesRegex(SystemExit, "Local live tests require"):
+                    live_test_binary()
+                config.unlink()
+                config.write_text(f"{installed}\n")
+                installed.chmod(0o777)
+                with self.assertRaisesRegex(SystemExit, "Unsafe"):
+                    live_test_binary()
+                installed.unlink()
+                installed.symlink_to(other)
+                with self.assertRaisesRegex(SystemExit, "Unsafe"):
                     live_test_binary()
 
 

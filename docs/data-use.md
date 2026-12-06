@@ -11,6 +11,8 @@ For example, [OKX API Agreement §9.4](https://www.okx.com/help/okx-api-agreemen
 
 ## Endpoint scope
 
+Native WebSocket handshakes reject HTTP redirects, including redirects to the same origin or to an unencrypted connection. A changed endpoint requires a reviewed adapter update. Native REST requests also reject redirects. The optional Python compatibility client can follow redirects. A venue allowlist selects adapters and does not enforce network destinations.
+
 Some venues document separate domains by matching engine. [Binance TR](https://www.binance.tr/apidocs/) and [Tokocrypto](https://www.tokocrypto.com/apidocs/) document 2meta.app REST origins for type 3 symbols. [Tokocrypto's migration notice](https://support.tokocrypto.com/hc/en-us/articles/41130494741389-API-Integration-Alert-IDR-Migration-Impacting-31-Trading-Pairs) also names the corresponding stream. Include those domains in an outbound policy only if those feeds are intended.
 
 Coinone acquisition uses the documented currency endpoint for asset-level status. It leaves the transfer network unresolved when no independent chain evidence is available. Asset-wide deposits or withdrawals do not prove that a particular token and network can settle a route.

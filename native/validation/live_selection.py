@@ -10,9 +10,9 @@ import tempfile
 from pathlib import Path
 
 
-def exercise(binary, env, allowlist):
+def exercise(env, allowlist):
     def run(*args):
-        return subprocess.run([binary, *args], capture_output=True, env=env, text=True, timeout=8)
+        return subprocess.run(["./arb-check", *args], capture_output=True, env=env, text=True, timeout=8)
 
     def reject(expected, *args):
         result = run(*args)
@@ -189,9 +189,11 @@ def exercise(binary, env, allowlist):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] != ["--offline"]:
+        raise SystemExit("Run cli-live-selection through CTest in a trusted build directory.")
     with socket.socket() as closed_port, tempfile.TemporaryDirectory() as temp_dir:
         closed_port.bind(("127.0.0.1", 0))
         proxy = f"http://127.0.0.1:{closed_port.getsockname()[1]}"
         environment = dict(os.environ, https_proxy=proxy, HTTPS_PROXY=proxy, no_proxy="", NO_PROXY="",
                            XDG_STATE_HOME=temp_dir, XDG_CONFIG_HOME=temp_dir)
-        exercise(sys.argv[1], environment, Path(temp_dir) / "allowlist.json")
+        exercise(environment, Path(temp_dir) / "allowlist.json")

@@ -23,25 +23,120 @@ from pathlib import Path
 from live_binary import live_test_binary
 
 
-class Terminal:
-    # A row is committed once its trailing erase-line arrives. Retaining a
-    # partial patch across reads also handles kernel splits inside an escape.
-    patch = re.compile(rb"(?P<clear>\x1b\[2J)|\x1b\[(?P<row>\d+);1H(?P<line>(?:[^\x1b]|\x1b\[[0-9;]*m)*)\x1b\[K")
-    sgr = re.compile(rb"\x1b\[[0-9;]*m")
+PALETTE_MARKERS = (b"38;2;", b"38;5;", b"48;2;", b"48;5;")
+TRUECOLOR_BID_ASK = (b"38;2;87;235;176", b"38;2;255;141;162")
+PALETTE_BID_ASK = (b"38;5;115", b"38;5;210")
 
+
+class TerminalOutput:
+    # The C++ renderer caps the viewport at 160 rows and 512 columns.
+    max_rows = 160
+    max_line_bytes = 16 * 1024
+    max_escape_bytes = 64
+    max_tail_bytes = 16 * 1024
+
+    _row_position = re.compile(rb"\x1b\[([0-9]{1,3});1H")
+    _sgr = re.compile(rb"\x1b\[[0-9;]*m")
+    _markers = (b"\x1b[?1049h", b"\x1b[?1049l", b"\x1b[?25h", b"\x1b[?2004h", b"\x1b[?2004l",
+                b"\x1b]52;", b"External chat is disabled in this build",
+                *PALETTE_MARKERS, *TRUECOLOR_BID_ASK, *PALETTE_BID_ASK)
+    _marker_overlap = max(map(len, _markers)) - 1
+
+    def __init__(self):
+        self.rows = {}
+        self.clears = 0
+        self.byte_count = 0
+        self.tail = b""
+        self.observer = None
+        self._counts = dict.fromkeys(self._markers, 0)
+        self._row = None
+        self._line = bytearray()
+        self._escape = bytearray()
+
+    def count(self, marker):
+        return self._counts[marker]
+
+    @property
+    def frame_complete(self):
+        return self.tail.endswith(b"\x1b[H")
+
+    def _discard_row(self):
+        self._row = None
+        self._line.clear()
+
+    def _apply_escape(self, received):
+        if self._row is not None and self._sgr.fullmatch(self._escape):
+            return
+        if self._escape == b"\x1b[K" and self._row is not None:
+            line = self._line.decode("utf-8", "replace").rstrip()
+            self.rows[self._row] = line
+            if self.observer:
+                self.observer(line, received)
+        elif self._escape == b"\x1b[2J":
+            self.rows.clear()
+            self.clears += 1
+        self._discard_row()
+        if match := self._row_position.fullmatch(self._escape):
+            row = int(match[1])
+            if 1 <= row <= self.max_rows:
+                self._row = row
+
+    def feed(self, chunk, received):
+        self.byte_count += len(chunk)
+        # Keep counts after markers leave the diagnostic tail. The prefix
+        # completes split markers, and subtracting its matches avoids recounting.
+        prefix = self.tail[-self._marker_overlap:]
+        joined = prefix + chunk
+        for marker in self._markers:
+            self._counts[marker] += joined.count(marker) - prefix.count(marker)
+        self.tail = (self.tail + chunk)[-self.max_tail_bytes:]
+
+        # Commit only complete row patches. Text runs and CSI sequences are
+        # consumed once, and an oversized or malformed patch is discarded.
+        pos = 0
+        while pos < len(chunk):
+            if not self._escape:
+                escape_at = chunk.find(b"\x1b", pos)
+                end = len(chunk) if escape_at < 0 else escape_at
+                if self._row is not None:
+                    if len(self._line) + end - pos <= self.max_line_bytes:
+                        self._line.extend(chunk[pos:end])
+                    else:
+                        self._discard_row()
+                if escape_at < 0:
+                    break
+                self._escape.append(0x1b)
+                pos = end + 1
+                continue
+
+            byte = chunk[pos]
+            pos += 1
+            if byte == 0x1b:
+                self._discard_row()
+                self._escape[:] = b"\x1b"
+            elif len(self._escape) == 1 and byte == ord("["):
+                self._escape.append(byte)
+            elif len(self._escape) > 1 and 0x40 <= byte <= 0x7e:
+                self._escape.append(byte)
+                self._apply_escape(received)
+                self._escape.clear()
+            elif len(self._escape) > 1 and 0x30 <= byte <= 0x3f and len(self._escape) < self.max_escape_bytes - 1:
+                self._escape.append(byte)
+            else:
+                self._discard_row()
+                self._escape.clear()
+
+
+class Terminal:
     def __init__(self, binary, *, live_args=None, fps=60, venues=2, fixture_mode=None, env=None):
         self.master, self.slave = pty.openpty()
         self.original = termios.tcgetattr(self.slave)
-        self.rows = {}
-        self.clears = 0
-        self.raw = bytearray()
-        self.pending = b""
+        self.output = TerminalOutput()
         # Chat captures the last fully written screen. Exercise split reads
         # deliberately, including splits between route text and cursor-home.
         self.chat_fixture = fixture_mode == "workspace-claude"
         self.seq = 0
         self.input_fd = None
-        self.observer = None
         self.resize(38, 132)
         args = [binary, *live_args] if live_args else [binary]
         read_fd = None
@@ -55,7 +150,7 @@ class Terminal:
                 if fixture_mode:
                     args.append(fixture_mode)
             self.child = subprocess.Popen(
-                args, stdin=self.slave, stdout=self.slave, stderr=self.slave,
+                args, executable=binary, stdin=self.slave, stdout=self.slave, stderr=self.slave,
                 pass_fds=(read_fd,) if read_fd is not None else (),
                 env={**os.environ, "TERM": "xterm-256color", **(env or {})},
                 start_new_session=True,
@@ -103,33 +198,19 @@ class Terminal:
             raise
         if not chunk:
             return False
-        received = time.monotonic_ns()
-        self.raw.extend(chunk)
-        self.pending += chunk
-        pos = 0
-        for match in self.patch.finditer(self.pending):
-            if match["clear"]:
-                self.rows.clear()
-                self.clears += 1
-            else:
-                line = self.sgr.sub(b"", match["line"]).decode("utf-8", "replace").rstrip()
-                self.rows[int(match["row"])] = line
-                if self.observer:
-                    self.observer(line, received)
-            pos = match.end()
-        self.pending = self.pending[pos:]
+        self.output.feed(chunk, time.monotonic_ns())
         return True
 
     @property
     def screen(self):
-        return "\n".join(self.rows.get(n, "") for n in sorted(self.rows))
+        return "\n".join(self.output.rows[row] for row in sorted(self.output.rows))
 
     def until(self, predicate, description, timeout=4):
         deadline = time.monotonic() + timeout
-        while (self.chat_fixture and not self.pending.endswith(b"\x1b[H")) or not predicate(self.screen):
+        while (self.chat_fixture and not self.output.frame_complete) or not predicate(self.screen):
             if time.monotonic() >= deadline or (self.child.poll() is not None and not self.receive(0)):
                 raise AssertionError(f"Missing {description}; exit={self.child.poll()}\n{self.screen}\n"
-                                     f"Last terminal bytes {bytes(self.raw[-320:])!r}")
+                                     f"Last terminal bytes {self.output.tail[-320:]!r}")
             self.receive(min(0.05, deadline - time.monotonic()))
 
     def send(self, event, **fields):
@@ -176,7 +257,7 @@ class Terminal:
         while self.receive(0):
             pass
         self.check_mode()
-        assert b"\x1b[?1049l" in self.raw and b"\x1b[?25h" in self.raw, "screen cleanup missing"
+        assert self.output.count(b"\x1b[?1049l") and self.output.count(b"\x1b[?25h"), "screen cleanup missing"
 
     def check_mode(self):
         after = termios.tcgetattr(self.slave)
@@ -238,11 +319,11 @@ def exercise(binary):
         assert re.search(r"(?m)^\s*77881\s+1\.25\s+[#█▐▌:]+[│|][#█▐▌:]+\s+2\.75\s+99000\b",
                          t.screen), "both depth bars and their native prices and sizes must share the ladder"
         if os.environ.get("NO_COLOR"):
-            assert not re.search(rb"[34]8;[25];", t.raw), "NO_COLOR emitted palette changes"
+            assert not any(map(t.output.count, PALETTE_MARKERS)), "NO_COLOR emitted palette changes"
         else:
             truecolor = os.environ.get("COLORTERM") in ("truecolor", "24bit")
-            bid, ask = (b"38;2;87;235;176", b"38;2;255;141;162") if truecolor else (b"38;5;115", b"38;5;210")
-            assert bid in t.raw and ask in t.raw, "bid and ask colors are missing"
+            colors = TRUECOLOR_BID_ASK if truecolor else PALETTE_BID_ASK
+            assert all(map(t.output.count, colors)), "bid and ask colors are missing"
         t.resize(24, 80)
         t.until(lambda s: "ORDER BOOK" in s and "TRADE TAPE" in s and "TRADE TAPE" not in panels(s)
                 and "q quit" in s,
@@ -272,7 +353,7 @@ def exercise(binary):
         t.until(lambda s: re.search(r">\s*kraken\s+BTC/USD\s+-\s+-\s+GAP\b", s)
                 and "77881" not in s and "YWJj" in s,
                 "invalidated depth and sanitized source reason after gap")
-        assert b"\x1b]52;" not in t.raw, "market field injected a terminal sequence"
+        assert not t.output.count(b"\x1b]52;"), "market field injected a terminal sequence"
         t.send("local_gap", scope="output", reason="queue_overflow", first_missing=t.seq + 1,
                last_missing=t.seq + 1, count=1, as_of_ms=now_ms())
         t.until(lambda s: "output 1" in s and "77883" not in s and "LOST" in s,
@@ -348,7 +429,7 @@ def exercise(binary):
         t.check_mode()
         t.child.send_signal(signal.SIGCONT)
         book(t, 76769)
-        t.until(lambda s: "76769" in s and t.raw.count(b"\x1b[?1049h") == 2, "screen repaint on resume")
+        t.until(lambda s: "76769" in s and t.output.count(b"\x1b[?1049h") == 2, "screen repaint on resume")
         t.keys(b"q")
         t.finish(0)
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -380,7 +461,9 @@ def exercise(binary):
         os.close(t.input_fd)
         t.input_fd = None
         t.finish(0)
-        footer = bytes(t.raw).rsplit(b"\x1b[?1049l", 1)[1].decode("utf-8")
+        _, marker, footer_bytes = t.output.tail.rpartition(b"\x1b[?1049l")
+        assert marker, "completion summary exceeded terminal diagnostic buffer"
+        footer = footer_bytes.decode("utf-8")
         assert all(x in footer.lower() for x in ("partial", "duration", "kraken", "unavailable")), footer
     # A non-terminal invocation must fail before emitting any ANSI output.
     result = subprocess.run([binary, "0", "60"], input=b"", capture_output=True, timeout=2, check=False)
@@ -418,11 +501,11 @@ def find_route_page(t, predicate, description, *, capacity=False):
 def capacity_frame(t, max_age_ms):
     t.until(lambda s: (route_panel(s, "capacity")
                        and s.rsplit("\n", 1)[-1].lstrip().lower().startswith("b routes")
-                       and t.pending.endswith(b"\x1b[H")),
+                       and t.output.frame_complete),
             "completed capacity frame")
     find_route_page(t, lambda s: f"max book age {max_age_ms} ms" in s,
                     f"capacity snapshot with a {max_age_ms} ms maximum book age", capacity=True)
-    t.until(lambda s: t.pending.endswith(b"\x1b[H"), "flushed capacity snapshot")
+    t.until(lambda s: t.output.frame_complete, "flushed capacity snapshot")
 
 
 def exercise_workspace(binary):
@@ -433,7 +516,7 @@ def exercise_workspace(binary):
         workspace_file = config / "arbchk/workspace.json"
         with Terminal(binary, fixture_mode="workspace", env=env) as t:
             t.until(lambda s: "w workspace" in s and "BTC/USD" in s, "workspace controls and initial market")
-            assert b"\x1b[?2004h" in t.raw and "? chat" not in t.screen
+            assert t.output.count(b"\x1b[?2004h") and "? chat" not in t.screen
             book(t, 77880)
             t.until(lambda s: "77880" in s, "market before reconfiguration")
             t.keys(b"/xeth")
@@ -499,7 +582,7 @@ def exercise_workspace(binary):
             assert plan["closure"]["status"] != "priced", plan
             t.keys(b"q")
             t.finish(0)
-            assert b"\x1b[?2004l" in t.raw
+            assert t.output.count(b"\x1b[?2004l")
         with Terminal(binary, fixture_mode="workspace", env=env) as t:
             t.until(lambda s: "ETH/USD" in s and "KRW-ETH" in s, "restored selected markets")
             t.send("fixture_feed_ended")
@@ -747,7 +830,7 @@ def exercise_local_only_chat(binary):
             assert t.child.wait(timeout=4) == 2
             while t.receive(0):
                 pass
-            assert b"External chat is disabled in this build" in t.raw and not launched.exists()
+            assert t.output.count(b"External chat is disabled in this build") and not launched.exists()
             t.check_mode()
     print("PTY verified this build rejects external chat even when Claude is on PATH.")
 
@@ -761,7 +844,7 @@ def measure(binary, fps):
         start(t)
         book(t, base)
         t.until(lambda s: str(base) in s, "benchmark initial state")
-        initial_bytes = len(t.raw)
+        initial_bytes = t.output.byte_count
         def observe(line, arrived):
             bid = re.match(r"^\s*>?\s*kraken\s+BTC/USD\s+(\d+)\s+99000\s+LIVE\b", line)
             if not bid:
@@ -770,7 +853,7 @@ def measure(binary, fps):
             if 1 <= revision <= total:
                 shown.setdefault(revision, arrived)
 
-        t.observer = observe
+        t.output.observer = observe
         errors = []
 
         def writer():
@@ -799,7 +882,7 @@ def measure(binary, fps):
                 covered += 1
         assert covered == total and min(latencies) >= 0
         latencies.sort()
-        pty_bytes = len(t.raw) - initial_bytes
+        pty_bytes = t.output.byte_count - initial_bytes
         t.keys(b"q")
         t.finish(0)
         return {"fps": fps, "inputs": total, "distinct_grid_revisions": len(shown), "covered": covered,
@@ -849,14 +932,14 @@ def live(binary, group):
         order = list(live_rows(t.screen))
         rows = [m[0] for m in live_rows(t.screen).values()]
         index = next(i for i, m in enumerate(live_rows(t.screen).values()) if m["focus"])
-        clears = t.clears
+        clears = t.output.clears
         t.resize(18, 112)
-        t.until(lambda s: t.clears > clears and live_rows(s).keys() == quotes.keys(), "repainted market grid")
+        t.until(lambda s: t.output.clears > clears and live_rows(s).keys() == quotes.keys(), "repainted market grid")
 
         def focused(s, venue):
             # A PTY read can end between the new venue's heading and its first
             # trade. Only attribute rows once the draw's cursor-home arrives.
-            if not t.pending.endswith(b"\x1b[H"):
+            if not t.output.frame_complete:
                 return None
             m = live_rows(s).get(venue)
             if not m or not m["focus"]:
@@ -909,28 +992,29 @@ def live(binary, group):
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    modes = cli.add_mutually_exclusive_group()
+    modes = cli.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--offline", action="store_true", help="use the fixture in the trusted build directory")
     modes.add_argument("--live", action="store_true")
     modes.add_argument("--measure", action="store_true")
     cli.add_argument("--live-group", choices=("mixed", "korea", "global"), default="mixed")
-    cli.add_argument("binary", nargs="?", help="fixture path, or an optional installed arb-check path for --live")
+    cli.add_argument("binary", nargs="?", help="optional installed arb-check path assertion for --live")
     args = cli.parse_args()
     if args.live:
         live(str(live_test_binary(args.binary)), args.live_group)
-    elif not args.binary:
-        cli.error("the offline fixture binary is required")
+    elif args.binary:
+        cli.error("Run the offline fixture through CTest in a trusted build directory.")
     elif args.measure:
         results = []
         for trial in range(1, 4):
             for fps in ((60, 120) if trial % 2 else (120, 60)):
-                results.append({"trial": trial, **measure(args.binary, fps)})
+                results.append({"trial": trial, **measure("./arb-tui-fixture", fps)})
         print(json.dumps({"boundary": "fixture send attempt to completed same-or-newer grid row at PTY reader",
                           "synthetic_books_per_second": 2000, "burst_interval_ms": 4, "trials": results},
                          indent=2))
     else:
-        exercise(args.binary)
-        exercise_workspace(args.binary)
-        if subprocess.check_output([args.binary, "--chat-available"], text=True).strip() == "yes":
-            exercise_chat(args.binary)
+        exercise("./arb-tui-fixture")
+        exercise_workspace("./arb-tui-fixture")
+        if subprocess.check_output(["./arb-tui-fixture", "--chat-available"], text=True).strip() == "yes":
+            exercise_chat("./arb-tui-fixture")
         else:
-            exercise_local_only_chat(args.binary)
+            exercise_local_only_chat("./arb-tui-fixture")

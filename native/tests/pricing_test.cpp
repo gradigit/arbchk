@@ -259,7 +259,7 @@ void integer_oracle() {
                 int lots = 1 + static_cast<int>(rng() % 50);
                 side.push_back({fixed_text(price_cents, 2), fixed_text(lots, 2)});
                 int take = std::min(lots, remaining);
-                quote_ticks += price_cents * take;
+                quote_ticks += static_cast<std::int64_t>(price_cents) * take;
                 remaining -= take;
             }
             return quote_ticks;
