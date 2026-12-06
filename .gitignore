@@ -1,0 +1,27 @@
+.venv/
+__pycache__/
+*.egg-info/
+build/
+dist/
+.env
+.env.*
+
+# Local trading inputs and generated evidence
+.DS_Store
+.ruff_cache/
+*.parts
+*.ndjson
+*.jsonl
+*.pem
+*.key
+account-limits*.json
+account_limits*.json
+fee-profile*.json
+fees.json
+identity.json
+workspace.json
+allowlist.json
+archives/
+captures/
+exports/
+local/

@@ -1,0 +1,788 @@
+#include "diagnostic_text.hpp"
+#include <cstdlib>
+#include "arb/display.hpp"
+#include "arb/evidence.hpp"
+#include "arb/fee_profile.hpp"
+#include "arb/account_limits.hpp"
+#include "arb/mixed_capacity.hpp"
+#include "arb/observe.hpp"
+#include "arb/research_store.hpp"
+#include "arb/live_output.hpp"
+#include "arb/tui.hpp"
+#include "arb/watch.hpp"
+#include "arb/scanner.hpp"
+#include "arb/quotes.hpp"
+#include "arb/carry.hpp"
+#include "arb/stream.hpp"
+#include "arb/universe.hpp"
+#include "arb/wire.hpp"
+#include "spot_screen.hpp"
+#include <algorithm>
+#include <charconv>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string_view>
+
+namespace {
+using namespace arb;
+constexpr auto usage = R"(arb-check — public cross-exchange market data
+
+  arb-check venues [--preset default|live|korea|all] [--json]
+  arb-check coverage [--json]
+  arb-check scan ASSET [--quote QUOTE] [scan options]
+  arb-check screen BTC,ETH,SOL --budget DECIMAL [--sort trade|depth|cycle] [--positive-only]
+                   [--full-only] [--limit 1..8] [--report-quote USDT] [scan options]
+  arb-check quotes ASSET [--quote USD] [--seconds 30] [--events 5] [--size DECIMAL]
+  arb-check carry ASSET [--quote QUOTE] [--venues id,id] [--json]
+  arb-check watch ASSET [--interval 10] [--cycles 6] [scan options]
+  arb-check premium ASSET [--local-quote KRW] [--reference-quote USDT] [scan options]
+  arb-check routes ASSET [--report-quote USDT] [--budget DECIMAL [--decision]] [scan options]
+  arb-check evidence decision FILE
+  arb-check evidence summary FILE [--event EVENT] [--venue ID] [--max-bytes N] [--max-rows N]
+  arb-check evidence detail FILE --line N [--offset BYTE] [--hash HASH] [--pointer JSON_POINTER]
+                           [--start N] [--max-rows N] [--max-bytes N]
+  arb-check gaps [--asset ASSET] [--limit N]
+  arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
+  arb-check live ASSET [live options]
+  arb-check observe ASSET [live options]
+  arb-check tui [ASSET] [live options] [--report-quote USDT] [--fps 60]
+
+Scan options
+  --venues id,id            Select exact adapter IDs (see venues)
+  --preset NAME             default, live, korea, all
+  --allowlist FILE          JSON array of permitted adapter IDs
+  --size DECIMAL            Base quantity, default 1
+  --budget DECIMAL          Fee-inclusive buy budget in reporting currency (routes, screen and tui)
+  --decision                Print a compact budget, P&L and inventory-return decision (routes)
+  --korea-overseas          Limit each joint buy/sell pair to one Korean and one overseas venue
+  --account-limits FILE     Check dated local evidence for opening inventory and transfer limits
+  --fee-bps DECIMAL         Assumed quote-denominated taker fee per leg
+  --venue-fee ID=BPS        Per-adapter override; repeatable
+  --fee-profile FILE        Spot taker rates, default from the arbchk/fees.json config file
+  --identity-file FILE      Venue -> native market ID -> base_identity, quote_identity
+  --require-identity        Compare only matching identity pins for both currencies
+  --max-age SECONDS         Upper bound on book age (default 15)
+  --max-skew SECONDS        Upper bound on observation skew (default 2)
+  --max-age-ms N            Millisecond age budget in place of --max-age
+  --max-skew-ms N           Millisecond skew budget in place of --max-skew
+  --max-markets N           Book/tape cap per surface (default 3)
+  --tape N                  Up to N recent trades per book (default 5, 0 disables)
+  --no-transfers            Skip public network-status lookups
+  --timeout SECONDS         Deadline per REST request (default 8)
+  --jobs N                  Maximum operators queried concurrently (default 8)
+  --json                    Emit schema-versioned scan output
+
+Premium defaults to Coinone and Binance with three spot books: ASSET/KRW,
+USDT/KRW and ASSET/USDT. Specify additional surfaces with --venues or --preset.
+Stream accepts venue-native products such as kraken BTC/USD, coinbase BTC-USD,
+upbit KRW-BTC and binance BTCUSDT. See live_tape in venues --json. Output is
+newline-delimited JSON. Omitted limits run until interrupted.
+
+Routes saves the full snapshot and missing evidence locally, then prints a bounded
+JSON result. --quote filters native asset markets and --venue-quote ID=QUOTE
+overrides the asset market on one venue. --report-quote names the
+comparison currency. Routes defaults to six market books per venue and no tape.
+Fees must be supplied to estimate a fee-adjusted edge.
+Routes and screen start with Binance, OKX, Bybit, Kraken, Coinbase and Bitstamp.
+Screen compares up to eight independent spot snapshots with the same budget.
+Trade prioritizes spend within the budget, then ranks assets by that plan's P&L.
+Depth ranks positive-marginal fills up to the budget. Cycle ranks supported
+inventory returns at their own size. --full-only applies to trade. Inspect each
+snapshot with evidence decision.
+
+Network commands require ARBCHK_MARKET_DATA=1 after checking venue permissions.
+
+Live options
+  --venues ID,ID            Select exact native spot adapter IDs (see venues --json)
+  --preset NAME             default, korea, live, all. Mutually exclusive with --venues
+  --allowlist FILE          JSON array of permitted adapter IDs
+  --quote QUOTE             Set the common quote for selected venues
+  --venue-quote ID=QUOTE    Override a selected venue's quote. Repeatable
+  --upbit-quote QUOTE       Legacy spelling for --venue-quote upbit=QUOTE
+  --channels LIST           book, trade or book,trade (default)
+  --seconds N, --events N   Bound session time or total book and trade records
+
+The default live selection is Kraken and Coinbase in USD. Korea selects Korean
+spot venues and defaults to KRW. Live requires support for both book and tape.
+All selects registered native spot feeds. Explicit venues, live and all use native quote
+currencies. Check start.feeds and start.omitted_venues for the resulting coverage.
+Prices keep their quote currency. With only --events, the session has a 30-second
+deadline. Each stdout line is one JSON record.
+
+  arb-check live BTC --preset korea --seconds 20
+  arb-check live BTC --venues kraken,coinbase,upbit --venue-quote upbit=KRW --seconds 20
+  arb-check live 'GOLD(XAUT)' --venues mexc --quote USDT --seconds 20
+
+Tui opens the saved market dashboard. Press / for symbols, w for workspace,
+s for the watchlist screener, r for routes, b for capacity, j/k to focus and q to quit.
+--fps sets the maximum refresh rate (1 to 120).
+)";
+using Values = std::map<string, std::vector<string>>;
+Values parse(int argc, char **argv, int begin, const std::set<string> &options) {
+    const std::set<string> flags = {"--json", "--no-transfers", "--require-identity", "--korea-overseas",
+                                    "--decision", "--positive-only", "--full-only"};
+    Values out;
+    for (int i = begin; i < argc; i++) {
+        const string key = argv[i];
+        if (!options.contains(key))
+            throw std::invalid_argument("unexpected option: " + key);
+        if (out.contains(key) && key != "--venue-fee" && key != "--venue-quote")
+            throw std::invalid_argument("duplicate option: " + key);
+        if (flags.contains(key))
+            out[key].push_back("true");
+        else {
+            if (i + 1 >= argc || string(argv[i + 1]).starts_with("--"))
+                throw std::invalid_argument("missing value for " + key);
+            out[key].push_back(argv[++i]);
+        }
+    }
+    return out;
+}
+string value(const Values &v, const string &key, string fallback) {
+    return v.contains(key) ? v.at(key).front() : fallback;
+}
+int number(const Values &v, const string &key, int fallback, int lo, int hi) {
+    if (!v.contains(key))
+        return fallback;
+    auto s = value(v, key, "");
+    int n = 0;
+    auto [end, err] = std::from_chars(s.data(), s.data() + s.size(), n);
+    if (err != std::errc{} || end != s.data() + s.size() || n < lo || n > hi)
+        throw std::invalid_argument(key + " must be an integer between " + std::to_string(lo) + " and " +
+                                    std::to_string(hi));
+    return n;
+}
+Millis clock_budget(const Values &v, const string &key, int default_seconds, int minimum) {
+    string ms = key + "-ms";
+    if (v.contains(ms) && v.contains(key))
+        throw std::invalid_argument("choose one time unit for " + key);
+    if (v.contains(ms))
+        return number(v, ms, 0, minimum, 3600000);
+    return 1000LL * number(v, key, default_seconds, minimum, 3600);
+}
+string ticker(string s, bool parenthetical_alias = false) {
+    s = upper(s);
+    const string valid = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    if (s.empty() || s.size() > 128)
+        throw std::invalid_argument("invalid asset or quote ticker");
+    // Check complete UTF-8. Some exchanges list products with native Chinese names.
+    (void)Json(s).dump();
+    const auto suffix = parenthetical_alias ? s.find('(') : string::npos;
+    if (suffix != string::npos) {
+        const auto alias = std::string_view(s).substr(suffix + 1);
+        if (suffix == 0 || alias.size() < 2 || !alias.ends_with(')') ||
+            alias.substr(0, alias.size() - 1).find_first_not_of(valid) != string::npos)
+            throw std::invalid_argument("invalid parenthetical asset alias");
+    }
+    const auto end = suffix == string::npos ? s.size() : suffix;
+    for (size_t i = 0; i < end; ++i) {
+        auto c = static_cast<unsigned char>(s[i]);
+        if (c < 128 && valid.find(s[i]) == string::npos &&
+            (i == 0 || string("._-").find(s[i]) == string::npos))
+            throw std::invalid_argument("invalid asset or quote ticker");
+    }
+    return s;
+}
+Json read_config(const string &filename) {
+    std::ifstream file(filename, std::ios::ate | std::ios::binary);
+    auto n = file.tellg();
+    if (!file || n < 0 || n > 4 * 1024 * 1024)
+        throw std::invalid_argument("configuration file unavailable or too large: " + filename);
+    file.seekg(0);
+    string payload(static_cast<size_t>(n), '\0');
+    if (!file.read(payload.data(), n))
+        throw std::invalid_argument("cannot read configuration: " + filename);
+    return parse_wire(payload);
+}
+std::vector<string> venue_ids(const string &csv) {
+    std::vector<string> ids;
+    if (csv.empty() || csv.back() == ',')
+        throw std::invalid_argument("empty venue ID");
+    std::istringstream in(csv);
+    for (string id; std::getline(in, id, ',');) {
+        if (id.empty())
+            throw std::invalid_argument("empty venue ID");
+        ids.push_back(lower(id));
+    }
+    return ids;
+}
+std::vector<string> allowed(const Values &v) {
+    if (!v.contains("--allowlist"))
+        return {};
+    auto a = read_config(value(v, "--allowlist", ""));
+    if (!a.is_array() || a.empty())
+        throw std::invalid_argument("allowlist must be a nonempty JSON array");
+    if (!std::all_of(a.begin(), a.end(), [](const Json &id) { return id.is_string(); }))
+        throw std::invalid_argument("allowlist entries must be venue ID strings");
+    return a.get<std::vector<string>>();
+}
+Json pins(const string &file) {
+    auto tree = read_config(file);
+    if (!tree.is_object())
+        throw std::invalid_argument("identity file must be a JSON object");
+    for (const auto &[venue, markets] : tree.items()) {
+        if (!markets.is_object() || venue.empty())
+            throw std::invalid_argument("invalid identity venue");
+        for (const auto &[id, p] : markets.items()) {
+            if (!p.is_object() || p.size() != 2 || id.empty())
+                throw std::invalid_argument("invalid market pin");
+            for (auto key : {"base_identity", "quote_identity"})
+                if (!p.contains(key) || !p.at(key).is_string() || p.at(key).get_ref<const string &>().empty())
+                    throw std::invalid_argument("missing or empty market identity");
+        }
+    }
+    return tree;
+}
+void fee_check(const string &fee) {
+    const auto f = parse_decimal(fee);
+    if (f < 0 || f >= 10000)
+        throw std::invalid_argument("fee must be >= 0 and < 10000 bps");
+}
+
+std::vector<Adapter> select_live_adapters(const std::vector<Adapter> &adapters, const string &preset,
+                                          const std::vector<string> &requested,
+                                          const std::vector<string> &allowlist, LiveOptions &session) {
+    if (preset != "default" && preset != "korea" && preset != "live" && preset != "all")
+        throw std::invalid_argument("unknown live preset: " + preset + " (choose default, korea, live or all)");
+    if (std::set<string>(requested.begin(), requested.end()).size() != requested.size())
+        throw std::invalid_argument("duplicate live venue");
+
+    const auto permitted = select_adapters(adapters, "all", requested, allowlist);
+    Json channels = Json::array();
+    if (session.books)
+        channels.push_back("book");
+    if (session.trades)
+        channels.push_back("trade");
+    std::vector<Adapter> selected;
+    const auto omit = [&](const string &id, const Json &missing, const string &reason) {
+        session.omitted_venues.push_back({{"venue", id}, {"channels", missing}, {"reason", reason}});
+    };
+    const auto add = [&](const string &id) {
+        const auto adapter = std::find_if(permitted.begin(), permitted.end(), [&](const Adapter &a) {
+            return a.id == id;
+        });
+        if (adapter == permitted.end()) {
+            omit(id, channels, "venue outside allowlist");
+            return;
+        }
+        Json missing = Json::array();
+        if (session.books && !live_book_supported(id))
+            missing.push_back("book");
+        if (session.trades && !live_trade_supported(id))
+            missing.push_back("trade");
+        if (!missing.empty()) {
+            auto reason = live_unavailability(id);
+            if (reason.empty())
+                reason = "requested native spot WebSocket channel is unavailable";
+            if (!requested.empty() && missing == channels)
+                throw std::invalid_argument("unsupported live venue " + id + ": " + reason);
+            omit(id, missing, reason);
+        }
+        if (missing != channels)
+            selected.push_back(*adapter);
+    };
+
+    if (!requested.empty()) {
+        for (const auto &a : permitted)
+            add(a.id);
+    } else if (preset == "default") {
+        add("kraken");
+        add("coinbase");
+    } else if (preset == "all") {
+        for (const auto &a : adapters)
+            if (live_book_supported(a.id) || live_trade_supported(a.id))
+                add(a.id);
+    } else {
+        for (const auto &adapter : select_adapters(adapters, preset, {}, {}))
+            add(adapter.id);
+    }
+    if (selected.empty()) {
+        string error = "no live feeds match the requested selection and channels";
+        for (const auto &omitted : session.omitted_venues)
+            error += " [" + omitted.at("venue").get<string>() + ": " + omitted.at("reason").get<string>() + "]";
+        throw std::invalid_argument(error);
+    }
+    return selected;
+}
+
+void read_venue_quotes(const Values &v, const std::vector<Adapter> &selected, std::map<string, string> &quotes,
+                       bool live) {
+    if (v.contains("--venue-quote"))
+        for (const auto &entry : v.at("--venue-quote")) {
+            const auto separator = entry.find('=');
+            if (separator == 0 || separator == string::npos || separator + 1 == entry.size())
+                throw std::invalid_argument("expected --venue-quote ID=QUOTE");
+            const auto id = lower(entry.substr(0, separator));
+            if (std::none_of(selected.begin(), selected.end(), [&](const Adapter &a) { return a.id == id; }))
+                throw std::invalid_argument(string("quote override references unselected ") +
+                                            (live ? "live venue: " : "venue: ") + id);
+            if (!quotes.emplace(id, ticker(entry.substr(separator + 1))).second)
+                throw std::invalid_argument("duplicate quote override: " + id);
+        }
+}
+
+void set_live_quotes(const Values &v, const ScanOptions &scan, std::vector<Adapter> &selected,
+                     LiveOptions &session) {
+    read_venue_quotes(v, selected, session.venue_quotes, true);
+    if (v.contains("--upbit-quote")) {
+        if (std::none_of(selected.begin(), selected.end(), [](const Adapter &a) { return a.id == "upbit"; }))
+            throw std::invalid_argument("--upbit-quote requires Upbit in the live selection");
+        if (session.venue_quotes.contains("upbit"))
+            throw std::invalid_argument("choose one of --upbit-quote and --venue-quote upbit=QUOTE");
+        session.upbit_quote = ticker(value(v, "--upbit-quote", ""));
+    }
+    if (v.contains("--quote") || scan.korea_overseas)
+        return;
+    if (!v.contains("--preset") && !v.contains("--venues"))
+        return;
+
+    const auto preset = value(v, "--preset", "default");
+    std::erase_if(selected, [&](const Adapter &a) {
+        if (session.venue_quotes.contains(a.id) || (a.id == "upbit" && !session.upbit_quote.empty()))
+            return false;
+        string quote = scan.quote;
+        if (v.contains("--venues") || preset == "live" || preset == "all") {
+            quote = default_live_quote(a.id);
+        }
+        string reason;
+        if (quote == scan.asset)
+            reason = "base equals implicit quote " + quote;
+        else if (a.id != "bitfinex") {
+            try {
+                (void)wire_product(a.id, scan.asset, quote);
+            } catch (const std::invalid_argument &error) {
+                reason = error.what();
+            }
+        }
+        if (reason.empty()) {
+            if (quote != scan.quote)
+                session.venue_quotes.emplace(a.id, quote);
+            return false;
+        }
+        Json channels = Json::array();
+        if (session.books && live_book_supported(a.id))
+            channels.push_back("book");
+        if (session.trades && live_trade_supported(a.id))
+            channels.push_back("trade");
+        session.omitted_venues.push_back(
+            {{"venue", a.id}, {"channels", std::move(channels)}, {"quote", quote}, {"reason", reason}});
+        return true;
+    });
+    if (selected.empty()) {
+        string message = "no live feeds match the asset and implicit quotes";
+        for (const auto &omitted : session.omitted_venues)
+            message += " [" + omitted.at("venue").get<string>() + ": " + omitted.at("reason").get<string>() + "]";
+        throw std::invalid_argument(message);
+    }
+}
+
+void require_market_data_opt_in() {
+    const char *enabled = std::getenv("ARBCHK_MARKET_DATA");
+    if (!enabled || std::string_view(enabled) != "1")
+        throw std::invalid_argument("market data access disabled. Check venue terms for your use, then set ARBCHK_MARKET_DATA=1 for this command");
+}
+
+int run(int argc, char **argv) {
+    if (argc == 2 && string(argv[1]) == "--version") {
+        std::cout << "arb-check " << ARB_VERSION << "\n";
+        return 0;
+    }
+    if (argc <= 1 || string(argv[1]) == "--help" || string(argv[1]) == "-h") {
+        std::cout << usage;
+        return 0;
+    }
+    const string cmd = argv[1];
+    if (argc >= 3 && string(argv[2]) == "--help") {
+        std::cout << usage;
+        return 0;
+    }
+    if (cmd == "evidence")
+        return run_evidence(std::vector<string>(argv + 2, argv + argc), std::cout, std::cerr);
+    if (cmd == "gaps") {
+        const auto v = parse(argc, argv, 2, {"--asset", "--limit"});
+        const auto asset = v.contains("--asset") ? ticker(value(v, "--asset", ""), true) : "";
+        std::cout << recent_research_gaps(asset, number(v, "--limit", 5, 1, 20)).dump() << "\n";
+        return 0;
+    }
+    auto adapters = all_adapters();
+    if (cmd == "venues") {
+        auto v = parse(argc, argv, 2, {"--json", "--preset", "--allowlist"});
+        Json rows = Json::array();
+        for (const auto &a : select_adapters(adapters, value(v, "--preset", "all"), {}, allowed(v))) {
+            Json row{{"id", a.id}, {"operator", a.operator_id}, {"docs", a.docs}};
+            row.update(live_surface_coverage(a.id));
+            rows.push_back(std::move(row));
+        }
+        if (v.contains("--json"))
+            std::cout << rows.dump() << "\n";
+        else
+            for (const auto &row : rows)
+                std::cout << row.at("id").get<string>() << "\t" << row.at("operator").get<string>() << "\n";
+        return 0;
+    }
+    if (cmd == "coverage") {
+        auto v = parse(argc, argv, 2, {"--json"});
+        auto report = venue_coverage(adapters);
+        if (v.contains("--json"))
+            std::cout << report.dump() << "\n";
+        else {
+            std::cout << report.at("evidence").get<string>() << "\n"
+                      << report.at("summary").dump(2)
+                      << "\nOperator\tAdapter\tCatalog\tSpot lookup\tBook\tTape\tLive book\tLive tape\n";
+            for (const auto &venue : report.at("venues")) {
+                for (const auto &surface : venue.at("native_surfaces")) {
+                    std::cout << venue.at("operator_id").get<string>() << "\t" << surface.at("id").get<string>();
+                    for (const auto *capability : {"catalog", "spot_catalog", "book", "tape", "live_book", "live_tape"})
+                        std::cout << "\t" << (surface.at(capability).get<bool>() ? "yes" : "-");
+                    std::cout << "\n";
+                }
+            }
+        }
+        return 0;
+    }
+    const bool has_asset = argc >= 3 && !string(argv[2]).starts_with("--");
+    if (!has_asset && cmd != "tui")
+        throw std::invalid_argument("missing command argument");
+    if (cmd == "stream") {
+        if (argc < 4)
+            throw std::invalid_argument("stream needs a venue and native product");
+        auto v = parse(argc, argv, 4, {"--seconds", "--events", "--allowlist"});
+        select_adapters(adapters, "all", {argv[2]}, allowed(v));
+        require_market_data_opt_in();
+        return stream_tape(argv[2], argv[3], number(v, "--seconds", 0, 0, 86400),
+                           number(v, "--events", 0, 0, 10000000), std::cout);
+    }
+    const bool live = cmd == "live" || cmd == "tui" || cmd == "observe";
+    const bool screen = cmd == "screen";
+    if (cmd != "scan" && cmd != "routes" && !screen && cmd != "premium" && cmd != "watch" && cmd != "quotes" && cmd != "carry" && !live)
+        throw std::invalid_argument("unknown command: " + cmd);
+    std::set<string> options = {"--json",     "--preset",      "--venues",        "--allowlist",
+                                "--size",     "--fee-bps",     "--venue-fee",     "--max-age",
+                                "--max-skew", "--max-markets", "--tape",          "--no-transfers",
+                                "--timeout",  "--jobs",        "--identity-file", "--require-identity"};
+    if (cmd == "premium") {
+        options.insert("--reference-quote");
+        options.insert("--local-quote");
+    } else
+        options.insert("--quote");
+    if (cmd == "watch") {
+        options.insert("--interval");
+        options.insert("--cycles");
+    }
+    if (cmd == "quotes" || live)
+        options = {"--quote",   "--venues",        "--allowlist",        "--size",
+                   "--fee-bps", "--venue-fee",     "--max-age",          "--max-skew",
+                   "--timeout", "--identity-file", "--require-identity", "--seconds",
+                   "--events"};
+    if (live) {
+        options.insert("--channels");
+        options.insert("--preset");
+        options.insert("--venue-quote");
+        options.insert("--upbit-quote");
+        if (cmd == "tui") {
+            options.insert("--fps");
+            options.insert("--no-transfers");
+        }
+    }
+    if (cmd == "carry")
+        options = {"--quote",       "--venues",  "--allowlist", "--max-age", "--max-skew",
+                   "--max-markets", "--timeout", "--jobs",      "--json"};
+    options.insert("--max-age-ms");
+    options.insert("--max-skew-ms");
+    if (cmd == "routes")
+        options.insert("--decision");
+    if (screen)
+        options.insert({"--sort", "--positive-only", "--full-only", "--limit"});
+    if (cmd == "routes" || screen || cmd == "tui") {
+        options.insert("--report-quote");
+        options.insert("--budget");
+        options.insert("--korea-overseas");
+        options.insert("--venue-quote");
+        options.insert("--account-limits");
+    }
+    if (cmd != "carry")
+        options.insert("--fee-profile");
+    auto v = parse(argc, argv, has_asset ? 3 : 2, options);
+    if (v.contains("--decision") && !v.contains("--budget"))
+        throw std::invalid_argument("--decision requires --budget");
+    TuiWorkspaceLoad saved;
+    if (cmd == "tui")
+        saved = load_tui_workspace();
+    bool saved_selection = saved.state && !v.contains("--venues") && !v.contains("--preset");
+    const bool regional_scope = v.contains("--korea-overseas") || (saved_selection && saved.state->korea_overseas);
+    if (saved_selection && v.contains("--korea-overseas")) {
+        auto ids = saved.state->venues;
+        for (const auto &[id, quote] : saved.state->route_venues)
+            ids.push_back(id);
+        saved_selection = std::any_of(ids.begin(), ids.end(), is_korean_spot_venue) &&
+                          !std::all_of(ids.begin(), ids.end(), is_korean_spot_venue);
+    }
+    bool saved_quote = saved_selection && !v.contains("--quote");
+    ScanOptions opts;
+    opts.premium = cmd == "premium";
+    opts.routes = cmd == "routes" || screen;
+    opts.korea_overseas = regional_scope;
+    detail::ScreenRequest request;
+    if (screen) {
+        if (!v.contains("--budget"))
+            throw std::invalid_argument("screen requires --budget in the reporting currency");
+        const auto sort = value(v, "--sort", "trade");
+        if (sort != "trade" && sort != "depth" && sort != "cycle")
+            throw std::invalid_argument("--sort expects trade, depth or cycle");
+        request.cycle = sort == "cycle";
+        request.depth = sort == "depth";
+        request.full = v.contains("--full-only");
+        request.positive = v.contains("--positive-only");
+        request.limit = number(v, "--limit", detail::screen_batch_size, 1, detail::screen_batch_size);
+        if (sort != "trade" && request.full)
+            throw std::invalid_argument("--full-only requires trade sort");
+        const string symbols = argv[2];
+        std::istringstream csv(symbols);
+        std::set<string> seen;
+        for (string symbol; std::getline(csv, symbol, ',');) {
+            auto code = ticker(symbol, true);
+            if (!seen.insert(code).second)
+                throw std::invalid_argument("duplicate screen asset: " + code);
+            request.assets.push_back(std::move(code));
+        }
+        if (symbols.empty() || symbols.back() == ',' || request.assets.size() > detail::screen_batch_size)
+            throw std::invalid_argument("screen expects 1 to 8 comma-separated assets");
+    }
+    opts.asset = screen ? request.assets.front()
+                        : ticker(has_asset ? argv[2] : saved.state ? saved.state->asset : "BTC", live || opts.routes);
+    opts.report_quote = ticker(value(v, "--report-quote", saved.state ? saved.state->report_quote : "USDT"));
+    if (v.contains("--budget")) {
+        opts.budget = value(v, "--budget", "");
+        if (parse_decimal(*opts.budget) <= 0)
+            throw std::invalid_argument("--budget must be positive");
+    } else if (saved.state && opts.report_quote == saved.state->report_quote)
+        opts.budget = saved.state->budget;
+    if (opts.routes && !opts.budget && (opts.korea_overseas || v.contains("--account-limits")))
+        throw std::invalid_argument("regional and account capacity checks require --budget in the reporting currency");
+    if (v.contains("--account-limits"))
+        opts.account_limits = std::make_shared<AccountLimits>(load_account_limits(value(v, "--account-limits", "")));
+    if (((opts.routes || opts.budget) && opts.asset == opts.report_quote) ||
+        std::find(request.assets.begin(), request.assets.end(), opts.report_quote) != request.assets.end())
+        throw std::invalid_argument("choose a reporting currency distinct from the asset");
+    opts.pricing.size = value(v, "--size", saved.state ? saved.state->size : "1");
+    if (parse_decimal(opts.pricing.size) <= 0)
+        throw std::invalid_argument("size must be positive");
+    if (v.contains("--quote"))
+        opts.quote = ticker(value(v, "--quote", ""));
+    else if (saved_quote)
+        opts.quote = saved.state->quote;
+    if ((cmd == "quotes" || live) && opts.quote.empty())
+        opts.quote = live && value(v, "--preset", "default") == "korea" ? "KRW" : "USD";
+    opts.reference_quote = ticker(value(v, "--reference-quote", "USDT"));
+    opts.local_quote = ticker(value(v, "--local-quote", "KRW"));
+    if (opts.premium && (opts.asset == opts.reference_quote || opts.asset == opts.local_quote ||
+                         opts.local_quote == opts.reference_quote))
+        throw std::invalid_argument("premium requires three distinct currencies");
+    opts.pricing.max_age_ms = clock_budget(v, "--max-age", 15, 1);
+    opts.pricing.max_skew_ms = clock_budget(v, "--max-skew", 2, 0);
+    opts.pricing.require_verified_identity = v.contains("--require-identity");
+    if (v.contains("--identity-file"))
+        opts.identities = pins(value(v, "--identity-file", ""));
+    if (v.contains("--fee-bps")) {
+        opts.pricing.fee_bps = value(v, "--fee-bps", "");
+        fee_check(*opts.pricing.fee_bps);
+    }
+    opts.jobs = number(v, "--jobs", 8, 1, 32);
+    opts.tape = number(v, "--tape", opts.premium || opts.routes ? 0 : 5, 0, 100);
+    opts.max_markets = number(v, "--max-markets", opts.routes ? 6 : 3, 1, 50);
+    opts.timeout = number(v, "--timeout", 8, 1, 60);
+    opts.transfers = !v.contains("--no-transfers");
+    auto selection = v.contains("--venues") ? venue_ids(value(v, "--venues", "")) : std::vector<string>{};
+    auto allowlist = allowed(v);
+    if (saved_selection) {
+        selection = saved.state->venues;
+        if (!allowlist.empty())
+            std::erase_if(selection, [&](const string &id) {
+                return std::find(allowlist.begin(), allowlist.end(), id) == allowlist.end();
+            });
+    }
+    LiveOptions session;
+    if (live) {
+        if (v.contains("--venues") && v.contains("--preset"))
+            throw std::invalid_argument("choose one of --venues and --preset");
+        const auto channels = value(v, "--channels", "book,trade");
+        if (channels != "book" && channels != "trade" && channels != "book,trade" && channels != "trade,book")
+            throw std::invalid_argument("--channels expects book, trade or book,trade");
+        session.books = channels != "trade";
+        session.trades = channels != "book";
+        session.seconds = number(v, "--seconds", cmd == "observe" ? 10 : 0, cmd == "observe" ? 1 : 0, 86400);
+        session.events = number(v, "--events", 0, 0, 10000000);
+        if (saved_selection) {
+            const auto usable = [&](const Adapter &a) {
+                return (session.books && live_book_supported(a.id)) || (session.trades && live_trade_supported(a.id));
+            };
+            auto permitted = select_adapters(adapters, "all", {}, allowlist);
+            std::erase_if(permitted, [&](const Adapter &a) { return !usable(a); });
+            std::erase_if(selection, [&](const string &id) {
+                return std::none_of(permitted.begin(), permitted.end(), [&](const Adapter &a) { return a.id == id; });
+            });
+            if (selection.size() != saved.state->venues.size()) {
+                saved.warning += " Some saved venues are unavailable for this selection.";
+                if (selection.empty()) {
+                    if (permitted.empty())
+                        throw std::invalid_argument("no allowed venues support the requested live channels");
+                    selection.push_back(permitted.front().id);
+                    if (saved_quote) {
+                        opts.quote = default_live_quote(selection.front());
+                        saved_quote = false;
+                    }
+                    saved.warning += " Showing " + selection.front() + ".";
+                }
+            }
+        }
+    }
+    if (opts.premium && selection.empty() && !v.contains("--preset"))
+        selection = {"coinone", "binance"};
+    if (opts.korea_overseas && !saved_selection && selection.empty() && !v.contains("--preset")) {
+        if (!allowlist.empty()) {
+            selection = allowlist;
+            if (live)
+                std::erase_if(selection, [&](const string &id) {
+                    return !(session.books && live_book_supported(id)) && !(session.trades && live_trade_supported(id));
+                });
+        } else {
+            selection = {"upbit", "bithumb", "coinone", "digitalx", "binance", "bitget", "gate", "kucoin"};
+            if (!live)
+                selection.push_back("gopax");
+        }
+        if (selection.empty())
+            throw std::invalid_argument("no permitted venues for regional capacity");
+    }
+    if (opts.routes && selection.empty() && !v.contains("--preset") && allowlist.empty())
+        selection = {"binance", "okx", "bybit", "kraken", "coinbase", "bitstamp"};
+    if (cmd == "quotes" && selection.empty())
+        selection = {"kraken", "coinbase"};
+    if (cmd == "carry" && selection.empty())
+        selection = {"binanceusdm", "bybitlinear", "okxswap", "krakenfutures"};
+    auto preset = value(v, "--preset", opts.routes && !allowlist.empty() ? "all" : "default");
+    if (opts.routes && v.contains("--preset") && v.contains("--venues"))
+        throw std::invalid_argument("choose one of --venues and --preset");
+    auto selected = live ? select_live_adapters(adapters, preset, selection, allowlist, session)
+                         : select_adapters(adapters, preset, selection, allowlist);
+    if (opts.routes) {
+        const auto non_spot = [](const Adapter &a) { return a.id != a.operator_id && a.id != "hyperliquidspot"; };
+        if (v.contains("--venues") && std::any_of(selected.begin(), selected.end(), non_spot))
+            throw std::invalid_argument("route analysis requires spot venues");
+        std::erase_if(selected, non_spot);
+        if (selected.empty())
+            throw std::invalid_argument("no spot venues in selection");
+    }
+    if (opts.routes) {
+        read_venue_quotes(v, selected, opts.route_venue_quotes, false);
+        if (opts.korea_overseas) {
+            const auto domestic = std::count_if(selected.begin(), selected.end(),
+                [](const Adapter &a) { return is_korean_spot_venue(a.id); });
+            if (domestic == 0 || static_cast<size_t>(domestic) == selected.size())
+                throw std::invalid_argument("--korea-overseas requires both Korean and overseas venues");
+            if (!v.contains("--quote"))
+                for (const auto &a : selected)
+                    opts.route_venue_quotes.try_emplace(a.id, is_korean_spot_venue(a.id) ? "KRW" : opts.report_quote);
+        }
+    }
+    // An implicit quote collision can omit a requested venue for this asset only.
+    if (v.contains("--venue-fee"))
+        for (const auto &entry : v.at("--venue-fee")) {
+            auto pos = entry.find('=');
+            if (pos == string::npos)
+                throw std::invalid_argument("expected --venue-fee ID=BPS");
+            auto id = entry.substr(0, pos), fee = entry.substr(pos + 1);
+            if (std::none_of(selected.begin(), selected.end(), [&](const Adapter &a) { return a.id == id; }))
+                throw std::invalid_argument("fee override references unselected adapter: " + id);
+            fee_check(fee);
+            if (!opts.pricing.venue_fee_bps.emplace(id, fee).second)
+                throw std::invalid_argument("duplicate fee override: " + id);
+        }
+    if (live)
+        set_live_quotes(v, opts, selected, session);
+    if (saved_quote) {
+        for (const auto &a : selected) {
+            if (saved.state->venue_quotes.contains(a.id) && !(a.id == "upbit" && !session.upbit_quote.empty()))
+                session.venue_quotes.try_emplace(a.id, saved.state->venue_quotes.at(a.id));
+        }
+    }
+    if (cmd == "tui" && opts.korea_overseas && !v.contains("--quote") &&
+        (!saved_quote || v.contains("--korea-overseas")))
+        for (const auto &a : selected)
+            if (a.id != "upbit" || session.upbit_quote.empty())
+                session.venue_quotes.try_emplace(a.id, is_korean_spot_venue(a.id) ? "KRW" : opts.report_quote);
+    if (cmd != "carry") {
+        std::optional<std::filesystem::path> path;
+        if (v.contains("--fee-profile"))
+            path = value(v, "--fee-profile", "");
+        opts.fee_provenance = apply_fee_profile(opts.pricing, load_fee_profile(path, adapters));
+    }
+    require_market_data_opt_in();
+    if (cmd == "watch")
+        return watch(selected, opts, number(v, "--interval", 10, 1, 3600),
+                     number(v, "--cycles", 6, 1, 1000000), std::cout);
+    if (live) {
+        if (cmd == "tui") {
+            TuiWorkspaceOptions workspace;
+            workspace.warning = saved.warning;
+            workspace.available_venues = select_adapters(adapters, "all", {}, allowlist);
+            for (const auto &a : workspace.available_venues)
+                if ((a.id == a.operator_id || a.id == "hyperliquidspot") && a.catalog && a.book &&
+                    !(session.books && live_book_supported(a.id)) && !(session.trades && live_trade_supported(a.id))) {
+                    workspace.available_route_venues.push_back(a);
+                    if (saved_selection && saved.state->route_venues.contains(a.id))
+                        workspace.route_venues.emplace(a.id, saved.state->route_venues.at(a.id));
+                }
+            std::erase_if(workspace.available_venues, [&](const Adapter &a) {
+                return !(session.books && live_book_supported(a.id)) && !(session.trades && live_trade_supported(a.id));
+            });
+            workspace.native_quotes = !v.contains("--quote") && (!saved_selection || saved.state->native_quotes);
+            if (saved.state)
+                workspace.watchlist = saved.state->watchlist;
+            return run_tui(selected, opts, session, number(v, "--fps", 60, 1, 120), workspace);
+        }
+        if (cmd == "observe")
+            return observe(selected, opts, session, std::cout, std::cerr);
+        return stream_live(selected, opts, session);
+    }
+    if (cmd == "quotes")
+        return stream_quotes(selected, opts, number(v, "--seconds", 0, 0, 86400),
+                             number(v, "--events", 0, 0, 10000000), std::cout);
+    if (cmd == "carry") {
+        auto report = carry(selected, opts);
+        if (v.contains("--json"))
+            std::cout << report.dump() << "\n";
+        else
+            show_carry(report, std::cout);
+        return report.at("usable_observations") == 0 ? 1 : 0;
+    }
+    if (screen)
+        return detail::run_spot_screen(selected, opts, request, std::cout);
+    auto report = scan(selected, opts);
+    if (opts.routes) {
+        const auto archive = archive_route_report(report);
+        const auto receipt = v.contains("--decision") ? route_decision_receipt(report, archive, now_ms(), false)
+                                                     : route_brief(report, archive);
+        std::cout << receipt.dump() << "\n";
+        return report.at("acquisition").at("books_received") == 0 ? 1 : 0;
+    }
+    if (v.contains("--json"))
+        std::cout << report.dump() << "\n";
+    else
+        show_scan(report, std::cout);
+    const auto &venues = report.at("venues");
+    return std::all_of(venues.begin(), venues.end(), [](const auto &r) { return r.at("listed").is_null(); })
+               ? 1
+               : 0;
+}
+} // namespace
+int main(int argc, char **argv) {
+    try {
+        return run(argc, argv);
+    } catch (const std::exception &e) {
+        std::cerr << "arb-check: " << arb::detail::diagnostic_text(e.what()) << "\n";
+        return 2;
+    }
+}

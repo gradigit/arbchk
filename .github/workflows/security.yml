@@ -1,0 +1,29 @@
+name: Security
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Scan Git history and the checked-out tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 -o scan.tgz \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  scan.tgz" | sha256sum --check
+          tar xzf scan.tgz gitleaks
+          cd "$GITHUB_WORKSPACE"
+          args=(--no-banner --redact=100 --config .gitleaks.toml --max-decode-depth 3 --max-archive-depth 3)
+          "$RUNNER_TEMP/gitleaks" git "${args[@]}" --log-opts="--all --full-history --diff-merges=first-parent" .
+          "$RUNNER_TEMP/gitleaks" dir "${args[@]}" .

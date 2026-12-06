@@ -1,0 +1,13 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Exact public token contract IDs used as expected values in transfer unit tests"
+condition = "AND"
+paths = ['''^native/tests/(transfer_test.cpp|funding_coinone_test.inc|funding_test.cpp)$''']
+regexTarget = "secret"
+regexes = [
+  '''^0xdac17f958d2ee523a2206206994597c13d831ec7$''',
+  '''^0x256ea35422b2f36b24ac1d66159fe69e75918c37$''',
+  '''^TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t$''',
+]

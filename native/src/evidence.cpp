@@ -1,0 +1,1406 @@
+#include "arb/evidence.hpp"
+#include "arb/archive_parts.hpp"
+#include "arb/pricing.hpp"
+#include "arb/research_store.hpp"
+#include "diagnostic_text.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <charconv>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <fcntl.h>
+#include <limits>
+#include <map>
+#include <optional>
+#include <ostream>
+#include <set>
+#include <stdexcept>
+#include <string_view>
+#include <sys/stat.h>
+#include <system_error>
+#include <tuple>
+#include <unistd.h>
+
+namespace arb {
+namespace {
+using Json = nlohmann::json;
+using std::string;
+using namespace std::string_view_literals;
+
+constexpr std::size_t max_record = archive_record_limit;
+constexpr std::uint64_t max_scan = 512 * 1024 * 1024;
+constexpr std::uint64_t max_lines = 1'000'000;
+constexpr std::size_t max_groups = 512;
+constexpr int max_depth = 64;
+constexpr std::size_t max_scalar = 192;
+
+enum class Mode { summary, detail, decision };
+
+struct Options {
+    Mode mode = Mode::summary;
+    string file, event, venue, pointer, hash;
+    std::size_t rows = 16, bytes = 8192, start = 0;
+    std::uint64_t line = 0;
+    std::optional<std::uint64_t> offset;
+};
+
+std::uint64_t number(std::string_view key, std::string_view value, std::uint64_t lo, std::uint64_t hi) {
+    std::uint64_t n = 0;
+    const auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), n);
+    if (ec != std::errc{} || end != value.data() + value.size() || n < lo || n > hi)
+        throw std::invalid_argument(string(key) + " must be an integer in " + std::to_string(lo) + ".." +
+                                    std::to_string(hi));
+    return n;
+}
+
+Options options(const std::vector<string> &args) {
+    if (args.size() < 2 || (args[0] != "summary" && args[0] != "detail" && args[0] != "decision"))
+        throw std::invalid_argument("expected evidence summary FILE, evidence detail FILE --line N, or evidence decision FILE");
+    Options o;
+    if (args[0] == "detail")
+        o.mode = Mode::detail;
+    else if (args[0] == "decision")
+        o.mode = Mode::decision;
+    o.file = args[1];
+    std::set<string> seen;
+    for (std::size_t i = 2; i < args.size();) {
+        const auto &key = args[i++];
+        if (i == args.size() || args[i].starts_with("--"))
+            throw std::invalid_argument("missing value for " + key);
+        if (!seen.insert(key).second)
+            throw std::invalid_argument("duplicate option " + key);
+        const auto &value = args[i++];
+        if (key == "--max-rows" && o.mode != Mode::decision)
+            o.rows = number(key, value, 1, 100);
+        else if (key == "--max-bytes")
+            o.bytes = number(key, value, 1024, 32768);
+        else if (o.mode == Mode::summary && (key == "--event" || key == "--venue")) {
+            if (value.empty() || value.size() > max_scalar)
+                throw std::invalid_argument("invalid value for " + key);
+            (key == "--event" ? o.event : o.venue) = value;
+        } else if (o.mode == Mode::detail && key == "--line")
+            o.line = number(key, value, 1, max_lines);
+        else if (o.mode == Mode::detail && key == "--offset")
+            o.offset = number(key, value, 0, max_scan - 1);
+        else if (o.mode == Mode::detail && key == "--hash") {
+            if (value.size() != 16 || value.find_first_not_of("0123456789abcdef") != string::npos)
+                throw std::invalid_argument("--hash requires a 16-digit lowercase hexadecimal record hash");
+            o.hash = value;
+        } else if (o.mode == Mode::detail && key == "--start")
+            o.start = number(key, value, 0, max_scan);
+        else if (o.mode == Mode::detail && key == "--pointer") {
+            if (value.size() > 2048)
+                throw std::invalid_argument("--pointer exceeds 2048 bytes");
+            try {
+                (void)Json::json_pointer(value);
+            } catch (const Json::exception &) {
+                throw std::invalid_argument("invalid JSON pointer");
+            }
+            o.pointer = value;
+        } else
+            throw std::invalid_argument("unexpected option " + key);
+    }
+    if (o.mode == Mode::detail && !o.line)
+        throw std::invalid_argument("detail requires --line");
+    if (o.offset && o.hash.empty())
+        throw std::invalid_argument("--offset requires the locator's --hash");
+    return o;
+}
+
+struct Line {
+    string raw;
+    std::uint64_t offset = 0, number = 0;
+    bool terminated = false, oversized = false;
+};
+
+// Read through a stable regular-file descriptor. The scan consumes only the
+// initially observed size, and a final stat detects changes during the read.
+class Source {
+  public:
+    explicit Source(const string &path)
+        : fd_(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC)) {
+        if (fd_ < 0)
+            throw std::system_error(errno, std::generic_category(), "open evidence source");
+        if (::fstat(fd_, &stat_) < 0 || !S_ISREG(stat_.st_mode)) {
+            ::close(fd_);
+            throw std::runtime_error("evidence source must be a readable regular file");
+        }
+    }
+    ~Source() { ::close(fd_); }
+    Source(const Source &) = delete;
+    Source &operator=(const Source &) = delete;
+
+    std::uint64_t size() const { return stat_.st_size; }
+    std::uint64_t position() const { return position_; }
+    int fd() const { return fd_; }
+
+    void seek(std::uint64_t position) {
+        position_ = position;
+        used_ = end_ = 0;
+    }
+
+    bool next(Line &line, std::uint64_t number) {
+        line.raw.clear();
+        line.offset = position_;
+        line.number = number;
+        line.terminated = line.oversized = false;
+        const auto limit = std::min(size(), max_scan);
+        while (position_ < limit) {
+            if (used_ == end_) {
+                end_ = read(buf_.data(), std::min<std::uint64_t>(buf_.size(), limit - position_), position_);
+                used_ = 0;
+            }
+            const char *start = buf_.data() + used_;
+            const auto *nl = static_cast<const char *>(std::memchr(start, '\n', end_ - used_));
+            const std::size_t length = nl ? nl - start : end_ - used_;
+            if (length > max_record - line.raw.size())
+                line.oversized = true;
+            if (!line.oversized)
+                line.raw.append(start, length);
+            used_ += length + (nl != nullptr);
+            position_ += length + (nl != nullptr);
+            if (nl) {
+                line.terminated = true;
+                return true;
+            }
+        }
+        return position_ > line.offset;
+    }
+
+    string whole() const {
+        string raw(size(), '\0');
+        if (!raw.empty())
+            read(raw.data(), raw.size(), 0);
+        return raw;
+    }
+
+    bool boundary(std::uint64_t offset) const {
+        if (offset >= size())
+            return false;
+        if (offset == 0)
+            return true;
+        char previous;
+        read(&previous, 1, offset - 1);
+        return previous == '\n';
+    }
+
+    bool at_end() const { return position_ == size(); }
+
+    void verify() const {
+        struct stat after {};
+        if (::fstat(fd_, &after) < 0)
+            throw std::system_error(errno, std::generic_category(), "stat evidence source");
+#if defined(__APPLE__)
+        const auto before_time = stat_.st_mtimespec, after_time = after.st_mtimespec;
+        const auto before_change = stat_.st_ctimespec, after_change = after.st_ctimespec;
+#else
+        const auto before_time = stat_.st_mtim, after_time = after.st_mtim;
+        const auto before_change = stat_.st_ctim, after_change = after.st_ctim;
+#endif
+        const auto same = [](const auto &a, const auto &b) {
+            return a.tv_sec == b.tv_sec && a.tv_nsec == b.tv_nsec;
+        };
+        if (stat_.st_size != after.st_size || !same(before_time, after_time) || !same(before_change, after_change))
+            throw std::runtime_error("evidence source changed during the read");
+    }
+
+  private:
+    std::size_t read(char *dest, std::size_t length, std::uint64_t offset) const {
+        std::size_t done = 0;
+        while (done < length) {
+            const auto count = ::pread(fd_, dest + done, length - done, static_cast<off_t>(offset + done));
+            if (count < 0 && errno == EINTR)
+                continue;
+            if (count < 0)
+                throw std::system_error(errno, std::generic_category(), "read evidence source");
+            if (count == 0)
+                throw std::runtime_error("evidence source was truncated during the read");
+            done += static_cast<std::size_t>(count);
+        }
+        return done;
+    }
+
+    int fd_;
+    struct stat stat_ {};
+    std::uint64_t position_ = 0;
+    std::array<char, 64 * 1024> buf_;
+    std::size_t used_ = 0, end_ = 0;
+};
+
+bool blank(std::string_view s) {
+    return s.find_first_not_of(" \r\t") == std::string_view::npos;
+}
+
+Json parse_record(const string &raw) {
+    try {
+        return Json::parse(raw, [](int depth, Json::parse_event_t, const Json &) {
+            if (depth > max_depth)
+                throw std::range_error("JSON record nesting limit");
+            return true;
+        }, false);
+    } catch (const std::range_error &) {
+        return Json::value_t::discarded;
+    }
+}
+
+const Json &field(const Json &node, std::string_view name) {
+    static const Json missing;
+    const auto it = node.find(name);
+    return it == node.end() ? missing : *it;
+}
+
+std::string_view word(const Json &node, std::string_view key) {
+    const auto &v = field(node, key);
+    if (!v.is_string() || v.get_ref<const string &>().size() > max_scalar)
+        return {};
+    return v.get_ref<const string &>();
+}
+
+std::uint64_t natural(const Json &value) {
+    if (value.is_number_unsigned())
+        return value.get<std::uint64_t>();
+    if (value.is_number_integer() && value.get<std::int64_t>() > 0)
+        return value.get<std::int64_t>();
+    return 0;
+}
+
+std::uint64_t natural(const Json &node, std::string_view key) {
+    return natural(field(node, key));
+}
+
+bool timeline_record(const Json &node) {
+    return field(node, "event").is_string() || field(node, "watch").is_object();
+}
+
+struct Snapshot {
+    Line line;
+    Json node;
+};
+
+std::optional<Snapshot> snapshot(Source &source) {
+    // A native one-line event or watch cycle remains NDJSON even when it is
+    // the sole record. A native snapshot may be pretty-printed.
+    if (source.size() > max_record)
+        return std::nullopt;
+    auto raw = source.whole();
+    auto node = parse_record(raw);
+    if (node.is_structured() && !timeline_record(node))
+        return Snapshot{Line{std::move(raw), 0, 1}, std::move(node)};
+    return std::nullopt;
+}
+
+string record_hash(std::string_view raw) {
+    // FNV-1a pins archived record bytes for accidental-change detection.
+    std::uint64_t hash = 14695981039346656037ull;
+    for (const unsigned char c : raw)
+        hash = (hash ^ c) * 1099511628211ull;
+    char digits[16];
+    const auto result = std::to_chars(digits, digits + sizeof digits, hash, 16);
+    return string(digits + sizeof digits - result.ptr, '0') + string(digits, result.ptr);
+}
+
+struct Locator {
+    explicit Locator(const Line &source, string known_hash = {}) : line(source), hash(std::move(known_hash)) {}
+    Json at(std::string_view pointer = {}) const {
+        if (hash.empty())
+            hash = record_hash(line.raw);
+        return {{"line", line.number}, {"offset", line.offset}, {"hash", hash}, {"pointer", pointer}};
+    }
+    const Line &line;
+    mutable string hash;
+};
+
+string child(std::string_view parent, std::string_view name) {
+    string result(parent);
+    result += '/';
+    for (char c : name) {
+        if (c == '~')
+            result += "~0";
+        else if (c == '/')
+            result += "~1";
+        else
+            result += c;
+    }
+    return result;
+}
+
+Json select(const Json &node, std::initializer_list<std::string_view> names) {
+    Json selected = Json::object();
+    for (const auto key : names) {
+        const auto v = node.find(key);
+        if (v != node.end() && v->is_primitive() && (!v->is_string() || v->get_ref<const string &>().size() <= max_scalar))
+            selected[key] = *v;
+    }
+    return selected;
+}
+
+bool matches_venue(const Json &node, std::string_view venue) {
+    const auto &buy = field(node, "buy");
+    const auto &sell = field(node, "sell");
+    const auto scope = word(node, "scope");
+    const auto separator = scope.find("->");
+    const bool scoped = word(node, "event") == "missing" &&
+                        (scope.substr(0, scope.find('/')) == venue ||
+                         (separator != string::npos &&
+                          (scope.substr(0, separator) == venue || scope.substr(separator + 2) == venue)));
+    return word(node, "venue") == venue || word(node, "buy_venue") == venue ||
+           word(node, "sell_venue") == venue || word(node, "local_venue") == venue ||
+           word(node, "foreign_venue") == venue || word(node, "fx_venue") == venue ||
+           word(buy, "venue") == venue || word(sell, "venue") == venue || scoped;
+}
+
+bool embedded_venue(const Json &node, std::string_view venue) {
+    if (matches_venue(node, venue))
+        return true;
+    for (const auto key : {"venues", "feeds"})
+        for (const auto &entry : field(node, key))
+            if (matches_venue(entry, venue))
+                return true;
+    return false;
+}
+
+// Keep deterministic latest examples per kind/venue, while counting every
+// matching candidate and retaining the first distinct gap evidence separately.
+struct Candidate {
+    unsigned rank;
+    Json row;
+    std::uint64_t order = 0;
+};
+
+struct Summary {
+    explicit Summary(const Options &options) : o(options) {}
+
+    const Options &o;
+    std::uint64_t lines = 0, records = 0, matched = 0, candidates = 0, malformed = 0,
+                  oversized = 0, unterminated = 0, unmatched_seq = 0, group_limit = 0;
+    std::uint64_t gap_events = 0, local_gaps = 0, input_dropped = 0, output_dropped = 0,
+                  missing_catalogs = 0, book_errors = 0, quote_partials = 0, stale_books = 0, missing_fields = 0;
+    std::uint64_t marked_input_dropped = 0, marked_output_dropped = 0, total_bytes = 0, scanned_bytes = 0;
+    std::uint64_t latest = 0, max_age = 0, last_seq = 0, last_watch = 0, watch_cycles = 0;
+    std::uint64_t openings = 0, positive_fee_observations = 0;
+    bool scan_limit = false, snapshot_record = false, stream = false, native_live = false, research_records = false,
+         data_after_summary = false, multiple_summaries = false, indexed_projection = false;
+    std::uint64_t start_line = 0, summary_line = 0;
+    string producer_status, producer_reason;
+    Json scope = Json::object(), event_counts = Json::object(), pricing = Json::object(), peak_pricing,
+         first_open, first_positive_open, last_local_gap;
+    std::map<string, Candidate> groups;
+    std::map<string, Json> current_books;
+
+    void add(unsigned rank, std::string_view kind, string group, const Locator &loc, std::string_view path,
+             Json fields, bool first = false) {
+        if (!o.event.empty() && kind != o.event)
+            return;
+        ++candidates;
+        string key(kind);
+        key += '\n' + group;
+        auto at = groups.find(key);
+        if (at == groups.end()) {
+            if (groups.size() >= max_groups) {
+                ++group_limit;
+                return;
+            }
+            at = groups.try_emplace(std::move(key), Candidate{rank, nullptr}).first;
+        } else if (first)
+            return;
+        at->second = Candidate{rank, {{"kind", kind}, {"fields", std::move(fields)}, {"evidence", loc.at(path)}},
+                               candidates};
+    }
+
+    void context(const Json &record) {
+        const auto kind = word(record, "event");
+        if (kind.empty() || kind == "book" || kind == "trade" || kind == "aggregate_trade" ||
+            kind == "quote" || kind == "partial_quote" || kind == "route") {
+            const auto timestamp = std::max({natural(record, "as_of_ms"), natural(record, "received_ms"),
+                                             natural(record, "received_at_ms"), natural(record, "time_ms")});
+            latest = std::max(latest, timestamp);
+        }
+        const auto age = natural(record, "max_age_ms");
+        if (age)
+            max_age = age;
+        if (scope.empty() || kind.empty() || kind == "start")
+            scope.update(select(record, {"asset", "base", "size", "quote", "quote_filter", "max_age_ms", "max_skew_ms",
+                                         "fee_bps_per_leg", "local_quote", "reference_quote", "report_quote"}));
+    }
+
+    void comparison(const Json &record, const Locator &loc) {
+        const auto &value = field(record, "spot_comparison_coverage");
+        if (!value.is_object())
+            return;
+        pricing = select(value, {"evaluated", "evaluated_with_assumed_fees", "pairs_tested", "positive_gross",
+                                 "positive_after_assumed_fees", "positive_gross_unknown_fees"});
+        pricing["evidence"] = loc.at("/spot_comparison_coverage");
+        if (!field(value, "evaluated").is_number_integer())
+            return;
+        if (peak_pricing.is_null() || natural(value, "evaluated") > natural(peak_pricing, "evaluated"))
+            peak_pricing = {{"evaluated", field(value, "evaluated")}, {"evidence", pricing.at("evidence")}};
+    }
+
+    void route(const Json &row, std::string_view kind, const Locator &loc, const string &path) {
+        if (!o.venue.empty() && !matches_venue(row, o.venue))
+            return;
+        if (kind == "opportunity") {
+            const auto state = word(row, "state");
+            const bool positive = word(row, "classification") == "positive_after_fees";
+            positive_fee_observations += positive && (state == "open" || state == "update");
+            if (state == "open") {
+                ++openings;
+                auto opening = [&] {
+                    auto fields = select(row, {"buy_venue", "sell_venue", "quote", "gross_quote",
+                                               "fee_adjusted_quote", "seq"});
+                    fields["evidence"] = loc.at(path);
+                    return fields;
+                };
+                if (first_open.is_null())
+                    first_open = opening();
+                if (positive && first_positive_open.is_null())
+                    first_positive_open = opening();
+            }
+        }
+        const string group = string(word(row, "direction")) + '/' + string(word(row, "buy_venue")) + '/' +
+                             string(word(row, "buy_market")) + '/' + string(word(row, "sell_venue")) + '/' +
+                             string(word(row, "sell_market")) + '/' + string(word(row, "local_venue")) + '/' +
+                             string(word(row, "foreign_venue")) + '/' + string(word(row, "foreign_market")) + '/' +
+                             string(word(row, "state"));
+        add(2, kind, group, loc, path,
+            select(row, {"direction", "buy_venue", "buy_market", "sell_venue", "sell_market", "local_venue",
+                         "local_market", "foreign_venue", "foreign_market", "fx_venue", "fx_market", "quote", "size",
+                         "gross_quote", "gross_local", "gross_bps", "gross_status", "fee_adjusted_quote",
+                         "fee_adjusted_local", "fee_adjusted_bps", "fee_adjusted_status", "classification", "state",
+                         "reason", "seq", "identity_basis", "snapshot_skew_ms", "emitted_ms"}));
+    }
+
+    void report(const Json &record, const Locator &loc);
+    void research_route(const Json &row, const Locator &loc, const string &path);
+    void event(const Json &record, const Locator &loc);
+    void consume(const Json &record, const Locator &loc);
+    Json output(const std::filesystem::path &path) const;
+
+    void invalidate_books() { current_books.clear(); }
+};
+
+void Summary::research_route(const Json &row, const Locator &loc, const string &path) {
+    if (!o.venue.empty() && !matches_venue(row, o.venue))
+        return;
+    const auto &buy = field(row, "buy");
+    const auto &sell = field(row, "sell");
+    const auto &execution = field(row, "execution");
+    const auto &reporting = field(row, "reporting");
+    const auto &closure = field(row, "rebalance");
+    const auto &gross = field(reporting, "gross");
+    const auto &net = field(reporting, "fee_adjusted");
+    const auto transfer_status = [&](std::string_view leg) {
+        return field(field(closure, leg), "status");
+    };
+    Json fields = {{"buy_venue", field(buy, "venue")}, {"buy_market", field(buy, "market_id")},
+                   {"buy_quote", field(buy, "quote")}, {"sell_venue", field(sell, "venue")},
+                   {"sell_market", field(sell, "market_id")}, {"sell_quote", field(sell, "quote")},
+                   {"execution_quote", field(execution, "quote")}, {"execution_status", field(execution, "status")},
+                   {"execution_reason", field(execution, "reason")}, {"reporting_quote", field(gross, "currency")},
+                   {"gross_reporting_profit", field(gross, "profit")}, {"gross_reporting_status", field(gross, "status")},
+                   {"fee_adjusted_reporting_profit", field(net, "profit")},
+                   {"fee_adjusted_reporting_status", field(net, "status")},
+                   {"fee_adjusted_reporting_reason", field(net, "reason")}, {"rebalance_status", field(closure, "status")},
+                   {"rebalance_reason", field(closure, "reason")},
+                   {"closed_cycle_profit", field(field(closure, "valuation"), "profit")},
+                   {"return_currency", field(closure, "return_currency")},
+                   {"base_transfer_status", transfer_status("base_transfer")},
+                   {"return_transfer_status", transfer_status("return_transfer")}};
+    for (auto &value : fields)
+        if (!value.is_primitive() || (value.is_string() && value.get_ref<const string &>().size() > max_scalar))
+            value = nullptr;
+    const auto group = string(word(buy, "venue")) + '/' + string(word(buy, "market_id")) + '/' +
+                       string(word(sell, "venue")) + '/' + string(word(sell, "market_id"));
+    add(2, "route", group, loc, path, std::move(fields));
+}
+
+void Summary::report(const Json &record, const Locator &loc) {
+    if (field(record, "buy").is_object() && field(record, "sell").is_object() &&
+        field(record, "reporting").is_object()) {
+        research_route(record, loc, "");
+        return;
+    }
+    const auto kind = !field(record, "watch").is_null() ? "watch"sv
+                    : field(record, "route_research").is_object() ? "routes"sv
+                    : !field(record, "premium").is_null() ? "premium"sv
+                    : word(record, "kind") == "perpetual_reference" ? "carry"sv
+                    : field(record, "acquisition").is_object() ? "scan"sv : "snapshot"sv;
+    if (kind == "watch") {
+        const auto &watch = field(record, "watch");
+        const auto cycle = natural(watch, "cycle");
+        if (cycle != last_watch + 1)
+            ++unmatched_seq;
+        last_watch = cycle;
+        watch_cycles = natural(watch, "cycles");
+    }
+    const bool matches = o.venue.empty() || embedded_venue(record, o.venue);
+    const auto &acquisition = field(record, "acquisition");
+    missing_catalogs += natural(acquisition, "unknown_listing_results");
+    book_errors += natural(acquisition, "book_errors");
+    if (matches)
+        add(3, kind, "", loc, "", select(record, {"asset", "size", "as_of_ms", "quote_filter", "usable_observations",
+                                                "status", "pagination_stop"}));
+    if (acquisition.is_object() && matches)
+        add(1, "acquisition", "", loc, "/acquisition",
+            select(acquisition, {"surfaces", "unknown_listing_results", "markets_selected", "books_received",
+                                 "book_errors", "markets_with_trades"}));
+
+    const auto &research = field(record, "route_research");
+    const auto &route_coverage = field(research, "coverage");
+    if (route_coverage.is_object() && matches)
+        add(1, "route_coverage", "", loc, "/route_research/coverage",
+            select(route_coverage, {"candidate_directions", "directions_evaluated", "directions_omitted",
+                                    "complete_candidate_coverage", "execution_priced", "reporting_gross_priced",
+                                    "reporting_fee_adjusted_priced", "positive_after_assumed_fees", "rebalance_priced"}));
+    const auto &research_routes = field(research, "routes");
+    if (research_routes.is_array())
+        for (std::size_t i = 0; i < research_routes.size(); ++i)
+            research_route(research_routes[i], loc, child("/route_research/routes", std::to_string(i)));
+
+    const auto &premium = field(record, "premium");
+    const auto &premium_coverage = field(premium, "coverage");
+    if (premium_coverage.is_object() && matches)
+        add(1, "premium_coverage", "", loc, "/premium/coverage",
+            select(premium_coverage, {"candidate_directions", "evaluated", "gross_evaluated",
+                                      "fee_adjusted_evaluated", "positive_gross", "positive_after_assumed_fees",
+                                      "local_books_without_usable_fx"}));
+    const auto &premium_routes = field(premium, "routes");
+    if (premium_routes.is_array())
+        for (std::size_t i = 0; i < premium_routes.size(); ++i)
+            route(premium_routes[i], "premium_route", loc, child("/premium/routes", std::to_string(i)));
+
+    const auto &venues = field(record, "venues");
+    if (venues.is_array())
+        for (std::size_t i = 0; i < venues.size(); ++i) {
+            const auto &venue = venues[i];
+            if (!venue.is_object() || (!o.venue.empty() && !matches_venue(venue, o.venue)))
+                continue;
+            const string id(word(venue, "venue"));
+            const string base = child("/venues", std::to_string(i));
+            auto venue_fields = select(venue, {"venue", "listed", "catalog_complete", "markets_omitted"});
+            venue_fields["error_count"] = field(venue, "errors").size();
+            add(3, "venue", id, loc, base, std::move(venue_fields));
+            const auto &funding = field(venue, "funding");
+            if (funding.is_object()) {
+                auto fields = select(funding, {"status", "source", "deposit", "withdrawal", "checked_at_ms",
+                                               "source_response_at_ms"});
+                fields["venue"] = id;
+                fields["networks"] = field(funding, "networks").size();
+                add(3, "transfers", id, loc, child(base, "funding"), std::move(fields));
+            }
+            const auto &markets = field(venue, "markets");
+            if (!markets.is_array())
+                continue;
+            for (std::size_t j = 0; j < markets.size(); ++j) {
+                const auto &market = markets[j];
+                auto fields = select(market, {"id", "base", "quote", "type", "taker_eligible_confirmed"});
+                fields["venue"] = id;
+                const auto &book = field(market, "book");
+                fields["book_available"] = book.is_object();
+                fields["tape_count"] = field(market, "tape").size();
+                fields["error_count"] = field(market, "errors").size();
+                fields.update(select(book, {"exchange_time_ms", "http_time_ms", "received_at_ms", "requested_at_ms",
+                                            "source_transport", "source_sequence", "wave"}));
+                add(4, "market", id + '/' + string(word(market, "id")), loc,
+                    child(child(base, "markets"), std::to_string(j)), std::move(fields));
+            }
+        }
+    for (const auto [key, label, rank] :
+         {std::tuple{"book_quality", "book_quality", 3u}, std::tuple{"observations", "carry_observation", 2u}}) {
+        const auto &entries = field(record, key);
+        if (!entries.is_array())
+            continue;
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            const auto &entry = entries[i];
+            const auto quality = word(entry, "quality");
+            if (quality == "stale" || quality == "expired")
+                ++stale_books;
+            if (!o.venue.empty() && !matches_venue(entry, o.venue))
+                continue;
+            auto fields = select(entry, {"venue", "market_id", "market", "quote", "quality", "settlement",
+                                         "mark_index_basis_bps", "observed_at_ms", "expiry_ms"});
+            const auto &funding = field(entry, "funding");
+            if (funding.is_array())
+                fields["funding_rows"] = funding.size();
+            add((quality == "stale" || quality == "expired") ? 1 : rank, label,
+                string(word(entry, "venue")) + '/' + string(word(entry, "market_id")) + '/' +
+                    string(word(entry, "market")), loc, child(child("", key), std::to_string(i)), std::move(fields));
+        }
+    }
+}
+
+void Summary::event(const Json &record, const Locator &loc) {
+    auto kind = word(record, "event");
+    // Known producer event counts stay bounded even with untrusted archive fields.
+    static constexpr std::array known{
+        "start"sv, "summary"sv, "book"sv, "trade"sv, "aggregate_trade"sv, "status"sv, "gap"sv, "local_gap"sv,
+        "opportunity"sv, "quote"sv, "partial_quote"sv, "heartbeat"sv, "connected"sv, "subscribed"sv,
+        "subscription_rejected"sv, "unavailable"sv, "rate_limit_wait"sv, "catalog_retry"sv, "route"sv, "missing"sv};
+    const auto key = std::find(known.begin(), known.end(), kind) == known.end() ? "other"sv : kind;
+    event_counts[key] = natural(event_counts, key) + 1;
+    const auto seq = natural(record, "seq");
+    if (seq) {
+        native_live = true;
+        if (seq <= last_seq || seq - last_seq != 1) {
+            ++unmatched_seq;
+            invalidate_books();
+        }
+        last_seq = seq;
+    } else if (native_live) {
+        ++unmatched_seq;
+        invalidate_books();
+    }
+    if (summary_line)
+        data_after_summary = true;
+    if (kind == "start" && !start_line)
+        start_line = loc.line.number;
+    if (kind == "summary") {
+        multiple_summaries |= summary_line != 0;
+        summary_line = loc.line.number;
+        producer_status = word(record, "status");
+        producer_reason = word(record, "reason");
+        input_dropped += natural(record, "input_dropped");
+        output_dropped += natural(record, "output_dropped");
+        if (producer_status.empty()) {
+            const auto &confirmed = field(record, "subscription_confirmed");
+            const auto &synchronized = field(record, "synchronized_at_last_report");
+            if (confirmed.is_boolean() || synchronized.is_boolean()) {
+                producer_status = confirmed == false || synchronized == false || natural(record, "gaps") ? "partial"
+                                                                                        : "complete";
+            }
+        }
+        const auto &feeds = field(record, "feeds");
+        if (feeds.is_array())
+            for (const auto &feed : feeds) {
+                if (word(feed, "channel") != "book")
+                    continue;
+                const auto it = current_books.find(string(word(feed, "venue")));
+                if (it != current_books.end() &&
+                    (field(feed, "ready") != true || field(feed, "epoch") != field(it->second, "epoch")))
+                    current_books.erase(it);
+            }
+    }
+    const auto quality = word(record, "quality");
+    const auto state = word(record, "state");
+    gap_events += kind == "gap";
+    local_gaps += kind == "local_gap";
+    quote_partials += kind == "partial_quote";
+    stale_books += quality == "stale" || quality == "expired" || state == "stale" || state == "expired";
+    missing_fields += kind == "missing";
+    if (kind == "local_gap") {
+        const auto scope = word(record, "scope");
+        const auto count = natural(record, "count");
+        const auto bounded_add = [count](std::uint64_t &t) {
+            t += std::min(count, std::numeric_limits<std::uint64_t>::max() - t);
+        };
+        if (scope == "input")
+            bounded_add(marked_input_dropped);
+        if (scope == "output")
+            bounded_add(marked_output_dropped);
+        last_local_gap = loc.at();
+        invalidate_books();
+    }
+    const auto venue = word(record, "venue");
+    if (!venue.empty() && (o.venue.empty() || o.venue == venue) &&
+        (word(record, "channel") == "book" || kind == "book")) {
+        const string id(venue);
+        const bool live_ready = field(record, "ready") == true && field(record, "synchronized") == true &&
+                                quality != "stale" && quality != "expired";
+        const auto previous = current_books.find(id);
+        if (previous != current_books.end() &&
+            (kind == "gap" || (kind == "status" &&
+                               (field(record, "ready") != true || field(record, "epoch") != field(previous->second, "epoch"))) ||
+             (kind == "book" && !live_ready)))
+            current_books.erase(previous);
+        if (kind == "book" && live_ready && field(record, "bids").is_array() && field(record, "asks").is_array() &&
+            (current_books.contains(id) || current_books.size() < max_groups)) {
+            auto entry = select(record, {"seq", "venue", "quote", "product", "quality", "state", "ready", "epoch"});
+            entry["evidence"] = loc.at();
+            current_books[id] = std::move(entry);
+        }
+    }
+    const bool global = kind == "start" || kind == "summary" || kind == "local_gap";
+    if (!o.venue.empty() && !global && !embedded_venue(record, o.venue))
+        return;
+    if (kind == "opportunity") {
+        route(record, kind, loc, "");
+        return;
+    }
+    if (kind == "route") {
+        research_route(record, loc, "");
+        return;
+    }
+    const unsigned rank = kind == "gap" || kind == "local_gap" || kind == "missing" || quality == "stale" ||
+                                  quality == "expired" || state == "stale" || state == "expired"
+                              ? 0
+                              : kind == "summary" || kind == "start" ? 1
+                              : kind == "partial_quote" || kind == "subscription_rejected" || kind == "unavailable" ||
+                                        state == "subscription_rejected" || state == "unavailable" || kind == "route" ? 2
+                              : kind == "book" || kind == "quote" || kind == "trade" || kind == "aggregate_trade" ? 4 : 5;
+    auto fields = select(record, {"seq", "event", "venue", "channel", "product", "quote", "epoch", "scope",
+                                  "first_missing", "last_missing", "count", "reason", "state", "quality", "ready",
+                                  "status", "subscription_confirmed", "synchronized_at_last_report", "time_ms",
+                                  "received_ms", "emitted_ms", "price", "amount", "side", "side_basis", "id",
+                                  "book_events", "trade_events", "aggregate_trade_events", "input_dropped",
+                                  "output_dropped", "gaps", "quotes", "trades", "depth_limit", "field", "route_id", "pointer",
+                                  "market", "buy_venue", "sell_venue", "buy_market", "sell_market"});
+    const auto &omissions = field(record, "omitted_venues");
+    if (omissions.is_array())
+        fields["omitted_venues"] = omissions.size();
+    const auto &feeds = field(record, "feeds");
+    if (feeds.is_array()) {
+        fields["feeds"] = feeds.size();
+        for (std::size_t i = 0; i < feeds.size(); ++i) {
+            const auto &feed = feeds[i];
+            if (!o.venue.empty() && !matches_venue(feed, o.venue))
+                continue;
+            const auto feed_fields = select(feed, {"venue", "channel", "quote", "product", "product_resolution",
+                                                   "state", "ready", "ever_ready", "epoch", "gaps", "worker_exit"});
+            add(kind == "summary" ? 3 : 4, kind == "summary" ? "feed" : "requested_feed",
+                string(word(feed, "venue")) + '/' + string(word(feed, "channel")), loc,
+                child("/feeds", std::to_string(i)), feed_fields);
+        }
+    }
+    if (kind.empty())
+        kind = "other";
+    const string group = string(word(record, "venue")) + '/' + string(word(record, "channel")) + '/' +
+                         string(word(record, "product")) + '/' + string(word(record, "scope")) + '/' +
+                         (rank <= 2 ? string(state) + '/' + string(quality) : string{}) + '/' +
+                         string(word(record, "route_id")) + '/' + string(word(record, "field")) + '/' +
+                         string(word(record, "pointer"));
+    add(rank, kind, group, loc, "", std::move(fields), kind == "gap" || kind == "local_gap");
+}
+
+void Summary::consume(const Json &record, const Locator &loc) {
+    ++records;
+    const auto prior_candidates = candidates;
+    context(record);
+    comparison(record, loc);
+    const auto &spreads = field(record, "spot_spreads");
+    if (spreads.is_array())
+        for (std::size_t i = 0; i < spreads.size(); ++i)
+            route(spreads[i], "spot_spread", loc, child("/spot_spreads", std::to_string(i)));
+    if (field(record, "event").is_string()) {
+        const auto kind = word(record, "event");
+        if (kind == "route" || kind == "missing")
+            research_records = true;
+        else
+            stream = true;
+        event(record, loc);
+    } else if (!stream)
+        report(record, loc);
+    else
+        ++malformed;
+    matched += candidates > prior_candidates;
+}
+
+string encode(const Json &value) {
+    return value.dump(-1, ' ', false, Json::error_handler_t::replace);
+}
+
+bool within(const Json &value, std::size_t bytes) {
+    return encode(value).size() < bytes; // Final newline is part of the budget.
+}
+
+Json Summary::output(const std::filesystem::path &path) const {
+    const bool watch_incomplete = last_watch && (!watch_cycles || last_watch != watch_cycles);
+    const bool file_incomplete = scan_limit || indexed_projection || malformed || oversized || unterminated || unmatched_seq ||
+                                 data_after_summary || multiple_summaries || watch_incomplete ||
+                                 (stream && !summary_line) || (native_live && start_line != 1);
+    const bool reported_incomplete = producer_status == "partial" || producer_status == "unavailable" ||
+                                     producer_reason == "cancelled" || gap_events || local_gaps || input_dropped ||
+                                     output_dropped || missing_catalogs || book_errors || quote_partials ||
+                                     stale_books || missing_fields;
+    const string status = !records ? "unavailable" : file_incomplete || reported_incomplete ? "partial" :
+                          producer_status == "complete" || (last_watch && !watch_incomplete) ? "complete" : "unknown";
+    Json coverage = {{"status", status}, {"scope", "archive"}, {"lines", lines}, {"records", records},
+                     {"matched_records", matched},
+                     {"malformed_records", malformed}, {"oversized_records", oversized},
+                     {"unterminated_records", unterminated}, {"sequence_discontinuities", unmatched_seq},
+                     {"gap_events", gap_events}, {"local_gap_events", local_gaps},
+                     {"input_dropped", std::max(input_dropped, marked_input_dropped)},
+                     {"output_dropped", std::max(output_dropped, marked_output_dropped)}, {"missing_catalogs", missing_catalogs},
+                     {"book_errors", book_errors}, {"stale_book_records", stale_books},
+                     {"partial_quotes", quote_partials}, {"missing_field_records", missing_fields},
+                     {"scan_limit_reached", scan_limit},
+                     {"missing_start", native_live && start_line != 1}, {"missing_summary", stream && !summary_line},
+                     {"records_after_summary", data_after_summary}, {"multiple_summaries", multiple_summaries},
+                     {"watch_incomplete", watch_incomplete}};
+    Json result = {{"schema_version", 1}, {"format", snapshot_record ? "json" : "ndjson"},
+                   {"source", nullptr}, {"coverage", std::move(coverage)}, {"rows", Json::array()},
+                   {"omitted_rows", candidates}, {"truncated", candidates != 0}, {"metadata_omitted", 0}};
+    auto optional = [&](const string &key, const Json &value) {
+        const auto it = result.find(key);
+        Json prior = it == result.end() ? Json(Json::value_t::discarded) : std::move(*it);
+        result[key] = value;
+        if (within(result, o.bytes - 64))
+            return;
+        if (prior.is_discarded())
+            result.erase(key);
+        else
+            result[key] = std::move(prior);
+        result["metadata_omitted"] = natural(result, "metadata_omitted") + 1;
+        result["truncated"] = true;
+    };
+    // Leave a small minimum-budget response readable even for a huge source path.
+    optional("source", path.string());
+    if (latest) {
+        const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::system_clock::now().time_since_epoch()).count();
+        const bool future = now_ms < 0 || latest > static_cast<std::uint64_t>(now_ms);
+        const auto age = future ? 0 : static_cast<std::uint64_t>(now_ms) - latest;
+        optional("observation_time", {{"latest_ms", latest}, {"age_ms", future ? Json(nullptr) : Json(age)},
+                                      {"freshness", future ? "future_clock" : !max_age ? "unassessed" :
+                                                   age > max_age ? "older_than_source_budget" : "within_source_budget"}});
+    }
+    if (!producer_status.empty() || !producer_reason.empty())
+        optional("producer", {{"status", producer_status.empty() ? Json(nullptr) : Json(producer_status)},
+                              {"reason", producer_reason.empty() ? Json(nullptr) : Json(producer_reason)}});
+    optional("archive", {{"bytes", total_bytes}, {"scanned_bytes", indexed_projection ? Json(nullptr) : Json(scanned_bytes)},
+                         {"indexed_projection", indexed_projection},
+                         {"last_complete_seq", last_seq ? Json(last_seq) : Json(nullptr)},
+                         {"summary_present", summary_line != 0}});
+    if (local_gaps)
+        optional("local_gap", {{"marked_input_dropped", marked_input_dropped}, {"marked_output_dropped", marked_output_dropped},
+                               {"last_evidence", last_local_gap}});
+    if (!peak_pricing.is_null())
+        optional("peak_spot_comparison", peak_pricing);
+    if (openings || positive_fee_observations || natural(event_counts, "opportunity"))
+        optional("opportunities", {{"openings", openings}, {"positive_fee_observations", positive_fee_observations},
+                                   {"first_open", first_open}, {"first_positive_open", first_positive_open}});
+    if (!scope.empty())
+        optional("scope", scope);
+    if (!pricing.empty())
+        optional("spot_comparison_coverage", pricing);
+    if (!event_counts.empty())
+        optional("event_counts", event_counts);
+    if (group_limit)
+        optional("group_limit_omissions", group_limit);
+    if (research_records)
+        optional("kind", "research_records");
+    if (!o.event.empty() || !o.venue.empty())
+        optional("filter", {{"event", o.event.empty() ? Json(nullptr) : Json(o.event)},
+                            {"venue", o.venue.empty() ? Json(nullptr) : Json(o.venue)}});
+
+    std::vector<const Candidate *> ordered;
+    // The final book state is separate from historical book examples.
+    // Both share the outer row budget and use their original record locators.
+    std::vector<Candidate> books;
+    for (const auto &[venue, book] : current_books) {
+        auto fields = book;
+        auto evidence = fields.at("evidence");
+        fields.erase("evidence");
+        fields["scope"] = "observed_prefix";
+        books.push_back({2, {{"kind", "current_book"}, {"fields", std::move(fields)}, {"evidence", std::move(evidence)}}});
+    }
+    ordered.reserve(groups.size() + books.size());
+    for (const auto &book : books)
+        if ((o.event.empty() || o.event == "book" || o.event == "current_book"))
+            ordered.push_back(&book);
+    const auto candidate_count = candidates + ordered.size();
+    for (const auto &[key, value] : groups)
+        ordered.push_back(&value);
+    std::stable_sort(ordered.begin(), ordered.end(), [](const auto *a, const auto *b) {
+        return std::tie(a->rank, a->order) < std::tie(b->rank, b->order);
+    });
+    auto &rows = result.at("rows");
+    std::uint64_t skipped_bytes = 0;
+    for (const auto *entry : ordered) {
+        if (rows.size() == o.rows)
+            break;
+        rows.push_back(entry->row);
+        if (!within(result, o.bytes - 64)) {
+            rows.erase(rows.end() - 1);
+            ++skipped_bytes;
+        }
+    }
+    if (skipped_bytes)
+        result["rows_skipped_by_bytes"] = skipped_bytes;
+    result["omitted_rows"] = candidate_count - rows.size();
+    result["truncated"] = candidate_count > rows.size() || natural(result, "metadata_omitted") ||
+                          scan_limit || indexed_projection;
+    return result;
+}
+
+Json indexed_outline(const ArchiveParts &parts, const ArchivePart &part,
+                     std::initializer_list<std::string_view> keys) {
+    Json outline = Json::object();
+    for (const auto key : keys)
+        if (const auto span = parts.child(part, key))
+            if (auto value = parts.read(*span, 32768))
+                outline[key] = std::move(*value);
+    return outline;
+}
+
+Json indexed_decision_report(const ArchiveParts &parts) {
+    const auto &root = parts.root();
+    if (auto report = parts.read(root, max_record))
+        return std::move(*report);
+    if (parts.child(root, "event") || parts.child(root, "watch"))
+        throw std::runtime_error("decision requires a native routes JSON snapshot");
+
+    auto report = indexed_outline(parts, root, {"schema_version", "asset", "budget", "report_quote", "as_of_ms",
+                                                "fee_bps_per_leg", "fee_provenance", "venue_fee_bps", "max_age_ms",
+                                                "max_skew_ms"});
+    if (const auto research = parts.child(root, "route_research")) {
+        if (auto value = parts.read(*research, max_record)) {
+            report["route_research"] = std::move(*value);
+        } else {
+            auto sections = indexed_outline(parts, *research, {"max_funding_age_ms"});
+            if (const auto span = parts.child(*research, "mixed_capacity")) {
+                auto mixed = parts.read(*span, max_record);
+                if (!mixed)
+                    throw std::runtime_error("mixed capacity section exceeds the decision input limit");
+                sections["mixed_capacity"] = std::move(*mixed);
+            }
+            report["route_research"] = std::move(sections);
+        }
+    }
+    return report;
+}
+
+mpq_class decision_budget(const Json &value, std::string_view name) {
+    if (value.is_string()) {
+        try {
+            auto amount = parse_decimal(value.get_ref<const string &>());
+            if (amount > 0)
+                return amount;
+        } catch (const std::invalid_argument &) {
+            // Treat invalid snapshot content as a read failure.
+        }
+    }
+    throw std::runtime_error("snapshot " + string(name) + " must be a positive decimal string");
+}
+
+Json decision(Source &source, const std::filesystem::path &path) {
+    Json report;
+    string hash;
+    if (source.size() > max_scan)
+        throw std::runtime_error("snapshot exceeds the decision input limit");
+    if (source.size() > max_record) {
+        auto parts = ArchiveParts::open(path, source.fd());
+        if (!parts)
+            throw std::runtime_error("snapshot exceeds the decision record limit and has no archive index");
+        report = indexed_decision_report(*parts);
+        hash = parts->hash();
+        parts->verify();
+    } else {
+        auto saved = snapshot(source);
+        if (!saved)
+            throw std::runtime_error("decision requires a valid native routes JSON snapshot");
+        report = std::move(saved->node);
+        hash = record_hash(saved->line.raw);
+    }
+
+    const auto &research = field(report, "route_research");
+    if (timeline_record(report) || field(report, "schema_version") != 2 || !research.is_object())
+        throw std::runtime_error("decision requires a native routes JSON snapshot");
+    if (!report.contains("budget"))
+        throw std::runtime_error("decision requires a routes snapshot captured with --budget");
+    const auto budget = decision_budget(report.at("budget"), "budget");
+    const auto &mixed = field(research, "mixed_capacity");
+    if (!mixed.is_object())
+        throw std::runtime_error("snapshot has no mixed capacity evidence. Capture a budget snapshot with arb-check 1.6 or later");
+    if (!field(mixed, "allocation_at_target").is_object() || !field(mixed, "allocation").is_object())
+        throw std::runtime_error("snapshot has incomplete mixed capacity evidence");
+    const auto budget_quote = decimal_text(budget);
+    const auto &mixed_budget = field(mixed, "budget_quote");
+    // Native snapshots expand the budget to fixed-point text, which can exceed the input parser's digit limit.
+    if (mixed_budget != budget_quote) {
+        if (decision_budget(mixed_budget, "mixed_capacity.budget_quote") != budget)
+            throw std::runtime_error("snapshot budget disagrees with mixed_capacity.budget_quote");
+        report["route_research"]["mixed_capacity"]["budget_quote"] = budget_quote;
+    }
+
+    const Json archive = {{"path", path.string()}, {"line", 1}, {"offset", 0}, {"hash", std::move(hash)}};
+    return route_decision_receipt(report, archive, now_ms(), true);
+}
+
+Json indexed_route(const ArchiveParts &parts, const ArchivePart &route) {
+    Json row = Json::object();
+    for (const auto section : {"buy", "sell", "execution", "reporting", "rebalance"}) {
+        const auto span = parts.child(route, section);
+        if (!span)
+            continue;
+        if (auto value = parts.read(*span, 32768))
+            row[section] = std::move(*value);
+        else if (span->indexed()) {
+            row[section] = indexed_outline(parts, *span, {"venue", "market_id", "quote", "status", "reason",
+                                                         "return_currency"});
+            for (const auto component : {"gross", "fee_adjusted", "valuation", "base_transfer", "return_transfer"}) {
+                const auto detail = parts.child(*span, component);
+                if (!detail)
+                    continue;
+                if (auto value = parts.read(*detail, 32768))
+                    row[section][component] = std::move(*value);
+                else if (detail->indexed())
+                    row[section][component] = indexed_outline(parts, *detail, {"currency", "profit", "status", "reason"});
+            }
+        }
+    }
+    return row;
+}
+
+Json indexed_summary(const Options &o, Source &source, ArchiveParts &parts, const std::filesystem::path &path) {
+    Summary summary(o);
+    summary.total_bytes = source.size();
+    summary.snapshot_record = summary.indexed_projection = true;
+    summary.lines = 1;
+    const Line line{"", 0, 1};
+    const Locator loc(line, parts.hash());
+    const auto &root = parts.root();
+    if (auto report = parts.read(root, max_record)) {
+        summary.indexed_projection = false;
+        summary.scanned_bytes = source.size();
+        summary.consume(*report, loc);
+        parts.verify();
+        return summary.output(path);
+    }
+    auto report = indexed_outline(parts, root, {"asset", "size", "as_of_ms", "report_quote", "quote_filter", "max_age_ms",
+                                               "max_skew_ms", "fee_bps_per_leg", "acquisition", "spot_comparison_coverage"});
+    if (const auto venues = parts.child(root, "venues")) {
+        if (auto value = parts.read(*venues, max_record))
+            report["venues"] = std::move(*value);
+        else if (venues->indexed() && venues->kind == ArchivePartKind::array) {
+            auto &sample = report["venues"] = Json::array();
+            for (std::uint64_t i = 0; i < std::min<std::uint64_t>(venues->children, max_groups); ++i)
+                if (const auto span = parts.child(*venues, i)) {
+                    if (auto value = parts.read(*span, 32 * 1024))
+                        sample[i] = std::move(*value);
+                    else if (span->indexed())
+                        sample[i] = indexed_outline(parts, *span, {"venue", "listed", "catalog_complete", "markets_omitted"});
+                }
+        }
+    }
+
+    const auto research = parts.child(root, "route_research");
+    std::optional<ArchivePart> routes;
+    if (research) {
+        if (auto value = parts.read(*research, max_record))
+            report["route_research"] = std::move(*value);
+        else if (research->indexed()) {
+            report["route_research"] = Json::object();
+            if (const auto coverage = parts.child(*research, "coverage"))
+                if (auto value = parts.read(*coverage, 32768))
+                    report["route_research"]["coverage"] = std::move(*value);
+            routes = parts.child(*research, "routes");
+            if (routes)
+                if (auto value = parts.read(*routes, max_record)) {
+                    report["route_research"]["routes"] = std::move(*value);
+                    routes.reset();
+                }
+        }
+    }
+    summary.consume(report, loc);
+    if (routes && routes->kind == ArchivePartKind::array && routes->indexed()) {
+        const auto prior = summary.candidates;
+        for (std::uint64_t i = 0; i < std::min<std::uint64_t>(routes->children, max_groups); ++i)
+            if (const auto span = parts.child(*routes, i)) {
+                if (auto value = parts.read(*span, 256 * 1024))
+                    summary.research_route(*value, loc, child("/route_research/routes", std::to_string(i)));
+                else if (span->indexed())
+                    summary.research_route(indexed_route(parts, *span), loc, child("/route_research/routes", std::to_string(i)));
+            }
+        if (summary.candidates > prior)
+            summary.matched = 1;
+    }
+    parts.verify();
+    return summary.output(path);
+}
+
+Json summarize(const Options &o, Source &source, const std::filesystem::path &path) {
+    if (source.size() > max_record && source.size() <= max_scan)
+        if (auto indexed = ArchiveParts::open(path, source.fd()))
+            return indexed_summary(o, source, *indexed, path);
+    Summary summary(o);
+    summary.total_bytes = source.size();
+    if (auto report = snapshot(source)) {
+        summary.snapshot_record = true;
+        summary.lines = 1;
+        summary.scanned_bytes = source.size();
+        summary.consume(report->node, Locator(report->line));
+    } else {
+        source.seek(0);
+        Line line;
+        while (summary.lines < max_lines && source.next(line, summary.lines + 1)) {
+            ++summary.lines;
+            if (line.oversized) {
+                ++summary.oversized;
+                summary.invalidate_books();
+                continue;
+            }
+            if (blank(line.raw))
+                continue;
+            if (!line.terminated) {
+                ++summary.unterminated;
+                continue;
+            }
+            const auto record = parse_record(line.raw);
+            if (!record.is_object()) {
+                ++summary.malformed;
+                summary.invalidate_books();
+                continue;
+            }
+            summary.consume(record, Locator(line));
+        }
+        summary.scanned_bytes = source.position();
+        summary.scan_limit = !source.at_end();
+    }
+    return summary.output(path);
+}
+
+// The budget counts nested array members as well as top-level rows.
+bool count_rows(const Json &value, std::size_t &remaining) {
+    if (value.is_array()) {
+        if (value.size() > remaining)
+            return false;
+        remaining -= value.size();
+    }
+    if (value.is_structured())
+        for (const auto &item : value)
+            if (!count_rows(item, remaining))
+                return false;
+    return true;
+}
+
+Json detail_envelope(const Json &locator, const Options &o, std::string_view format,
+                     const std::filesystem::path &path) {
+    if (!o.hash.empty() && locator.at("hash") != o.hash)
+        throw std::runtime_error("record hash differs from the evidence locator");
+    Json result = {{"schema_version", 1}, {"source", path.string()}, {"format", format},
+                   {"evidence", locator}, {"line_verified", !o.offset || locator.at("offset") == 0},
+                   {"start", o.start}, {"next_start", nullptr}, {"truncated", false}};
+    if (!within(result, o.bytes - 128))
+        result["source"] = nullptr;
+    if (!within(result, o.bytes - 128))
+        return {{"schema_version", 1}, {"truncated", true}, {"reason", "locator_exceeds_byte_budget"}};
+    return result;
+}
+
+template <typename ReadItem>
+Json array_detail(Json result, const Options &o, std::uint64_t count, const ReadItem &read_item) {
+    if (o.start > count)
+        throw std::invalid_argument("--start is past the end of the array");
+    result["total_rows"] = count;
+    auto &rows = result["value"] = Json::array();
+    std::size_t remaining = o.rows;
+    std::uint64_t i = o.start;
+    for (; i < count && remaining; ++i) {
+        auto item = read_item(i);
+        --remaining;
+        if (!item || !count_rows(*item, remaining))
+            break;
+        rows.push_back(std::move(*item));
+        if (!within(result, o.bytes - 100)) {
+            rows.erase(rows.end() - 1);
+            break;
+        }
+    }
+    if (i < count) {
+        result["truncated"] = true;
+        if (i == o.start) {
+            result["reason"] = "row_requires_a_narrower_pointer";
+            result["row_pointer"] = child(o.pointer, std::to_string(i));
+            if (!within(result, o.bytes))
+                result.erase("row_pointer");
+        } else
+            result["next_start"] = i;
+    }
+    return result;
+}
+
+bool detail_child(Json &result, const Options &o, std::string_view name) {
+    const auto pointer = child(o.pointer, name);
+    if (pointer.size() > 2048)
+        return true;
+    auto &children = result.at("child_pointers");
+    children.push_back(pointer);
+    if (within(result, o.bytes))
+        return children.size() < o.rows;
+    children.erase(children.end() - 1);
+    return false;
+}
+
+Json describe_detail(Json result, const Json &value, const Options &o) {
+    if (!result.contains("evidence"))
+        return result;
+    if (value.is_array())
+        return array_detail(std::move(result), o, value.size(), [&](auto i) -> std::optional<Json> {
+            return value.at(i);
+        });
+    if (o.start)
+        throw std::invalid_argument("--start requires an array pointer");
+    std::size_t remaining = o.rows;
+    if (count_rows(value, remaining)) {
+        result["value"] = value;
+        if (within(result, o.bytes))
+            return result;
+        result.erase("value");
+    }
+    result["truncated"] = true;
+    result["reason"] = value.is_object() ? "value_requires_a_narrower_pointer" : "value_exceeds_byte_budget";
+    if (value.is_object()) {
+        result["child_pointers"] = Json::array();
+        for (auto it = value.begin(); it != value.end(); ++it)
+            if (!detail_child(result, o, it.key()))
+                break;
+    }
+    return result;
+}
+
+Json detail_value(const Json &record, const Line &line, const Options &o, std::string_view format,
+                  const std::filesystem::path &path) {
+    auto result = detail_envelope(Locator(line).at(o.pointer), o, format, path);
+    const auto ptr = Json::json_pointer(o.pointer);
+    const Json *value;
+    try {
+        value = &record.at(ptr);
+    } catch (const Json::exception &) {
+        throw std::runtime_error("JSON pointer does not identify a value in the evidence record");
+    }
+    return describe_detail(std::move(result), *value, o);
+}
+
+Json indexed_detail(ArchiveParts &parts, const Options &o, const std::filesystem::path &path) {
+    const Line line{"", 0, 1};
+    auto result = detail_envelope(Locator(line, parts.hash()).at(o.pointer), o, "json", path);
+    if (!result.contains("evidence"))
+        return result;
+    const auto missing = [] { throw std::runtime_error("JSON pointer does not identify a value in the evidence record"); };
+    std::vector<string> tokens;
+    for (auto ptr = Json::json_pointer(o.pointer); !ptr.empty(); ptr.pop_back())
+        tokens.push_back(ptr.back());
+    ArchivePart part = parts.root();
+    while (part.indexed() && !tokens.empty()) {
+        const auto &token = tokens.back();
+        std::optional<ArchivePart> next;
+        if (part.kind == ArchivePartKind::array) {
+            std::uint64_t index = 0;
+            const auto [end, ec] = std::from_chars(token.data(), token.data() + token.size(), index);
+            if (ec == std::errc{} && end == token.data() + token.size() &&
+                (token.size() == 1 || token.front() != '0'))
+                next = parts.child(part, index);
+        } else if (part.kind == ArchivePartKind::object)
+            next = parts.child(part, token);
+        if (!next)
+            missing();
+        part = *next;
+        tokens.pop_back();
+    }
+    if (const auto value = parts.read(part, max_record)) {
+        const Json *selected = &*value;
+        if (!tokens.empty()) {
+            Json::json_pointer suffix;
+            for (auto it = tokens.rbegin(); it != tokens.rend(); ++it)
+                suffix /= *it;
+            try {
+                selected = &value->at(suffix);
+            } catch (const Json::exception &) {
+                missing();
+            }
+        }
+        return describe_detail(std::move(result), *selected, o);
+    }
+    if (!tokens.empty())
+        missing();
+    if (part.kind == ArchivePartKind::array && part.indexed())
+        return array_detail(std::move(result), o, part.children, [&](auto i) -> std::optional<Json> {
+            const auto span = parts.child(part, i);
+            return span ? parts.read(*span, max_record) : std::nullopt;
+        });
+    if (o.start)
+        throw std::invalid_argument("--start requires an array pointer");
+    result["truncated"] = true;
+    result["reason"] = part.kind == ArchivePartKind::object ? "value_requires_a_narrower_pointer" :
+                                                           "value_exceeds_byte_budget";
+    if (part.kind == ArchivePartKind::object && part.indexed()) {
+        result["child_pointers"] = Json::array();
+        for (std::uint64_t i = 0; i < part.children && i < o.rows; ++i)
+            if (const auto key = parts.key(part, i, 2048))
+                if (!detail_child(result, o, *key))
+                    break;
+    }
+    return result;
+}
+
+Json archive_detail(const Options &o, Source &source, const std::filesystem::path &path) {
+    if (o.line == 1 && (!o.offset || *o.offset == 0)) {
+        if (source.size() > max_record && source.size() <= max_scan)
+            if (auto indexed = ArchiveParts::open(path, source.fd())) {
+                auto result = indexed_detail(*indexed, o, path);
+                indexed->verify();
+                return result;
+            }
+        if (auto report = snapshot(source))
+            return detail_value(report->node, report->line, o, "json", path);
+    }
+
+    const auto seek = o.offset.value_or(0);
+    if ((!seek && o.offset && o.line != 1) || (seek && o.line == 1) || !source.boundary(seek))
+        throw std::runtime_error("offset does not identify the start of an evidence record");
+    source.seek(seek);
+    Line line;
+    if (o.offset) {
+        source.next(line, o.line);
+    } else {
+        for (std::uint64_t i = 1; i <= o.line; ++i)
+            if (!source.next(line, i))
+                throw std::runtime_error("line is outside the evidence archive or scan limit");
+    }
+    if (line.oversized)
+        throw std::runtime_error("evidence record exceeds the input record limit");
+    if (!line.terminated)
+        throw std::runtime_error("evidence record has no terminating newline");
+    const auto record = parse_record(line.raw);
+    if (!record.is_object())
+        throw std::runtime_error("line does not contain a valid JSON evidence record");
+    return detail_value(record, line, o, "ndjson", path);
+}
+} // namespace
+
+int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::ostream &err) {
+    try {
+        if (args.size() == 2 && args[0] == "decision" && (args[1] == "--help" || args[1] == "-h")) {
+            out << "Usage: arb-check evidence decision FILE [--max-bytes N]\n"
+                   "Read a saved routes budget snapshot and check its freshness at read time.\n";
+            return 0;
+        }
+        const auto o = options(args);
+        const auto path = std::filesystem::absolute(o.file);
+        Source source(path.string());
+        Json value;
+        switch (o.mode) {
+        case Mode::summary:
+            value = summarize(o, source, path);
+            break;
+        case Mode::detail:
+            value = archive_detail(o, source, path);
+            break;
+        case Mode::decision:
+            value = decision(source, path);
+            break;
+        }
+        source.verify();
+        const auto encoded = encode(value);
+        if (encoded.size() >= o.bytes)
+            throw std::runtime_error("cannot encode result within the requested byte limit");
+        out << encoded << '\n';
+        if (!out)
+            throw std::runtime_error("cannot write evidence result");
+        return 0;
+    } catch (const std::invalid_argument &e) {
+        err << "arb-check: evidence: " << detail::diagnostic_text(e.what()) << '\n';
+        return 2;
+    } catch (const std::exception &e) {
+        err << "arb-check: evidence: " << detail::diagnostic_text(e.what()) << '\n';
+        return 1;
+    }
+}
+
+} // namespace arb

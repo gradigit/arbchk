@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Check captured CLI diagnostics with local inputs and no exchange requests."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+def exercise(binary, root):
+    def run(*args):
+        return subprocess.run([binary, *args], capture_output=True, timeout=8)
+
+    def reject(expected, *args):
+        result = run(*args)
+        assert result.returncode == 2 and not result.stdout, result
+        assert expected in result.stderr, result.stderr
+        assert result.stderr.endswith(b"\n"), result.stderr
+        assert all(0x20 <= byte <= 0x7E for byte in result.stderr[:-1]), result.stderr
+
+    allowlist = root / "allowlist.json"
+    allow_args = ("venues", "--json", "--allowlist", allowlist)
+    allowlist.write_text(json.dumps(["kraken", "coinex-futures"]), encoding="utf-8")
+    result = run(*allow_args)
+    assert result.returncode == 0 and not result.stderr, result
+    assert {row["id"] for row in json.loads(result.stdout)} == {"kraken", "coinex-futures"}
+
+    allowlist.write_text("[]", encoding="utf-8")
+    reject(b"allowlist must be a nonempty JSON array", *allow_args)
+    allowlist.write_text(json.dumps(["kraken", 1]), encoding="utf-8")
+    reject(b"allowlist entries must be venue ID strings", *allow_args)
+    allowlist.write_text(json.dumps(["unknown-venue"]), encoding="utf-8")
+    reject(b"unknown venue ID: unknown-venue", *allow_args)
+
+    controls = "\x1b\r\n\t\x7f\u009b"
+    for invalid in ("kraken" + controls, "kraken\0suffix", "kraken/spot", ""):
+        allowlist.write_text(json.dumps([invalid]), encoding="utf-8")
+        reject(b"invalid venue ID", *allow_args)
+    reject(b"invalid venue ID", "scan", "BTC", "--venues", "kraken" + controls)
+
+    escaped = b"\\x1b\\x0d\\x0a\\x09\\x7f\\xc2\\x9b"
+    reject(b"unknown command: command" + escaped, "command" + controls, "BTC")
+    reject(b"unexpected option: --option" + escaped, "venues", "--option" + controls)
+    reject(b"unknown preset: preset" + escaped, "venues", "--preset", "preset" + controls)
+    reject(b"missing-" + escaped + b"\\x9d.json", "venues", "--allowlist",
+           root / ("missing-" + controls + os.fsdecode(b"\x9d") + ".json"))
+    reject(b"unexpected option --option" + escaped, "evidence", "summary", root / "unused",
+           "--option" + controls, "value")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        exercise(sys.argv[1], Path(directory))

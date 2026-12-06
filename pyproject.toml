@@ -1,0 +1,55 @@
+[build-system]
+requires = ["scikit-build-core>=0.11,<2"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "arbitrage-checker"
+version = "1.10.1"
+description = "C++ cross-exchange market scanner, streaming CLI, live terminal and agent skills."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+# Binary and source distributions contain different third-party components.
+license-files = [
+    "LICENSE",
+    "NOTICE",
+    "third_party/NOTICES.txt",
+    "third_party/GPL-3.0.txt",
+    "third_party/LGPL-3.0.txt",
+]
+
+[project.optional-dependencies]
+legacy = ["ccxt==4.5.96", "requests>=2.33.0,<3"]
+
+[tool.scikit-build]
+wheel.packages = ["src/arbitrage_checker"]
+wheel.py-api = "py3"
+cmake.define.BUILD_TESTING = "OFF"
+install.components = ["arbchk"]
+sdist.exclude = ["*"]
+sdist.include = [
+    "/CMakeLists.txt",
+    "/LICENSE",
+    "/NOTICE",
+    "/README.md",
+    "/pyproject.toml",
+    "/docs/*.md",
+    "/SECURITY.md",
+    "/CONTRIBUTING.md",
+    "/examples/synthetic.json",
+    "/native/**/*.cpp",
+    "/native/**/*.hpp",
+    "/native/**/*.inc",
+    "/native/cmake/*.cmake",
+    "/native/cmake/*.in",
+    "/native/cmake/*.patch",
+    "/native/validation/*.jq",
+    "/native/validation/*.py",
+    "/native/validation/*.sh",
+    "/skills/*/*.md",
+    "/src/arbitrage_checker/*.py",
+    "/tests/*.py",
+    "/third_party/NOTICES.txt",
+    "/third_party/GPL-3.0.txt",
+    "/third_party/LGPL-3.0.txt",
+]

@@ -1,0 +1,62 @@
+name: Native scanner
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux development libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libgmp-dev libssl-dev zlib1g-dev
+      - name: Install macOS development libraries
+        if: runner.os == 'macOS'
+        run: brew install gmp
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Compile
+        run: cmake --build build --parallel 3
+      - name: Run deterministic suites
+        run: ctest --test-dir build --output-on-failure --parallel 2
+      - name: Smoke-test the installed CLI and both skills
+        run: |
+          cmake --install build --prefix "$RUNNER_TEMP/arbchk" --component arbchk
+          "$RUNNER_TEMP/arbchk/bin/arb-check" coverage --json | jq -e '.source == "native_adapters" and .summary.native_operators == (.venues | length) and .summary.native_surfaces == ([.venues[].native_surfaces[]] | length) and any(.venues[].native_surfaces[]; .id == "binance" and .catalog and .book and .live_book)'
+          test -s "$RUNNER_TEMP/arbchk/share/arbchk/skills/arbitrage-checker/SKILL.md"
+          test -s "$RUNNER_TEMP/arbchk/share/arbchk/skills/public-market-research/SKILL.md"
+          help_text=$("$RUNNER_TEMP/arbchk/bin/arb-check" --help)
+          grep -F 'arb-check live ASSET' <<< "$help_text"
+          grep -F 'arb-check tui [ASSET]' <<< "$help_text"
+          grep -F 'arb-check evidence summary FILE' <<< "$help_text"
+      - name: Check wheel installation and compatibility API
+        if: runner.os == 'Linux'
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: 3
+        run: |
+          python3 -m venv "$RUNNER_TEMP/wheel-env"
+          source "$RUNNER_TEMP/wheel-env/bin/activate"
+          python3 -m pip install build
+          python3 -m build --sdist --outdir "$RUNNER_TEMP/source"
+          python3 -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/wheels" "$RUNNER_TEMP"/source/*.tar.gz
+          wheel=("$RUNNER_TEMP"/wheels/*.whl)
+          python3 -m pip install "${wheel[0]}[legacy]"
+          arb-check --version
+          arb-check venues --preset korea --json | jq -e 'length == 5'
+          arb-check venues --json | jq -e '[.[] | select(.live_book and .live_tape)] | length >= 22'
+          for notice in LICENSE NOTICE NOTICES.txt GPL-3.0.txt LGPL-3.0.txt; do
+            test -s "$VIRTUAL_ENV/share/arbchk/$notice"
+          done
+          test -s "$VIRTUAL_ENV/share/arbchk/skills/arbitrage-checker/SKILL.md"
+          test -s "$VIRTUAL_ENV/share/arbchk/skills/public-market-research/SKILL.md"
+          python3 -m unittest discover -s tests -v

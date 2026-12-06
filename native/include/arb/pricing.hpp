@@ -1,0 +1,93 @@
+#pragma once
+#include "arb/api.hpp"
+#include <gmpxx.h>
+#include <map>
+#include <span>
+#include <stdexcept>
+#include <utility>
+
+namespace arb {
+struct PriceInput {
+    string venue, operator_id;
+    Market market;
+    Book book;
+};
+struct PricingOptions {
+    string size = "1";
+    std::optional<string> fee_bps;
+    std::map<string, string> venue_fee_bps;
+    Millis max_age_ms = 15000, max_skew_ms = 2000, as_of = 0;
+    bool require_verified_identity = false;
+};
+
+// At most 64 mantissa digits and an explicit exponent between -128 and 128.
+mpq_class parse_decimal(const string &value);
+// Terminating values are exact; repeating ratios use 24 significant digits, toward zero.
+string decimal_text(const mpq_class &value);
+struct ObservationWindow {
+    Millis oldest, latest;
+};
+std::optional<ObservationWindow> observed_window(const Book &, Millis as_of);
+Millis observation_skew(ObservationWindow a, ObservationWindow b);
+std::optional<mpq_class> resolve_fee(const PricingOptions &, const string &venue); // fractional rate
+string market_liquidity_source(const PriceInput &);
+bool distinct_liquidity(const PriceInput &, const PriceInput &);
+bool taker_allowed(const Market &);
+bool size_allowed(const Json &details, const mpq_class &size);
+bool notional_allowed(const Json &details, const mpq_class &amount);
+
+// Apply a visitor to the full side, including levels beyond the desired fill.
+// If a later level is invalid, discard any partial result accumulated by the visitor.
+template <class Visitor> void visit_book_levels(const Json &levels, bool bids, Visitor &&visitor) {
+    if (!levels.is_array() || levels.empty())
+        throw std::invalid_argument("missing levels");
+    mpq_class previous;
+    for (const auto &level : levels) {
+        if (!level.is_array() || level.size() != 2)
+            throw std::invalid_argument("invalid book level");
+        auto price = parse_decimal(scalar(level[0]));
+        const auto amount = parse_decimal(scalar(level[1]));
+        if (price <= 0 || amount <= 0)
+            throw std::invalid_argument("nonpositive price or quantity");
+        if (previous != 0 && (bids ? price >= previous : price <= previous))
+            throw std::invalid_argument("book levels out of order or duplicated");
+        visitor(std::as_const(price), amount);
+        previous = std::move(price);
+    }
+}
+struct SideFill {
+    mpq_class best{};
+    std::optional<mpq_class> filled;
+};
+SideFill walk_book(const Json &levels, const mpq_class &requested, bool bids);
+Json price_spreads(const std::vector<PriceInput> &inputs, const PricingOptions &options);
+
+namespace detail {
+struct PreparedSpotBook {
+    string venue, operator_id, market_id, base, quote, quality;
+    string source, base_id, quote_id, quote_settlement;
+    ObservationWindow window{};
+    std::optional<mpq_class> buy, sell, min_notional, max_notional, fee;
+};
+
+// The fill size and fee schedule stay fixed for a live session. Each accepted
+// book or metadata revision can be prepared once and compared with its peers.
+class SpreadPricing {
+  public:
+    explicit SpreadPricing(const PricingOptions &options);
+    PreparedSpotBook prepare(const string &venue, const string &operator_id, const Market &market,
+                             const Book &book, Millis as_of) const;
+    Json report(std::span<const PreparedSpotBook *const> inputs) const;
+    Millis max_age_ms() const {
+        return options_.max_age_ms;
+    }
+
+  private:
+    string qualify(PreparedSpotBook &, const Market &, const Book &, Millis as_of) const;
+    PricingOptions options_;
+    mpq_class size_;
+    std::optional<mpq_class> default_fee_;
+    std::map<string, mpq_class> rates_;
+};
+} // namespace detail
+} // namespace arb

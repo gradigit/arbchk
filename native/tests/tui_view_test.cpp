@@ -1,0 +1,584 @@
+#include "../src/tui_view.hpp"
+#include "../src/tui_workspace.hpp"
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
+
+namespace {
+using namespace arb;
+using detail::TuiView;
+constexpr Millis stamp = 1735689600000; // 00:00:00 UTC
+
+struct Fixture {
+    ScanOptions scan;
+    std::vector<Adapter> venues;
+    Fixture() {
+        scan.asset = "BTC";
+        scan.quote = "USD";
+        scan.pricing.size = "0.003";
+        scan.pricing.max_age_ms = 1500;
+        for (const string id : {"kraken", "upbit", "coinbase"}) {
+            Adapter a;
+            a.id = id;
+            venues.push_back(std::move(a));
+        }
+    }
+    TuiView view() const {
+        TuiView v(scan, venues);
+        Json lanes = {{{"venue", "kraken"}, {"channel", "book"}, {"product", "BTC/USD"}, {"quote", "USD"}},
+                      {{"venue", "kraken"}, {"channel", "trade"}, {"product", "BTC/USD"}, {"quote", "USD"}},
+                      {{"venue", "upbit"}, {"channel", "book"}, {"product", "KRW-BTC"}, {"quote", "KRW"}},
+                      {{"venue", "upbit"}, {"channel", "trade"}, {"product", "KRW-BTC"}, {"quote", "KRW"}},
+                      {{"venue", "coinbase"}, {"channel", "book"}, {"product", "BTC-USD"}, {"quote", "USD"}}};
+        v.apply({{"event", "start"},
+                 {"asset", scan.asset},
+                 {"size", scan.pricing.size},
+                 {"quote", scan.quote},
+                 {"max_age_ms", scan.pricing.max_age_ms},
+                 {"feeds", lanes}});
+        return v;
+    }
+};
+
+Json book() {
+    return {{"event", "book"},
+            {"state", "synchronized"},
+            {"venue", "kraken"},
+            {"product", "BTC/USD"},
+            {"base", "BTC"},
+            {"quote", "USD"},
+            {"channel", "book"},
+            {"epoch", 1},
+            {"updates", 1},
+            {"gaps", 0},
+            {"quality", "usable"},
+            {"ready", true},
+            {"synchronized", true},
+            {"received_ms", stamp + 5},
+            {"as_of_ms", stamp + 5},
+            {"oldest_observation_ms", stamp},
+            {"bids", Json::array({{"12345.67890", "0.00000007"}})},
+            {"asks", Json::array({{"12345.67901", "3.01020"}})}};
+}
+
+string screen(TuiView &v, Millis t = stamp + 10, int width = 120, int height = 32) {
+    const auto lines = v.lines(width, height, t);
+    if (static_cast<int>(lines.size()) > height)
+        throw std::runtime_error("TUI emitted too many rows");
+    string result;
+    for (const auto &line : lines) {
+        if (static_cast<int>(line.size()) > width ||
+            std::any_of(line.begin(), line.end(), [](unsigned char c) { return c < 32 || c > 126; }))
+            throw std::runtime_error("TUI row exceeds terminal bounds or contains a control character");
+        result += line + "\n";
+    }
+    return result;
+}
+
+void shows(const string &s, const string &value, bool present = true) {
+    if ((s.find(value) != string::npos) != present)
+        throw std::runtime_error("TUI " + string(present ? "missing " : "unexpected ") + value + "\n" + s);
+}
+
+void freshness_and_gap(const Fixture &f) {
+    auto v = f.view();
+    const auto original = book();
+    v.apply(original);
+    const auto fresh = screen(v);
+    for (const string token : {"Depth", "Recent trades", "Opportunity history", "12345.67890", "0.00000007"})
+        shows(fresh, token);
+
+    Json metadata = original;
+    metadata["event"] = "status";
+    metadata["state"] = "metadata";
+    metadata["received_ms"] = stamp + 1499;
+    metadata.erase("bids");
+    metadata.erase("asks");
+    v.apply({{"event", "status"},
+             {"state", "catalog_expired"},
+             {"channel", "book"},
+             {"venue", "kraken"},
+             {"epoch", 1},
+             {"ready", false},
+             {"as_of_ms", stamp + 1400}});
+    shows(screen(v, stamp + 1400), "12345.67890", false);
+    v.apply(metadata);
+    shows(screen(v, stamp + 1500), "12345.67890");
+    const auto stale = screen(v, stamp + 1501);
+    shows(stale, "STALE");
+    shows(stale, "12345.67890", false);
+    v.apply({{"event", "gap"},
+             {"venue", "kraken"},
+             {"channel", "book"},
+             {"product", "BTC/USD"},
+             {"state", "gap"},
+             {"gaps", 1},
+             {"epoch", 1},
+             {"reason", "checksum"},
+             {"received_ms", stamp + 1510}});
+    const auto interrupted = screen(v, stamp + 1510);
+    shows(interrupted, "GAP");
+    shows(interrupted, "12345.67901", false);
+    v.apply(metadata);
+    shows(screen(v, stamp + 1510), "12345.67901", false);
+
+    Json renewed = original;
+    renewed["epoch"] = 2;
+    renewed["gaps"] = 1;
+    renewed["oldest_observation_ms"] = stamp + 1515;
+    renewed["received_ms"] = stamp + 1520;
+    v.apply(renewed);
+    v.apply({{"event", "gap"}, {"venue", "kraken"}, {"channel", "book"}, {"state", "gap"}, {"epoch", 1}});
+    shows(screen(v, stamp + 1530), "12345.67901"); // Late notice from the retired socket.
+    shows(screen(v, stamp + 1530), "book gaps 1");
+    v.apply({{"event", "summary"}, {"status", "partial"}, {"reason", "duration"}, {"feeds", Json::array()}});
+    const auto ended = screen(v, stamp + 1530);
+    shows(ended, "ENDED");
+    shows(ended, "LIVE", false);
+    shows(ended, "12345.67901", false);
+}
+
+void dashboard(const Fixture &f) {
+    auto v = f.view();
+    v.apply(book());
+    for (const int width : {76, 80, 94, 111, 112, 132}) {
+        for (const int height : {20, 24, 32}) {
+            auto frame = v.render(width, height, stamp + 10, false);
+            string all;
+            for (const auto &line : frame) {
+                int columns = 0;
+                size_t bytes = 0;
+                for (const auto &glyph : detail::tui_glyphs(line)) {
+                    if (line.compare(bytes, glyph.text.size(), glyph.text) != 0)
+                        throw std::runtime_error("Monochrome dashboard emitted a control or invalid glyph");
+                    bytes += glyph.text.size();
+                    columns += glyph.cells;
+                }
+                if (columns > width || bytes != line.size())
+                    throw std::runtime_error("Monochrome dashboard exceeded its terminal cells");
+                all += line + "\n";
+            }
+            for (const string token : {"12,345.67890", "12,345.67901", "0.00011", "ORDER BOOK", "TRADE TAPE",
+                                       "0.00000007", "3.01020", "OPPORTUNITIES", "q quit"})
+                shows(all, token);
+            if (all.find('#') == string::npos && all.find("█") == string::npos)
+                throw std::runtime_error("Dashboard is missing its order book size bar");
+            const auto panel = all.find("ORDER BOOK");
+            if ((all.find("TRADE TAPE", panel) < all.find('\n', panel)) != (width >= 112))
+                throw std::runtime_error("Dashboard panels did not reflow at the split width");
+        }
+    }
+    auto flatten = [&](Millis at) {
+        string all;
+        for (const auto &line : v.render(112, 24, at, false))
+            all += line + "\n";
+        return all;
+    };
+    const auto stale = flatten(stamp + 1501);
+    shows(stale, "STALE");
+    shows(stale, "0.00011", false);
+    shows(stale, "12,345.67890", false);
+    Json trade = {{"event", "trade"}, {"venue", "kraken"}, {"channel", "trade"}, {"epoch", 1},
+                  {"side", "buy"}, {"price", "12345.67895"}, {"amount", "0.01"},
+                  {"time_ms", stamp - 86400000}};
+    v.apply(trade);
+    trade["price"] = "12345.67903";
+    trade["time_ms"] = stamp - 172800000;
+    v.apply(trade);
+    const auto aged = flatten(stamp + 1501);
+    for (const string token : {"12,345.67895", "24h ago", "2d ago", "oldest", "newest"})
+        shows(aged, token);
+    shows(aged, "12,345.67903", false); // Out-of-order backfill belongs to the tape, not the latest trade.
+    v.apply({{"event", "gap"},
+             {"venue", "kraken"},
+             {"channel", "book"},
+             {"epoch", 1},
+             {"state", "gap"},
+             {"reason", "bad\x1b]52;data\x07"}});
+    const auto interrupted = flatten(stamp + 1510);
+    shows(interrupted, "GAP");
+    shows(interrupted, "bad?]52;data?");
+    shows(interrupted, "12345.67890", false);
+    v.focus(1);
+    shows(flatten(stamp + 1510), "Best bid / KRW");
+}
+
+void focus_and_size(const Fixture &f) {
+    auto v = f.view();
+    v.apply({{"event", "trade"},
+             {"venue", "upbit"},
+             {"channel", "trade"},
+             {"epoch", 1},
+             {"product", "KRW-BTC"},
+             {"quote", "KRW"},
+             {"side", "buy"},
+             {"id", "unique-1"},
+             {"price", "97303123"},
+             {"amount", "0.0102009"},
+             {"time_ms", stamp + 1005},
+             {"received_ms", stamp + 1010},
+             {"state", "subscribed"}});
+    const auto before = screen(v, stamp + 1010);
+    v.focus(1);
+    const auto focused = screen(v, stamp + 1010);
+    if (focused == before)
+        throw std::runtime_error("TUI focus failed to change markets");
+    for (const string token : {"97303123", "0.0102009", "KRW", "00:00:01"})
+        shows(focused, token);
+    v.focus(2);
+    if (screen(v, stamp + 1010) != before)
+        throw std::runtime_error("TUI focus failed to wrap");
+    shows(screen(v, stamp + 1010, 52, 8), "Resize");
+    v.apply({{"event", "gap"},
+             {"channel", "trade"},
+             {"venue", "upbit"},
+             {"product", "KRW-BTC"},
+             {"state", "gap"},
+             {"reason", "lost\x1b[2J\nread"},
+             {"gaps", 1},
+             {"epoch", 1}});
+    v.focus(1);
+    (void)screen(v, stamp + 1020);
+}
+
+void historical_edges(const Fixture &f) {
+    auto v = f.view();
+    Json row = {{"event", "opportunity"},
+                {"state", "open"},
+                {"base", "BTC"},
+                {"quote", "USD"},
+                {"size", "0.003"},
+                {"buy_venue", "kraken"},
+                {"sell_venue", "coinbase"},
+                {"buy_market", "BTC/USD"},
+                {"sell_market", "BTC-USD"},
+                {"gross_quote", "0.0301"},
+                {"gross_bps", "1.0"},
+                {"fee_adjusted_quote", nullptr},
+                {"classification", "indicative_fee_unknown"},
+                {"opened_ms", stamp + 1},
+                {"as_of_ms", stamp + 1}};
+    v.apply(row);
+    auto resized = f.view();
+    auto large = row;
+    large["gross_quote"] = "1.234567890123456789";
+    large["fee_adjusted_quote"] = "-0.135555555555555";
+    resized.apply(large);
+    string narrow;
+    for (const auto &line : resized.render(80, 23, stamp + 2, false))
+        narrow += line + "\n";
+    shows(narrow, "~+1.23 USD");
+    shows(narrow, "~-0.14 USD");
+    row["state"] = "closed";
+    row["as_of_ms"] = stamp + 3;
+    row.erase("gross_quote");
+    row.erase("fee_adjusted_quote");
+    v.apply(row);
+    for (const string token : {"CLOSED", "2ms", "0.0301", "unknown"})
+        shows(screen(v), token);
+    v.apply(book());
+    v.apply({{"event", "local_gap"},
+             {"scope", "output"},
+             {"count", 13},
+             {"first_missing", 11},
+             {"last_missing", 23},
+             {"reason", "queue_overflow"},
+             {"emitted_ms", stamp + 17}});
+    const auto after_loss = screen(v);
+    shows(after_loss, "12345.67890", false);
+    shows(after_loss, "13");
+    shows(after_loss, "LOST");
+    Json metadata = book();
+    metadata["event"] = "status";
+    metadata["state"] = "metadata";
+    metadata.erase("bids");
+    metadata.erase("asks");
+    v.apply(metadata);
+    shows(screen(v), "12345.67890", false);
+    v.apply(book()); // A complete replacement permits recovery independently of old deltas.
+    shows(screen(v), "12345.67890");
+}
+
+void compact_screen_and_loss_totals(const Fixture &f) {
+    auto v = f.view();
+    auto b = book();
+    b["bids"][0][0] = "12345.6700";
+    b["asks"][0][0] = "12346.6700";
+    v.apply(b);
+    shows(screen(v, stamp + 10, 80, 24), "12345.6700  12346.6700");
+    const auto compact = screen(v, stamp + 10, 54, 10);
+    shows(compact, "Bid 12345.6700x0.00000007 Ask 12346.6700x3.01020");
+    shows(compact, "q quit");
+    v.apply({{"event", "summary"},
+             {"status", "partial"},
+             {"reason", "duration"},
+             {"input_dropped", 39},
+             {"output_dropped", 40},
+             {"feeds",
+              Json::array({{{"venue", "kraken"}, {"channel", "book"}, {"state", "gap"}, {"gaps", 2}}})}});
+    const auto final = screen(v);
+    shows(final, "Local loss: input 39 / output 40");
+    shows(final, "source gaps 2");
+    shows(final, "GAP");
+    shows(final, "12345.6700", false);
+    TuiView tape_only(f.scan, f.venues);
+    tape_only.apply(
+        {{"event", "start"},
+         {"feeds",
+          Json::array(
+              {{{"venue", "upbit"}, {"product", "KRW-BTC"}, {"quote", "KRW"}, {"channel", "trade"}}})}});
+    shows(screen(tape_only), "Book comparisons off");
+    shows(screen(tape_only), "Waiting for books", false);
+}
+
+void many_markets(const Fixture &f) {
+    auto venues = f.venues;
+    for (unsigned i = 0; i < 12; ++i) {
+        Adapter a;
+        a.id = "venue" + std::to_string(i);
+        venues.push_back(std::move(a));
+    }
+    venues.back().id = "bithumb";
+    TuiView v(f.scan, venues);
+    v.apply({{"event", "start"},
+             {"feeds",
+              Json::array(
+                  {{{"venue", "kraken"}, {"channel", "book"}, {"product", "BTC/USD"}, {"quote", "USD"}},
+                   {{"venue", "bithumb"}, {"channel", "book"}, {"product", "KRW-BTC"}, {"quote", "KRW"}},
+                   {{"venue", "bithumb"}, {"channel", "trade"}, {"product", "KRW-BTC"}, {"quote", "KRW"}}})},
+             {"omitted_venues", Json::array({{{"venue", "gopax"},
+                                              {"channels", Json::array({"book", "trade"})},
+                                              {"reason", "operator_capability_unavailable"}}})}});
+    auto b = book();
+    b["venue"] = "bithumb";
+    b["product"] = "KRW-BTC";
+    b["quote"] = "KRW";
+    b["bids"][0][0] = "97303123.00";
+    b["asks"][0][0] = "97304000.00";
+    b["spot_comparison_coverage"] = {{"evaluated", 0}};
+    v.apply(b);
+    Json p = {{"event", "trade"},     {"venue", "bithumb"},     {"channel", "trade"},
+              {"epoch", 1},           {"price", "97303500.00"}, {"amount", "0.0102009"},
+              {"time_ms", stamp + 6}, {"side", "buy"},          {"id", "native-A1:7"}};
+    v.apply(p);
+    v.focus(-1);
+    const auto narrow = screen(v, stamp + 10, 54, 10);
+    for (const string value : {"> bithumb", "KRW-BTC   price KRW", "97303123.00", "0.00000007", "97303500.00",
+                               "q quit", "14-15/15", "Skipped gopax"})
+        shows(narrow, value);
+    shows(narrow, "> kraken", false);
+    const auto detailed = screen(v, stamp + 10, 54, 16);
+    for (const string value : {"> bithumb", " Bid 97303123.00", " Ask 97304000.00", "price KRW",
+                               "No books share a quote", "q quit"})
+        shows(detailed, value);
+    shows(screen(v), "#native-A1:7");
+    v.focus(1);
+    shows(screen(v, stamp + 10, 54, 10), "> kraken");
+
+    v.focus(-1);
+    p["id"] = nullptr;
+    p["side"] = nullptr;
+    v.apply(p);
+    p["id"] = std::numeric_limits<std::uint64_t>::max();
+    v.apply(p);
+    p["event"] = "aggregate_trade";
+    p["id"] = "aggregate-unique";
+    v.apply(p);
+    const auto typed = screen(v);
+    shows(typed, "#18446744073709551615");
+    shows(typed, "#native-A1:7");
+    shows(typed, "#null", false);
+    shows(typed, "aggregate-unique", false);
+    p["event"] = "trade";
+    for (unsigned i = 0; i < 40; ++i) {
+        p["id"] = "fill-" + std::to_string(i);
+        v.apply(p);
+    }
+    shows(screen(v, stamp + 10, 120, 40), "evicted 11");
+}
+
+void full_depth_and_tape_pages(const Fixture &f) {
+    auto v = f.view();
+    auto b = book();
+    b["bids"] = b["asks"] = Json::array();
+    for (unsigned i = 0; i < 401; ++i) {
+        b["bids"].push_back(Json::array({std::to_string(10000 - i), "0.010203"}));
+        b["asks"].push_back(Json::array({std::to_string(10001 + i), "0.040506"}));
+    }
+    v.apply(b);
+    Json trade = {{"event", "trade"}, {"venue", "kraken"}, {"channel", "trade"}, {"epoch", 1},
+                  {"price", "10000"}, {"amount", "0.01"},  {"side", "buy"},      {"time_ms", stamp + 1}};
+    for (unsigned i = 0; i < 36; ++i) {
+        trade["id"] = "fill-" + std::to_string(i);
+        v.apply(trade);
+    }
+    // Workspace shortcuts occupy the last row in a normal 80×24 terminal.
+    string narrow;
+    for (const auto &row : v.render(80, 23, stamp + 10, false))
+        narrow += row + "\n";
+    shows(narrow, "1-3/400");
+    shows(narrow, "1-4/32");
+    trade["price"] = "10001";
+    trade["time_ms"] = stamp + 2;
+    auto chart = v;
+    chart.apply(trade);
+    string wide;
+    for (const auto &row : chart.render(132, 38, stamp + 10, false))
+        wide += row + "\n";
+    for (const string label : {"High", "Oldest to newest", "Low"})
+        shows(wide, label);
+    auto compact = [&] { return screen(v, stamp + 10, 54, 10); };
+    shows(compact(), "Depth 1/400");
+    shows(compact(), "#fill-35");
+    v.page_depth(1000);
+    v.page_tape(1000);
+    auto last = compact();
+    for (const string value : {"Depth 400/400", "Bid 9601x0.010203", "Ask 10400x0.040506", "Trades 32/32",
+                               "#fill-4", "[] depth", ",. tape", "q quit"})
+        shows(last, value);
+    shows(last, "#fill-3", false);
+    v.page_tape(-1);
+    shows(compact(), "#fill-5");
+    trade["id"] = "fill-36";
+    v.apply(trade);
+    shows(compact(), "#fill-5"); // New prints leave the browsing position anchored if the print remains.
+    v.page_tape(-1000);
+    shows(compact(), "#fill-36");
+    v.page_depth(-1000);
+    shows(compact(), "Depth 1/400");
+
+    shows(screen(v, stamp + 10, 112, 38), "Depth 1-5/400");
+    v.page_depth(1);
+    shows(screen(v, stamp + 10, 112, 18), "Depth 3-4/400");
+    v.page_depth(-1);
+    shows(screen(v, stamp + 10, 112, 18), "Depth 1-2/400");
+    shows(compact(), "Depth 1/400");
+
+    v.page_depth(4);
+    shows(compact(), "Depth 5/400");
+    v.focus(1);
+    v.focus(-1);
+    shows(compact(), "Depth 1/400");
+
+    v.page_depth(15);
+    b["bids"] = Json::array({{"10000", "0.010203"}});
+    b["asks"] = Json::array({{"10001", "0.040506"}});
+    v.apply(b);
+    shows(compact(), "Depth 1/1"); // Full updates replace the ladder and clamp the page.
+}
+
+void skipped_venue_pages(const Fixture &f) {
+    auto v = f.view();
+    Json entries = Json::array();
+    for (unsigned i = 0; i < 6; ++i)
+        entries.push_back({{"venue", "skipped" + std::to_string(i)},
+                           {"channels", {"book", "trade"}},
+                           {"reason", "unavailable_" + std::to_string(i)}});
+    entries.back()["reason"] = string(60, 'x') + "last segment";
+    v.apply({{"event", "start"}, {"feeds", Json::array()}, {"omitted_venues", entries}});
+    auto compact = [&] { return screen(v, stamp + 10, 54, 10); };
+    shows(compact(), "o skipped");
+    shows(compact(), "skipped5", false);
+    v.toggle_omissions();
+    const auto first = compact();
+    for (const string value : {"Skipped venues   6   lines 1-8/13", "skipped3 (book, trade)", "unavailable_3",
+                               "o markets", "q quit"})
+        shows(first, value);
+    v.page_depth(1);
+    const auto last = compact();
+    for (const string value : {"lines 9-13/13", "skipped5 (book, trade)", "last segment", "o markets"})
+        shows(last, value);
+    v.page_depth(-1);
+    shows(compact(), "unavailable_0");
+    v.toggle_omissions();
+    shows(compact(), "> kraken");
+}
+
+size_t occurrences(const string &screen, const string &token) {
+    size_t n = 0;
+    for (size_t pos = screen.find(token); pos != string::npos; pos = screen.find(token, pos + token.size()))
+        ++n;
+    return n;
+}
+
+void bounded_quoted_edges(const Fixture &f) {
+    std::vector<Adapter> venues;
+    Json feeds = Json::array();
+    for (unsigned i = 0; i < 10; ++i) {
+        Adapter a;
+        a.id = "venue" + std::to_string(i);
+        const string quote = i < 8 ? "USDT" : "KRW";
+        feeds.push_back(
+            {{"venue", a.id}, {"product", "BTC-" + quote}, {"quote", quote}, {"channel", "book"}});
+        venues.push_back(std::move(a));
+    }
+    TuiView v(f.scan, venues);
+    v.apply({{"event", "start"}, {"feeds", feeds}});
+    auto b = book();
+    for (const auto &feed : feeds) {
+        for (const string key : {"venue", "product", "quote"})
+            b[key] = feed[key];
+        v.apply(b);
+    }
+    Json spreads = Json::array();
+    auto spread = [](const string &buy, const string &sell, const string &quote) {
+        return Json{{"buy_venue", buy},
+                    {"sell_venue", sell},
+                    {"quote", quote},
+                    {"buy_market", "BTC-" + quote},
+                    {"sell_market", "BTC-" + quote},
+                    {"gross_quote", "0.7001"},
+                    {"fee_adjusted_quote", "0.1002"}};
+    };
+    spreads.push_back(spread("venue8", "venue9", "KRW"));
+    for (unsigned buy = 0; buy < 8 && spreads.size() < 40; ++buy)
+        for (unsigned sell = 0; sell < 8 && spreads.size() < 40; ++sell)
+            if (buy != sell)
+                spreads.push_back(spread(venues[buy].id, venues[sell].id, "USDT"));
+    b["spot_spreads"] = spreads;
+    b["spot_comparison_coverage"] = {{"evaluated", 58}};
+    v.apply(b);
+    v.apply(b);
+    auto all = screen(v, stamp + 10, 120, 100);
+    for (const string value : {"58 priced directions", "8 open hidden", "net 0.1002 KRW", "net 0.1002 USDT"})
+        shows(all, value);
+    shows(all, "Opportunity history   8 open hidden   ", false);
+    if (occurrences(all, " OPEN ") != 32)
+        throw std::runtime_error("TUI exceeded its active opportunity budget\n" + all);
+
+    b["as_of_ms"] = stamp + 8;
+    b["spot_spreads"].erase(b["spot_spreads"].begin());
+    v.apply(b);
+    auto closed = spreads.front();
+    closed.update(Json{
+        {"event", "opportunity"}, {"state", "closed"}, {"opened_ms", stamp + 1}, {"as_of_ms", stamp + 8}});
+    v.apply(closed);
+    all = screen(v, stamp + 10, 120, 100);
+    for (const string value : {"7 open hidden", "CLOSED 7ms venue8>venue9", "net 0.1002 KRW"})
+        shows(all, value);
+    if (occurrences(all, " CLOSED ") != 1 || occurrences(all, " OPEN ") != 32)
+        throw std::runtime_error("TUI lost an active opportunity or duplicated a closed interval\n" + all);
+
+    b["as_of_ms"] = stamp + 9;
+    b["spot_spreads"] = Json::array();
+    v.apply(b);
+    all = screen(v, stamp + 10, 120, 100);
+    shows(all, "1 evicted");
+    shows(all, "net 0.1002 KRW", false);
+    if (occurrences(all, " CLOSED ") != 32 || occurrences(all, " OPEN ") != 0)
+        throw std::runtime_error("TUI exceeded its completed opportunity budget\n" + all);
+}
+} // namespace
+
+void test_tui_view() {
+    const Fixture f;
+    freshness_and_gap(f);
+    dashboard(f);
+    focus_and_size(f);
+    historical_edges(f);
+    compact_screen_and_loss_totals(f);
+    many_markets(f);
+    full_depth_and_tape_pages(f);
+    skipped_venue_pages(f);
+    bounded_quoted_edges(f);
+}

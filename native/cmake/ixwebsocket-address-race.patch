@@ -1,0 +1,235 @@
+IXWebSocket TCP address fallback patch by the arbchk contributors.
+Modifies IXSocketConnect.cpp by staggering POSIX TCP attempts across addresses.
+The patch is distributed under the BSD 3-Clause License for IXWebSocket.
+Upstream file copyright (c) 2018 Machine Zone, Inc. All rights reserved.
+Patch copyright (c) 2026 the arbchk contributors.
+See third_party/NOTICES.txt for the license text.
+
+--- a/ixwebsocket/IXSocketConnect.cpp
++++ b/ixwebsocket/IXSocketConnect.cpp
+@@ -13,0 +14,2 @@
++#include <algorithm>
++#include <chrono>
+@@ -17,0 +20 @@
++#include <vector>
+@@ -24,0 +28,203 @@
++#ifndef _WIN32
++namespace
++{
++    using Clock = std::chrono::steady_clock;
++
++    // RFC 8305 sections 4 and 5: alternate families in resolver order, and
++    // allow pending TCP attempts to finish while later candidates are tried.
++    constexpr std::chrono::milliseconds kAttemptDelay(250);
++    constexpr std::chrono::milliseconds kCancellationPoll(10);
++
++    std::vector<const addrinfo*> orderAddresses(const addrinfo* first)
++    {
++        std::vector<const addrinfo*> families[2];
++        for (auto address = first; address; address = address->ai_next)
++        {
++            families[address->ai_family != first->ai_family].push_back(address);
++        }
++
++        std::vector<const addrinfo*> ordered;
++        ordered.reserve(families[0].size() + families[1].size());
++        for (size_t i = 0; i < std::max(families[0].size(), families[1].size()); ++i)
++        {
++            for (const auto& family : families)
++            {
++                if (i < family.size())
++                {
++                    ordered.push_back(family[i]);
++                }
++            }
++        }
++        return ordered;
++    }
++
++    struct PendingSockets
++    {
++        std::vector<pollfd> sockets;
++
++        ~PendingSockets()
++        {
++            for (const auto& attempt : sockets)
++            {
++                if (attempt.fd >= 0)
++                {
++                    ix::Socket::closeSocket(attempt.fd);
++                }
++            }
++        }
++    };
++
++    int connectToAddresses(const addrinfo* first,
++                           std::string& error,
++                           const ix::CancellationRequest& cancelled)
++    {
++        const auto addresses = orderAddresses(first);
++        PendingSockets pending;
++        auto& sockets = pending.sockets;
++        sockets.reserve(addresses.size());
++        auto nextAttempt = Clock::time_point::min();
++        auto nextAddress = addresses.begin();
++
++        auto isCancelled = [&] {
++            if (!cancelled || !cancelled())
++            {
++                return false;
++            }
++            error = "Cancelled";
++            return true;
++        };
++
++        while (!isCancelled())
++        {
++            const auto now = Clock::now();
++            if (nextAddress != addresses.end() && (sockets.empty() || now >= nextAttempt))
++            {
++                const auto* address = *nextAddress++;
++                const int fd = ::socket(
++                    address->ai_family, address->ai_socktype, address->ai_protocol);
++                if (fd < 0)
++                {
++                    error = std::system_category().message(errno);
++                    nextAttempt = Clock::time_point::min();
++                    continue;
++                }
++                sockets.push_back({fd, POLLOUT, 0});
++
++                // Keep the same TCP options as the original path. If setting
++                // nonblocking mode failed, a connect on this fd may block.
++                ix::SocketConnect::configure(fd);
++                const int flags = fcntl(fd, F_GETFL);
++                const bool nonblocking = flags >= 0 && (flags & O_NONBLOCK);
++                if (isCancelled())
++                {
++                    return -1;
++                }
++                if (nonblocking)
++                {
++                    const int result = ::connect(fd, address->ai_addr, address->ai_addrlen);
++                    if (result == 0)
++                    {
++                        if (isCancelled())
++                        {
++                            return -1;
++                        }
++                        sockets.back().fd = -1;
++                        return fd;
++                    }
++                    const int status = errno;
++                    if (status == EINPROGRESS || status == EINTR)
++                    {
++                        nextAttempt = now + kAttemptDelay;
++                    }
++                    else
++                    {
++                        error = std::system_category().message(status);
++                        nextAttempt = Clock::time_point::min();
++                    }
++                }
++                else
++                {
++                    error = "Cannot configure a nonblocking socket";
++                    nextAttempt = Clock::time_point::min();
++                }
++
++                if (nextAttempt <= now)
++                {
++                    ix::Socket::closeSocket(fd);
++                    sockets.pop_back();
++                    continue;
++                }
++            }
++
++            if (sockets.empty())
++            {
++                return -1;
++            }
++
++            auto wait = kCancellationPoll;
++            if (nextAddress != addresses.end())
++            {
++                const auto untilLaunch =
++                    std::chrono::ceil<std::chrono::milliseconds>(nextAttempt - Clock::now());
++                wait = std::max(std::chrono::milliseconds::zero(), std::min(wait, untilLaunch));
++            }
++
++            const int ready = ::poll(sockets.data(),
++                                     static_cast<nfds_t>(sockets.size()),
++                                     static_cast<int>(wait.count()));
++            if (ready < 0)
++            {
++                const int status = errno;
++                if (status == EINTR)
++                {
++                    continue;
++                }
++                error = std::system_category().message(status);
++                return -1;
++            }
++            if (ready == 0)
++            {
++                continue;
++            }
++            if (isCancelled())
++            {
++                return -1;
++            }
++
++            for (auto attempt = sockets.begin(); attempt != sockets.end();)
++            {
++                if (!attempt->revents)
++                {
++                    ++attempt;
++                    continue;
++                }
++
++                int status = 0;
++                socklen_t length = sizeof(status);
++                if (getsockopt(attempt->fd, SOL_SOCKET, SO_ERROR, &status, &length) != 0)
++                {
++                    status = errno;
++                }
++                if (status == 0 && attempt->revents == POLLOUT)
++                {
++                    const int fd = attempt->fd;
++                    attempt->fd = -1;
++                    return fd;
++                }
++
++                error = status ? std::system_category().message(status)
++                               : "Connect error: socket did not become writable";
++                ix::Socket::closeSocket(attempt->fd);
++                attempt = sockets.erase(attempt);
++                if (attempt == sockets.end())
++                {
++                    nextAttempt = Clock::time_point::min();
++                }
++            }
++        }
++
++        return -1;
++    }
++} // namespace
++#endif
++
+@@ -26,0 +233 @@
++#ifdef _WIN32
+@@ -98,0 +306,2 @@
++#endif
++
+@@ -113,0 +323 @@
++#ifdef _WIN32
+@@ -119,0 +330,5 @@
++            if (isCancellationRequested && isCancellationRequested())
++            {
++                errMsg = "Cancelled";
++                return -1;
++            }
+@@ -130,0 +346,3 @@
++#else
++        return connectToAddresses(res.get(), errMsg, isCancellationRequested);
++#endif

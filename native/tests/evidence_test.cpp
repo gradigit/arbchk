@@ -1,0 +1,376 @@
+#include "arb/evidence.hpp"
+#include "arb/archive_parts.hpp"
+#include "arb/research_store.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <array>
+#include <fcntl.h>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+#include <unistd.h>
+
+namespace {
+using Json = nlohmann::json;
+using std::string;
+
+void require(bool condition, const char *message) {
+    if (!condition)
+        throw std::runtime_error(message);
+}
+
+struct Scratch {
+    Scratch() {
+        auto pattern = (std::filesystem::temp_directory_path() / "arb-evidence-XXXXXX").string();
+        if (!::mkdtemp(pattern.data()))
+            throw std::runtime_error("cannot make evidence test scratch directory");
+        path = pattern;
+    }
+    ~Scratch() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+
+    string input(const string &name, const string &text) const {
+        const auto destination = path / name;
+        std::ofstream file(destination, std::ios::binary);
+        file << text;
+        file.close();
+        if (!file)
+            throw std::runtime_error("cannot write evidence test file");
+        return destination.string();
+    }
+
+    std::filesystem::path path;
+};
+
+Json run(std::vector<string> arguments, std::size_t max_bytes = 8192) {
+    arguments.insert(arguments.end(), {"--max-bytes", std::to_string(max_bytes)});
+    std::ostringstream out, err;
+    const auto rc = arb::run_evidence(arguments, out, err);
+    if (rc)
+        throw std::runtime_error("evidence command failed: " + err.str());
+    require(err.str().empty(), "evidence wrote unexpected diagnostics");
+    require(out.str().size() <= max_bytes && out.str().ends_with('\n'), "evidence exceeded its output budget");
+    return Json::parse(out.str());
+}
+
+const Json &row(const Json &result, const string &kind) {
+    for (const auto &item : result.at("rows"))
+        if (item.at("kind") == kind)
+            return item;
+    throw std::runtime_error("missing evidence row: " + kind);
+}
+
+void fails(const std::vector<string> &arguments, int status, const string &message) {
+    std::ostringstream out, err;
+    require(arb::run_evidence(arguments, out, err) == status, "unexpected evidence failure exit");
+    require(out.str().empty(), "evidence failure emitted a partial JSON result");
+    require(err.str().find(message) != string::npos, "missing evidence failure explanation");
+}
+
+void archived_snapshot(const Scratch &scratch) {
+    Json book = {{"bids", {{1, "2.00"}, {0, "4.50"}}}, {"asks", {{2, "1.00"}}},
+                 {"source_transport", "websocket"}, {"source_sequence", 45123}, {"wave", 2}};
+    Json snapshot = {{"asset", "BTC"}, {"as_of_ms", 1234}, {"max_age_ms", 15000},
+                     {"acquisition", {{"unknown_listing_results", 1}, {"book_errors", 0}}},
+                     {"spot_comparison_coverage", {{"evaluated", 0}, {"positive_gross", 0}}},
+                     {"venues", {{{"venue", "coinone"}, {"listed", nullptr},
+                                  {"markets", {{{"id", "BTC-KRW"}, {"book", book}}}}}}},
+                     {"an/object", {{"~value", "0.0000100"}}}};
+    const auto path = scratch.input("snapshot.json", snapshot.dump(2) + '\n');
+    const auto summary = run({"summary", path});
+    require(summary["format"] == "json" && summary["coverage"]["missing_catalogs"] == 1,
+            "snapshot null catalog was lost");
+    require(summary["coverage"]["status"] == "partial" &&
+                summary["observation_time"]["freshness"] == "older_than_source_budget",
+            "snapshot status or freshness changed");
+    const auto &market = row(summary, "market");
+    require(market["fields"]["source_transport"] == "websocket" && market["fields"]["source_sequence"] == 45123 &&
+                market["fields"]["wave"] == 2, "market projection lost book provenance");
+    const auto locator = market.at("evidence");
+    require(locator["line"] == 1 && locator["offset"] == 0 && locator["pointer"] == "/venues/0/markets/0",
+            "snapshot provenance incorrect");
+    const auto hash = locator.at("hash").get<string>();
+    const auto detail = run({"detail", path, "--line", "1", "--offset", "0", "--hash", hash,
+                             "--pointer", "/an~1object/~0value"});
+    require(detail["value"] == "0.0000100", "JSON pointer escaped path or decimal fidelity changed");
+    const auto base_pointer = locator["pointer"].get<string>() + "/book/bids";
+    const auto first = run({"detail", path, "--line", "1", "--pointer", base_pointer, "--max-rows", "3"});
+    require(first["value"] == Json::array({book["bids"][0]}) && first["next_start"] == 1 &&
+                first["total_rows"] == 2 && first["truncated"] == true,
+            "array paging lost a row or bypassed nested row budget");
+    const auto second = run({"detail", path, "--line", "1", "--pointer", base_pointer, "--start", "1", "--max-rows", "3"});
+    require(second["value"] == Json::array({book["bids"][1]}) && second["next_start"].is_null(), "array paging skipped data");
+    const auto narrow = run({"detail", path, "--line", "1", "--max-rows", "1"});
+    require(narrow["truncated"] == true && narrow["child_pointers"].size() == 1 && !narrow.contains("value"),
+            "large nested detail lacked a bounded path list");
+    fails({"detail", path, "--line", "1", "--offset", "0", "--hash", "0000000000000000"}, 1, "hash differs");
+    fails({"detail", path, "--line", "1", "--pointer", "/an~2object"}, 2, "invalid JSON pointer");
+    fails({"detail", path, "--line", "1", "--pointer", "/missing"}, 1, "does not identify a value");
+    fails({"summary", path, "--max-rows", "101"}, 2, "--max-rows");
+    fails({"summary", path, "--max-bytes", "1023"}, 2, "--max-bytes");
+}
+
+void archived_live(const Scratch &scratch) {
+    const auto path = scratch.input("interrupted.ndjson", R"({"event":"start","seq":1,"asset":"BTC","size":"0.01"}
+{"event":"book","seq":2,"venue":"binance","channel":"book","quote":"USDT","ready":true,"synchronized":true,"bids":[[1,2]],"asks":[[2,3]],"spot_comparison_coverage":{"evaluated":8}}
+{"event":"opportunity","seq":3,"state":"open","buy_venue":"binance","sell_venue":"kucoin","quote":"USDT","gross_quote":"2.300","fee_adjusted_quote":"1.70","classification":"positive_after_fees"}
+{"event":"gap","seq":4,"venue":"binance","channel":"book"}
+{"event":"local_gap","seq":5,"scope":"input","first_missing":7,"last_missing":9,"count":3}
+{"event":"book","seq":6,"venue":"binance","channel":"book","quote":"USDT","ready":true,"synchronized":true,"bids":[[1,2]],"asks":[[2,3]]}
+{"event":"local_gap","seq":9,"scope":"output","first_missing":7,"last_missing":9,"count":3}
+{"event":"book","seq":10,"venue":"kucoin","channel":"book","quote":"USDT","ready":true,"synchronized":true,"bids":[[1,2]],"asks":[[2,3]],"spot_comparison_coverage":{"evaluated":1}}
+{"event":"summary","seq":11,"status":"complete"})");
+    const auto summary = run({"summary", path});
+    const auto &coverage = summary.at("coverage");
+    require(coverage["missing_summary"] == true && coverage["unterminated_records"] == 1 &&
+                coverage["sequence_discontinuities"] == 1 && coverage["status"] == "partial",
+            "timeline concealed discontinuity or accepted unterminated summary");
+    require(coverage["gap_events"] == 1 && coverage["local_gap_events"] == 2 &&
+                coverage["input_dropped"] == 3 && coverage["output_dropped"] == 3,
+            "explicit gap counters lost without terminal summary");
+    require(summary["archive"]["last_complete_seq"] == 10 &&
+                summary["archive"]["scanned_bytes"] == summary["archive"]["bytes"],
+            "archive scan extent incorrect");
+    require(summary["peak_spot_comparison"]["evaluated"] == 8 && summary["spot_comparison_coverage"]["evaluated"] == 1,
+            "peak spread coverage was confused with latest coverage");
+    require(summary["opportunities"]["openings"] == 1 && summary["opportunities"]["positive_fee_observations"] == 1 &&
+                summary["opportunities"]["first_positive_open"]["fee_adjusted_quote"] == "1.70",
+            "opportunity aggregates changed historical classification or precision");
+    const auto found = row(summary, "current_book");
+    require(found["fields"]["venue"] == "kucoin", "pre-gap book was shown as current");
+    const auto locator = found.at("evidence");
+    const auto offset = std::to_string(locator.at("offset").get<std::uint64_t>());
+    const auto hash = locator.at("hash").get<string>();
+    const auto retrieved = run({"detail", path, "--line", "8", "--offset", offset, "--hash", hash,
+                                "--pointer", "/venue"});
+    require(retrieved["value"] == "kucoin" && retrieved["line_verified"] == false,
+            "direct locator hit a different record or claimed to recount archive lines");
+    fails({"detail", path, "--line", "9"}, 1, "terminating newline");
+    fails({"detail", path, "--line", "8", "--offset", std::to_string(locator.at("offset").get<std::uint64_t>() + 1),
+           "--hash", hash}, 1, "start of an evidence record");
+    const auto restricted = run({"summary", path, "--max-rows", "1", "--venue", "kucoin", "--event", "book"}, 1024);
+    require(restricted["rows"].size() <= 1 && restricted["truncated"] == true &&
+                restricted["coverage"]["missing_summary"] == true,
+            "tight cap hid an incomplete capture or exceeded the row budget");
+}
+
+void route_archive(const Scratch &scratch) {
+    const Json route = {{"event", "route"}, {"buy", {{"venue", "kraken"}, {"quote", "USD"}, {"market_id", "XXBTZUSD"}}},
+                        {"sell", {{"venue", "binance"}, {"quote", "USDT"}, {"market_id", "BTCUSDT"}}},
+                        {"execution", {{"quote", nullptr}}},
+                        {"reporting", {{"gross", {{"currency", "USDT"}, {"profit", "2.00"}}},
+                                       {"fee_adjusted", {{"profit", "1.60"}}}}},
+                        {"rebalance", {{"status", "unavailable"}, {"base_transfer", {{"status", "confirmed"}}},
+                                       {"return_transfer", {{"status", "unknown"}}}}}};
+    const auto path = scratch.input("routes.ndjson", route.dump() + '\n');
+    const auto summary = run({"summary", path, "--venue", "kraken"});
+    const auto &found = row(summary, "route");
+    require(summary["coverage"]["missing_summary"] == false && found["fields"]["buy_quote"] == "USD" &&
+                found["fields"]["buy_market"] == "XXBTZUSD" && found["fields"]["sell_market"] == "BTCUSDT" &&
+                found["fields"]["execution_quote"].is_null() && found["fields"]["return_transfer_status"] == "unknown" &&
+                found["fields"]["closed_cycle_profit"].is_null(),
+            "route projection lost execution, transfer or closed cycle separation");
+    const auto record = run({"detail", path, "--line", "1", "--pointer", "/reporting/fee_adjusted/profit"});
+    require(record["value"] == "1.60", "route decimal changed");
+
+    const auto nested = scratch.input("route-snapshot.json", Json{
+        {"route_research", {{"routes", Json::array({route})}}}}.dump(2));
+    const auto nested_summary = run({"summary", nested, "--event", "route"});
+    require(nested_summary["coverage"]["matched_records"] == 1 &&
+                row(nested_summary, "route")["evidence"]["pointer"] == "/route_research/routes/0",
+            "filtered nested route was reported as absent or lost its location");
+
+    const auto oversized = scratch.input("oversized.ndjson", string(8 * 1024 * 1024 + 1, 'a') + '\n' + route.dump() + '\n');
+    const auto after = run({"summary", oversized});
+    require(after["coverage"]["oversized_records"] == 1 && row(after, "route")["evidence"]["line"] == 2,
+            "oversized record handling incorrectly skipped a subsequent row");
+    fails({"detail", oversized, "--line", "1"}, 1, "input record limit");
+}
+
+void indexed_snapshot(const Scratch &scratch) {
+    const Json route = {{"buy", {{"venue", "kraken"}, {"market_id", "BTCUSD"}, {"quote", "USD"}}},
+                        {"sell", {{"venue", "binance"}, {"market_id", "BTCUSDT"}, {"quote", "USDT"}}},
+                        {"reporting", {{"fee_adjusted", {{"profit", "1.60"}}}}}};
+    auto oversized = route;
+    oversized["buy"]["market_id"] = "LARGE-BTCUSD";
+    oversized["large_proof"] = string(arb::archive_record_limit + 1, 'x');
+    const Json snapshot = {{"asset", "BTC"}, {"other_asset", "ETH"}, {"size", "1"}, {"as_of_ms", 1240},
+                           {"route_research", {{"coverage", {{"directions_evaluated", 2}}},
+                                               {"routes", Json::array({oversized, route})}}}};
+    const auto path = (scratch.path / "indexed-snapshot.json").string();
+    arb::write_indexed_snapshot(snapshot, path);
+    const auto summary = run({"summary", path, "--event", "route"});
+    const auto locator = row(summary, "route")["evidence"];
+    require(summary["archive"]["indexed_projection"] == true && summary["archive"]["scanned_bytes"].is_null() &&
+                locator["pointer"] == "/route_research/routes/0",
+            "oversized snapshot summary lost exact indexed path or hid its projection boundary");
+    const auto hash = locator.at("hash").get<string>();
+    const auto narrow = run({"detail", path, "--line", "1", "--offset", "0", "--hash", hash, "--pointer",
+                             "/route_research/routes/0/reporting/fee_adjusted/profit"}, 1024);
+    require(narrow["value"] == "1.60" && narrow["line_verified"] == true,
+            "indexed detail could not retrieve small leaf from oversized route");
+    const auto page = run({"detail", path, "--line", "1", "--pointer", "/route_research/routes"});
+    require(page["row_pointer"] == "/route_research/routes/0" && page["value"].empty(),
+            "oversized array row was emitted or silently skipped");
+    const auto next = run({"detail", path, "--line", "1", "--pointer", "/route_research/routes", "--start", "1"});
+    require(next["value"] == Json::array({route}) && next["next_start"].is_null(),
+            "indexed array paging failed after an oversized row");
+    fails({"detail", path, "--line", "1", "--pointer", "/route_research/routes/2"}, 1, "does not identify a value");
+
+    const auto snapshot_fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    require(snapshot_fd >= 0, "could not open evidence fixture");
+    const auto parts = arb::ArchiveParts::open(path, snapshot_fd);
+    ::close(snapshot_fd);
+    require(parts.has_value(), "evidence fixture index is missing");
+    const auto asset = parts->child(parts->root(), "asset");
+    const auto other = parts->child(parts->root(), "other_asset");
+    require(asset && other && asset->size == other->size, "evidence fixture spans differ in width");
+    constexpr std::uint64_t entry_size = 7 * 8;
+    const auto asset_entry = parts->root().child_offset + entry_size;
+    const auto replace_offset = [&](std::uint64_t offset) {
+        std::array<char, 8> bytes;
+        for (auto &byte : bytes) {
+            byte = static_cast<char>(offset & 0xff);
+            offset >>= 8;
+        }
+        std::fstream index(path + ".parts", std::ios::binary | std::ios::in | std::ios::out);
+        index.seekp(asset_entry);
+        index.write(bytes.data(), bytes.size());
+        index.close();
+        require(index.good(), "could not replace asset offset in evidence fixture");
+    };
+    const std::vector<string> asset_detail = {"detail", path, "--line", "1", "--offset", "0", "--hash",
+                                             hash, "--pointer", "/asset"};
+    replace_offset(other->offset);
+    fails(asset_detail, 1, "invalid archive snapshot index");
+    replace_offset(asset->offset);
+    const auto restored = run(asset_detail);
+    require(restored["value"] == "BTC" && restored["line_verified"] == true,
+            "restored evidence index did not resolve the original pointer");
+
+    std::fstream mutate(path, std::ios::binary | std::ios::in | std::ios::out);
+    mutate.seekp(0);
+    mutate.put('[');
+    mutate.close();
+    fails({"detail", path, "--line", "1", "--pointer", "/asset"}, 1, "differs from its index");
+}
+
+void archived_decision(const Scratch &scratch) {
+    const Json target = {{"status", "partial"}, {"filled_base", "0.00600"}, {"buy_debit_quote", "421.50"},
+                         {"net_profit_quote", "2.400"}, {"valid_until_ms", 2500}};
+    const Json marginal = {{"status", "no_positive_fill_found"}, {"reason", "no_positive_marginal_fill"}};
+    const Json mixed = {{"scope", "korea_overseas"}, {"asset", "BTC"}, {"reporting_quote", "USDT"},
+                        {"budget_quote", "1000"}, {"as_of_ms", 1000}, {"max_age_ms", 1500},
+                        {"allocation_at_target", target}, {"allocation", marginal}};
+    const Json snap = {{"schema_version", 2}, {"asset", "BTC"}, {"report_quote", "USDT"}, {"budget", "1000"},
+                       {"as_of_ms", 1000}, {"max_age_ms", 1500}, {"fee_bps_per_leg", "10"},
+                       {"route_research", {{"max_funding_age_ms", 60000}, {"mixed_capacity", mixed}}}};
+    const auto path = scratch.input("decision.json", snap.dump(2) + '\n');
+    const auto replay = run({"decision", path});
+    const auto &archive = replay.at("archive");
+    const auto &locator = replay.at("locators").at("target");
+    require(replay["schema_version"] == 1 && replay["source"] == "archived_snapshot" &&
+                replay["target"]["status"] == "partial" && replay["target"]["freshness"] == "expired" &&
+                replay["target"]["net_profit_quote"] == "2.400",
+            "replay lost the historical target result or evaluated it at capture time");
+    require(archive["path"] == path && archive["line"] == 1 && archive["offset"] == 0 &&
+                archive["hash"].get<string>().size() == 16 && locator["line"] == 1,
+            "replay did not provide an immutable snapshot locator");
+    require(replay == arb::route_decision_receipt(snap, archive, arb::now_ms(), true),
+            "replay differs from the shared route decision projection");
+    const auto focus_pointer = locator.at("pointer").get<string>();
+    const auto detail = run({"detail", path, "--line", "1", "--offset", "0", "--hash",
+                             archive.at("hash").get<string>(), "--pointer", focus_pointer});
+    require(detail["value"] == target && detail["line_verified"] == true,
+            "replay locator did not retrieve the original target allocation");
+    const auto encoded_size = replay.dump().size();
+    require(encoded_size >= 1024, "fixture is too small to exercise the decision output limit");
+    fails({"decision", path, "--max-bytes", std::to_string(encoded_size)}, 1, "requested byte limit");
+    require(run({"decision", path}, encoded_size + 1) == replay, "output limit did not include exactly one newline");
+    fails({"decision", path, "--max-rows", "1"}, 2, "unexpected option --max-rows");
+    fails({"decision", path, "--event", "route"}, 2, "unexpected option --event");
+    fails({"decision", scratch.path.string()}, 1, "readable regular file");
+    fails({"decision", scratch.input("short.json", "{")}, 1, "valid native routes JSON snapshot");
+    fails({"decision", scratch.input("decision-events.ndjson", "{\"event\":\"start\"}\n")}, 1,
+          "valid native routes JSON snapshot");
+    auto no_budget = snap;
+    no_budget.erase("budget");
+    fails({"decision", scratch.input("no-budget.json", no_budget.dump())}, 1, "captured with --budget");
+    const Json::json_pointer mixed_budget("/route_research/mixed_capacity/budget_quote");
+    const auto invalid_budgets = Json::array({nullptr, 1000, "", "garbage", "NaN", "1e129", "0", "-1000",
+                                              string(65, '1')});
+    for (const auto &invalid : invalid_budgets) {
+        auto invalid_outer = snap;
+        invalid_outer["budget"] = invalid;
+        fails({"decision", scratch.input("invalid-budget.json", invalid_outer.dump())}, 1,
+              "budget must be a positive decimal string");
+        auto invalid_inner = snap;
+        invalid_inner[mixed_budget] = invalid;
+        fails({"decision", scratch.input("invalid-mixed-budget.json", invalid_inner.dump())}, 1,
+              "mixed_capacity.budget_quote must be a positive decimal string");
+    }
+    auto equivalent = snap;
+    equivalent["budget"] = "1e3";
+    require(run({"decision", scratch.input("equivalent-budget.json", equivalent.dump())})["budget_quote"] == "1000",
+            "decision rejected an equivalent native budget with an exponent");
+    equivalent[mixed_budget] = "1e3";
+    require(run({"decision", scratch.input("equivalent-mixed-budget.json", equivalent.dump())})["budget_quote"] == "1000",
+            "decision failed to normalize an equivalent mixed capacity budget");
+    equivalent["budget"] = "1e128";
+    const auto expanded = "1" + string(128, '0');
+    equivalent[mixed_budget] = expanded;
+    require(run({"decision", scratch.input("expanded-budget.json", equivalent.dump())})["budget_quote"] == expanded,
+            "decision rejected a native budget whose fixed-point expansion exceeds the mantissa limit");
+    auto mismatched = snap;
+    mismatched[mixed_budget] = "1000.0001";
+    fails({"decision", scratch.input("mismatched-budget.json", mismatched.dump())}, 1,
+          "budget disagrees with mixed_capacity.budget_quote");
+    auto no_mixed = snap;
+    no_mixed["route_research"].erase("mixed_capacity");
+    fails({"decision", scratch.input("no-mixed.json", no_mixed.dump())}, 1, "no mixed capacity evidence");
+    auto incomplete_mixed = snap;
+    incomplete_mixed["route_research"]["mixed_capacity"]["allocation"] = Json::array();
+    fails({"decision", scratch.input("incomplete-mixed.json", incomplete_mixed.dump())}, 1,
+          "incomplete mixed capacity evidence");
+
+    auto oversized = snap;
+    oversized["route_research"]["routes"] = Json::array({{{"proof", string(arb::archive_record_limit, 'x')}}});
+    const auto indexed = (scratch.path / "indexed-decision.json").string();
+    arb::write_indexed_snapshot(oversized, indexed);
+    const auto replay_indexed = run({"decision", indexed});
+    const auto &indexed_archive = replay_indexed.at("archive");
+    require(replay_indexed == arb::route_decision_receipt(snap, indexed_archive, arb::now_ms(), true),
+            "indexed replay changed the decision projection");
+    const auto indexed_target = run({"detail", indexed, "--line", "1", "--offset", "0", "--hash",
+                                     indexed_archive.at("hash").get<string>(), "--pointer", focus_pointer});
+    require(indexed_target["value"] == target, "indexed replay locator did not address the original snapshot");
+    std::fstream mutate(indexed, std::ios::binary | std::ios::in | std::ios::out);
+    mutate.put('[');
+    mutate.close();
+    fails({"decision", indexed}, 1, "differs from its index");
+
+    oversized = snap;
+    oversized["route_research"]["mixed_capacity"]["proof"] = string(arb::archive_record_limit, 'x');
+    const auto large_mixed = (scratch.path / "oversized-mixed.json").string();
+    arb::write_indexed_snapshot(oversized, large_mixed);
+    fails({"decision", large_mixed}, 1, "mixed capacity section exceeds the decision input limit");
+    const auto unindexed = scratch.input("unindexed-decision.json", "{}");
+    std::filesystem::resize_file(unindexed, arb::archive_record_limit + 1);
+    fails({"decision", unindexed}, 1, "has no archive index");
+    std::filesystem::resize_file(unindexed, 512 * 1024 * 1024 + 1);
+    fails({"decision", unindexed}, 1, "snapshot exceeds the decision input limit");
+}
+} // namespace
+
+void test_evidence() {
+    const Scratch scratch;
+    archived_snapshot(scratch);
+    archived_live(scratch);
+    route_archive(scratch);
+    indexed_snapshot(scratch);
+    archived_decision(scratch);
+}
