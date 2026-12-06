@@ -714,7 +714,7 @@ std::vector<string> capacity_desk(const Json &decision, const Json &mixed, const
                 freshness == "expired" ? "Target pricing expired" :
                 freshness == "future" || freshness == "unknown" ? "Target timing unverified" : "Modeled target unavailable",
                 has_fill ? pnl_ink : soft, has_fill),
-          [&](DeskLine &line, size_t end, int background) {
+          [&](DeskLine &line, size_t, int background) {
               if (!share.percent.empty()) {
                   for (size_t i = 0; i < segments; ++i) {
                       const bool filled = i < share.segments;

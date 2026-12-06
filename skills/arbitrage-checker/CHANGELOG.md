@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.10.2] - 2026-12-07
+
+### Fixed
+
+- Aligned the documented minimum CLI version with the 1.10.2 release.
+
 ## [1.10.1] - 2026-12-07
 
 ### Added

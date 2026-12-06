@@ -14,6 +14,22 @@ NOW = 1796472000000
 KRAKEN, COINBASE = MARKETS[:2]
 
 
+def test_directory(path):
+    """Create a directory tree that the live-test installation check accepts.
+
+    mkdir() applies the caller's umask, and a permissive umask can make the
+    intermediate directories group-writable. The check correctly rejects those,
+    so the fixtures set explicit modes instead of inheriting one.
+    """
+    missing = []
+    while not path.exists():
+        missing.append(path)
+        path = path.parent
+    for directory in reversed(missing):
+        directory.mkdir()
+        directory.chmod(0o755)
+
+
 def descriptor(market):
     return {
         "venue": market.venue,
@@ -238,10 +254,10 @@ class LiveTestBinaryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             installed = home / ".local/bin/arb-check"
-            installed.parent.mkdir(parents=True)
+            test_directory(installed.parent)
             installed.touch(mode=0o700)
             config = home / ".config/arbchk/live-test-binary"
-            config.parent.mkdir(parents=True)
+            test_directory(config.parent)
             config.write_text(f"{installed}\n")
             alias = home / "project-cli"
             alias.symlink_to(installed)
@@ -261,7 +277,7 @@ class LiveTestBinaryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             installed = home / ".local/bin/arb-check"
-            installed.parent.mkdir(parents=True)
+            test_directory(installed.parent)
             installed.touch(mode=0o700)
             other = home / "arb-check"
             other.touch(mode=0o700)
@@ -272,7 +288,7 @@ class LiveTestBinaryTest(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "Local live tests require"):
                     live_test_binary(other)
                 config = home / ".config/arbchk/live-test-binary"
-                config.parent.mkdir(parents=True)
+                test_directory(config.parent)
                 config.write_text(f"{other}\n")
                 with self.assertRaisesRegex(SystemExit, "Local live tests require"):
                     live_test_binary()

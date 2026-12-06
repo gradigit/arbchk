@@ -6,8 +6,16 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, InvalidOperation
 
-from .spreads import compare
-from .venues import ALL, DEFAULT, now_ms, scan_venue, utc
+try:
+    from .spreads import compare
+    from .venues import ALL, DEFAULT, now_ms, scan_venue, utc
+except ModuleNotFoundError as error:
+    if error.name not in {"ccxt", "requests"}:
+        raise
+    raise SystemExit(
+        "the legacy Python CLI requires optional dependencies; "
+        "install them with: pip install 'arbitrage-checker[legacy]'"
+    ) from None
 
 
 def terminal_text(text):

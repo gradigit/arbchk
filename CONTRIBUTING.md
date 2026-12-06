@@ -9,3 +9,11 @@ Run the native suite and any affected Python tests. For security issues follow S
 Run offline CLI and terminal validators through CTest in a trusted build directory. CTest selects the directory containing the target, and the validators invoke fixed filenames there. For terminal measurements, run `python3 ../native/validation/tui_pty.py --measure` from a single-configuration `build` directory.
 
 Live validation is optional and requires the market-data opt-in. The POSIX validation scripts use the current account’s installed `~/.local/bin/arb-check`. Use a regular executable and keep the installation path free of symlinks and group or other write permissions. If present, `~/.config/arbchk/live-test-binary` must contain that absolute path. A supplied executable argument can confirm the installation but cannot select a different program. End users may still run the CLI from other locations.
+
+## Pinned dependencies
+
+CMake fetches nlohmann/json and IXWebSocket at configure time. Both are pinned by URL and SHA256 in `CMakeLists.txt` and `native/cmake/ixwebsocket.cmake`, and IXWebSocket is patched from `native/cmake/*.patch`. Dependabot does not update these pins. When bumping one, update the URL hash and any patch context or source hashes, rebuild, and run the full suite before merging.
+
+## Releases
+
+The project version lives in `CMakeLists.txt`, `pyproject.toml` and the skill metadata. Keep the skill changelogs aligned with it, and tag the release commit (for example `v1.10.2`) so the published artifacts have a verifiable source.

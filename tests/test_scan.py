@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from decimal import Decimal
@@ -261,6 +264,26 @@ class CliTest(unittest.TestCase):
         self.assertEqual(healthy["markets"][0]["book"]["quality"], "usable")
         self.assertIsNone(healthy["markets"][0]["contractSize"])
         self.assertEqual(funding_mock.call_count, 2)
+
+
+class LegacyDependencyTest(unittest.TestCase):
+    def test_cli_explains_the_missing_legacy_extra(self):
+        script = (
+            "import builtins, runpy\n"
+            "real = builtins.__import__\n"
+            "def fake(name, *args, **kwargs):\n"
+            "    if name in ('ccxt', 'requests'):\n"
+            "        raise ModuleNotFoundError(f\"No module named {name!r}\", name=name)\n"
+            "    return real(name, *args, **kwargs)\n"
+            "builtins.__import__ = fake\n"
+            "runpy.run_module('arbitrage_checker.cli', run_name='__main__')\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, env=os.environ.copy()
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("arbitrage-checker[legacy]", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
 
 class TransportTest(unittest.TestCase):

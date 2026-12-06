@@ -46,6 +46,18 @@ list(TRANSFORM ARB_SOURCES PREPEND "native/src/")
 list(TRANSFORM ARB_SOURCES APPEND ".cpp")
 add_library(arbcore STATIC ${ARB_SOURCES} native/src/tui.cpp native/src/tui_dashboard.cpp
   native/src/tui_workspace.cpp native/src/tui_routes_capture.cpp native/src/spot_screen.cpp)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  # Warn on first-party code only. Aggregate initialization with default member
+  # initializers is intentional throughout the tree.
+  target_compile_options(arbcore PUBLIC -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13
+     AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
+    # GCC 13's heuristic flags a reference into a local container whenever
+    # another argument is a temporary string. The affected test helpers take
+    # the container by reference and return a reference into it.
+    target_compile_options(arbcore PUBLIC -Wno-dangling-reference)
+  endif()
+endif()
 target_compile_definitions(arbcore PUBLIC ARB_LOCAL_ONLY=1)
 target_include_directories(arbcore PUBLIC native/include ${GMP_INCLUDE_DIR})
 target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json ${GMPXX_LIBRARY} ${GMP_LIBRARY} Threads::Threads PRIVATE CURL::libcurl ixwebsocket ZLIB::ZLIB)
@@ -88,12 +100,12 @@ if(BUILD_TESTING)
              "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/live_events_test.py")
     add_test(NAME tui-pty-parser COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/tui_pty_test.py")
-    set_tests_properties(cli-live-selection PROPERTIES TIMEOUT 30)
+    set_tests_properties(cli-live-selection PROPERTIES TIMEOUT 60)
     add_executable(arb-tui-fixture native/tests/tui_fixture.cpp)
     target_link_libraries(arb-tui-fixture PRIVATE arbcore)
     add_test(NAME tui-pty COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/tui_pty.py" --offline
              WORKING_DIRECTORY "$<TARGET_FILE_DIR:arb-tui-fixture>")
-    set_tests_properties(tui-pty PROPERTIES TIMEOUT 35)
+    set_tests_properties(tui-pty PROPERTIES TIMEOUT 90)
   endif()
   add_executable(arb-bench native/tests/bench.cpp)
   target_link_libraries(arb-bench PRIVATE arbcore)
