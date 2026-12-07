@@ -267,23 +267,31 @@ class CliTest(unittest.TestCase):
 
 
 class LegacyDependencyTest(unittest.TestCase):
-    def test_cli_explains_the_missing_legacy_extra(self):
+    def run_cli_without(self, missing):
         script = (
             "import builtins, runpy\n"
             "real = builtins.__import__\n"
+            f"missing = {tuple(missing)!r}\n"
             "def fake(name, *args, **kwargs):\n"
-            "    if name in ('ccxt', 'requests'):\n"
+            "    if name in missing:\n"
             "        raise ModuleNotFoundError(f\"No module named {name!r}\", name=name)\n"
             "    return real(name, *args, **kwargs)\n"
             "builtins.__import__ = fake\n"
             "runpy.run_module('arbitrage_checker.cli', run_name='__main__')\n"
         )
-        result = subprocess.run(
-            [sys.executable, "-c", script], capture_output=True, text=True, env=os.environ.copy()
-        )
+        return subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+
+    def test_cli_explains_the_missing_legacy_extra(self):
+        result = self.run_cli_without(("ccxt", "requests"))
         self.assertEqual(result.returncode, 1)
         self.assertIn("arbitrage-checker[legacy]", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
+
+    def test_cli_does_not_mask_unrelated_import_errors(self):
+        result = self.run_cli_without(("math",))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ModuleNotFoundError", result.stderr)
+        self.assertNotIn("arbitrage-checker[legacy]", result.stderr)
 
 
 class TransportTest(unittest.TestCase):

@@ -79,6 +79,11 @@ install(DIRECTORY skills/arbitrage-checker skills/public-market-research
 install(FILES LICENSE NOTICE third_party/NOTICES.txt third_party/GPL-3.0.txt third_party/LGPL-3.0.txt
         DESTINATION "${ARB_NOTICE_DIR}" COMPONENT arbchk)
 if(BUILD_TESTING)
+  # Hang guards for the slow validators. Sanitizer builds set the scale to
+  # keep the same margin without weakening Release and local runs.
+  set(ARB_TEST_TIMEOUT_SCALE 1 CACHE STRING "Multiplier for slow validator timeouts")
+  math(EXPR ARB_LIVE_SELECTION_TIMEOUT "30 * ${ARB_TEST_TIMEOUT_SCALE}")
+  math(EXPR ARB_TUI_PTY_TIMEOUT "35 * ${ARB_TEST_TIMEOUT_SCALE}")
   set(ARB_TEST_SOURCES ${ARB_MODULES})
   list(TRANSFORM ARB_TEST_SOURCES PREPEND "native/tests/")
   list(TRANSFORM ARB_TEST_SOURCES APPEND "_test.cpp")
@@ -100,12 +105,12 @@ if(BUILD_TESTING)
              "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/live_events_test.py")
     add_test(NAME tui-pty-parser COMMAND "${Python3_EXECUTABLE}"
              "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/tui_pty_test.py")
-    set_tests_properties(cli-live-selection PROPERTIES TIMEOUT 60)
+    set_tests_properties(cli-live-selection PROPERTIES TIMEOUT ${ARB_LIVE_SELECTION_TIMEOUT})
     add_executable(arb-tui-fixture native/tests/tui_fixture.cpp)
     target_link_libraries(arb-tui-fixture PRIVATE arbcore)
     add_test(NAME tui-pty COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/tui_pty.py" --offline
              WORKING_DIRECTORY "$<TARGET_FILE_DIR:arb-tui-fixture>")
-    set_tests_properties(tui-pty PROPERTIES TIMEOUT 90)
+    set_tests_properties(tui-pty PROPERTIES TIMEOUT ${ARB_TUI_PTY_TIMEOUT})
   endif()
   add_executable(arb-bench native/tests/bench.cpp)
   target_link_libraries(arb-bench PRIVATE arbcore)

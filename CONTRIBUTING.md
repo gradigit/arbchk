@@ -12,7 +12,7 @@ Live validation is optional and requires the market-data opt-in. The POSIX valid
 
 ## Pinned dependencies
 
-CMake fetches nlohmann/json and IXWebSocket at configure time. Both are pinned by URL and SHA256 in `CMakeLists.txt` and `native/cmake/ixwebsocket.cmake`, and IXWebSocket is patched from `native/cmake/*.patch`. Dependabot does not update these pins. When bumping one, update the URL hash and any patch context or source hashes, rebuild, and run the full suite before merging.
+CMake fetches nlohmann/json and IXWebSocket at configure time. Both are pinned by URL and SHA256 in `CMakeLists.txt` and `native/cmake/ixwebsocket.cmake`, and IXWebSocket is patched from `native/cmake/*.patch`. Dependabot does not update these pins. When bumping one, update `URL_HASH` and any patch context or source hashes, rebuild, and run the full suite before merging.
 
 ## Releases
 
