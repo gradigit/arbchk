@@ -371,28 +371,36 @@ void capture_statistics(const Scratch &scratch) {
     const auto path = scratch.input("stats.ndjson", R"({"event":"start","seq":1}
 {"event":"book","seq":2,"venue":"a","exchange_ms":1000,"received_ms":1150,"bids":[[1,2]],"asks":[[2,3]]}
 {"event":"book","seq":3,"venue":"a","exchange_ms":2000,"received_ms":2250,"bids":[[1,2]],"asks":[[2,3]]}
-{"event":"trade","seq":4,"side":"buy","amount":"0.5","price":"10"}
-{"event":"trade","seq":5,"side":"sell","amount":"0.25","price":"12"}
-{"event":"opportunity","seq":6,"state":"open","opened_ms":100,"as_of_ms":100,"gross_bps":"2","fee_adjusted_quote":"-1","snapshot_skew_ms":10}
-{"event":"opportunity","seq":7,"state":"closed","opened_ms":100,"as_of_ms":150,"gross_bps":"4","fee_adjusted_quote":"0.5","snapshot_skew_ms":20})");
+{"event":"book","seq":4,"venue":"a","received_ms":2300,"bids":[[5,1]],"asks":[[4,1]]}
+{"event":"trade","seq":5,"side":"buy","amount":"0.5","price":"10"}
+{"event":"trade","seq":6,"side":"sell","amount":"0.25","price":"12"}
+{"event":"opportunity","seq":7,"state":"open","opened_ms":100,"as_of_ms":100,"gross_bps":"2","fee_adjusted_quote":"-1","snapshot_skew_ms":10}
+{"event":"opportunity","seq":8,"state":"closed","opened_ms":100,"as_of_ms":150,"gross_bps":"4","fee_adjusted_quote":"0.5","snapshot_skew_ms":20}
+{"event":"opportunity","seq":9,"state":"open","opened_ms":200,"as_of_ms":200,"gross_bps":"3","fee_adjusted_quote":"-0.5","snapshot_skew_ms":30})");
     const auto stats = run({"stats", path, "--json"});
-    require(stats["scope"]["lines"] == 7 && stats["scope"]["records"] == 7 && stats["scope"]["malformed"] == 0,
+    require(stats["scope"]["lines"] == 9 && stats["scope"]["records"] == 9 && stats["scope"]["malformed"] == 0,
             "stats scope changed");
-    require(stats["books"]["count"] == 2 && stats["books"]["venues"]["a"] == 2 &&
+    require(stats["books"]["count"] == 3 && stats["books"]["venues"]["a"] == 3 &&
                 stats["books"]["exchange_to_receive_ms"]["p50"] == "150" &&
-                stats["books"]["exchange_to_receive_ms"]["max"] == "250",
-            "book latency aggregates changed");
+                stats["books"]["exchange_to_receive_ms"]["max"] == "250" &&
+                stats["books"]["missing_exchange_time"] == 1 && stats["books"]["crossed_books"] == 1,
+            "book aggregates changed");
     require(stats["trades"]["count"] == 2 && stats["trades"]["buy"] == 1 && stats["trades"]["sell"] == 1 &&
                 stats["trades"]["base_volume"] == "0.75" && stats["trades"]["quote_notional"] == "8",
             "trade aggregates lost precision or side");
     const auto &opportunities = stats.at("opportunities");
-    require(opportunities["opened"] == 1 && opportunities["closed"] == 1 &&
-                opportunities["positive_after_fees"] == 1 && opportunities["gross_bps"]["count"] == 2 &&
+    require(opportunities["opened"] == 2 && opportunities["closed"] == 1 && opportunities["still_open"] == 1 &&
+                opportunities["positive_after_fees"] == 1 && opportunities["gross_bps"]["count"] == 3 &&
                 opportunities["gross_bps"]["max"] == "4" && opportunities["open_to_close_ms"]["max"] == "50" &&
-                opportunities["max_gross_bps"]["evidence"]["line"] == 7,
+                opportunities["max_gross_bps"]["evidence"]["line"] == 8,
             "opportunity aggregates or evidence locator changed");
-    const auto snapshot = scratch.input("stats-snapshot.json", R"({"asset":"BTC","as_of_ms":1})");
-    fails({"stats", snapshot}, 2, "stats requires an NDJSON capture");
+    const auto snapshot = scratch.input(
+        "stats-snapshot.json",
+        R"({"asset":"BTC","as_of_ms":1,"spot_spreads":[{"gross_bps":"2"},{"gross_bps":"5"}]})");
+    const auto document = run({"stats", snapshot});
+    require(document["format"] == "json" && document["document"]["spot_spreads"] == 2 &&
+                document["document"]["gross_bps"]["max"] == "5",
+            "JSON snapshot profile changed");
 }
 } // namespace
 

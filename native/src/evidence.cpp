@@ -1196,12 +1196,68 @@ std::optional<mpq_class> measure(const Json &record, const char *key) {
     }
 }
 
+bool crossed_book(const Json &record) {
+    try {
+        const auto &bids = field(record, "bids"), &asks = field(record, "asks");
+        if (!bids.is_array() || !asks.is_array() || bids.empty() || asks.empty())
+            return false;
+        return parse_decimal(scalar(bids.front().at(0))) >= parse_decimal(scalar(asks.front().at(0)));
+    } catch (const std::exception &) {
+        return false;
+    }
+}
+
+// Profile a single JSON snapshot with the same measures as a capture.
+Json document_statistics(const Json &node, const std::filesystem::path &path) {
+    Measure gross, net;
+    std::map<string, std::size_t> venue_books;
+    std::size_t venues = 0, markets = 0, books = 0, trades = 0, spreads = 0, routes = 0;
+    for (const auto &[key, value] : node.items()) {
+        if (key == "spot_spreads" && value.is_array()) {
+            spreads = value.size();
+            for (const auto &row : value) {
+                if (const auto v = measure(row, "gross_bps"))
+                    gross.add(*v);
+                if (const auto v = measure(row, "fee_adjusted_quote"))
+                    net.add(*v);
+            }
+        } else if (key == "venues" && value.is_array()) {
+            venues = value.size();
+            for (const auto &venue : value) {
+                for (const auto &market : field(venue, "markets")) {
+                    ++markets;
+                    if (field(market, "book").is_object()) {
+                        ++books;
+                        ++venue_books[string(word(venue, "venue"))];
+                    }
+                    trades += field(market, "tape").size();
+                }
+            }
+        } else if (key == "route_research" && value.is_object()) {
+            routes = field(value, "routes").size();
+        }
+    }
+    Json venue_counts = Json::object();
+    for (const auto &[name, count] : venue_books)
+        venue_counts[name] = count;
+    return {{"schema_version", 1}, {"source", path.string()}, {"format", "json"},
+            {"scope", {{"records", 1}}},
+            {"document", {{"venues", venues}, {"markets", markets}, {"books", books},
+                          {"book_venues", std::move(venue_counts)}, {"tape_trades", trades},
+                          {"spot_spreads", spreads}, {"route_rows", routes},
+                          {"gross_bps", gross.report()}, {"fee_adjusted_quote", net.report()}}}};
+}
+
 // Aggregates a capture without retaining raw ladders or tape.
 Json statistics(Source &source, const std::filesystem::path &path) {
+    // A native JSON snapshot is profiled as a document, not as a timeline.
+    if (auto document = snapshot(source))
+        return document_statistics(document->node, path);
+    source.seek(0);
     std::map<string, std::size_t> events, venues;
     Measure gross, net, durations, transit, skew;
     std::size_t opened = 0, updated = 0, closed = 0, positive = 0;
-    std::size_t trades = 0, buys = 0, sells = 0, books = 0;
+    std::size_t trades = 0, buys = 0, sells = 0, books = 0, crossed = 0, missing_exchange = 0;
     mpq_class volume = 0, notional = 0;
     bool has_maximum = false;
     mpq_class maximum;
@@ -1228,11 +1284,6 @@ Json statistics(Source &source, const std::filesystem::path &path) {
             continue;
         }
         ++records;
-        // A JSON snapshot is a single object without an event field. Other
-        // evidence modes read it, but the capture aggregates would be empty.
-        if (records == 1 && (!record.contains("event") || !record.at("event").is_string()))
-            throw std::invalid_argument(
-                "stats requires an NDJSON capture; use summary for JSON snapshots");
         const auto event = record.contains("event") && record.at("event").is_string()
                                ? record.at("event").get<string>()
                                : string{};
@@ -1290,6 +1341,10 @@ Json statistics(Source &source, const std::filesystem::path &path) {
             const auto exchanged = measure(record, "exchange_ms"), received = measure(record, "received_ms");
             if (exchanged && received && *received >= *exchanged)
                 transit.add(*received - *exchanged);
+            if (!exchanged)
+                ++missing_exchange;
+            if (crossed_book(record))
+                ++crossed;
         }
     }
     Json event_counts = Json::object();
@@ -1304,13 +1359,15 @@ Json statistics(Source &source, const std::filesystem::path &path) {
                    {"unterminated", unterminated}}},
         {"event_counts", std::move(event_counts)},
         {"opportunities", {{"opened", opened}, {"updated", updated}, {"closed", closed},
+                           {"still_open", opened > closed ? opened - closed : 0},
                            {"positive_after_fees", positive}, {"gross_bps", gross.report()},
                            {"fee_adjusted_quote", net.report()}, {"open_to_close_ms", durations.report()},
                            {"snapshot_skew_ms", skew.report()}, {"max_gross_bps", std::move(maximum_evidence)}}},
         {"trades", {{"count", trades}, {"buy", buys}, {"sell", sells},
                     {"base_volume", decimal_text(volume)}, {"quote_notional", decimal_text(notional)}}},
         {"books", {{"count", books}, {"venues", std::move(venue_counts)},
-                   {"exchange_to_receive_ms", transit.report()}}},
+                   {"exchange_to_receive_ms", transit.report()}, {"missing_exchange_time", missing_exchange},
+                   {"crossed_books", crossed}}},
     };
 }
 
@@ -1531,10 +1588,21 @@ Json archive_detail(const Options &o, Source &source, const std::filesystem::pat
 
 int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::ostream &err) {
     try {
-        if (args.size() == 2 && args[0] == "decision" && (args[1] == "--help" || args[1] == "-h")) {
-            out << "Usage: arb-check evidence decision FILE [--max-bytes N]\n"
-                   "Read a saved routes budget snapshot and check its freshness at read time.\n";
-            return 0;
+        if (args.size() == 2 && (args[1] == "--help" || args[1] == "-h")) {
+            static const std::map<string, string> usage = {
+                {"summary", "Usage: arb-check evidence summary FILE [--event EVENT] [--venue ID] "
+                            "[--max-rows N] [--max-bytes N]\n"},
+                {"detail", "Usage: arb-check evidence detail FILE --line N [--offset BYTE] [--hash HASH] "
+                           "[--pointer JSON_POINTER] [--start N] [--max-rows N] [--max-bytes N]\n"},
+                {"decision", "Usage: arb-check evidence decision FILE [--max-bytes N]\n"
+                             "Read a saved routes budget snapshot and check its freshness at read time.\n"},
+                {"stats", "Usage: arb-check evidence stats FILE [--max-bytes N]\n"
+                          "Aggregate a capture, or profile a JSON snapshot.\n"},
+            };
+            if (const auto found = usage.find(args[0]); found != usage.end()) {
+                out << found->second;
+                return 0;
+            }
         }
         const auto o = options(args);
         const auto path = std::filesystem::absolute(o.file);
@@ -1555,7 +1623,19 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
             break;
         }
         source.verify();
-        const auto encoded = encode(value);
+        auto encoded = encode(value);
+        if (o.mode == Mode::stats && encoded.size() >= o.bytes) {
+            // Shed the secondary sections before failing the whole read.
+            for (const char *section : {"books", "trades", "event_counts", "opportunities"}) {
+                if (!value.contains(section))
+                    continue;
+                value.erase(section);
+                value["truncated"] = true;
+                encoded = encode(value);
+                if (encoded.size() < o.bytes)
+                    break;
+            }
+        }
         if (encoded.size() >= o.bytes)
             throw std::runtime_error("cannot encode result within the requested byte limit");
         out << encoded << '\n';

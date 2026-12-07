@@ -55,7 +55,12 @@ def exercise(root):
     assert text.returncode == 0 and b"Operator\tAdapter" not in text.stdout, text
 
     empty = run("gaps", "--state-dir", root / "missing-state", "--json")
-    assert empty.returncode == 0 and json.loads(empty.stdout) == {"runs": [], "schema_version": 1}, empty
+    assert empty.returncode == 0 and json.loads(empty.stdout)["runs"] == [], empty
+    run_dir = root / "state" / "arbchk" / "research" / "run-1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(json.dumps({"asset": "BTC", "as_of_ms": 1, "missing_records": 2}))
+    found = run("gaps", "--state-dir", root / "state", "--json")
+    assert found.returncode == 0 and json.loads(found.stdout)["runs"][0]["missing_records"] == 2, found
 
 
 if __name__ == "__main__":
