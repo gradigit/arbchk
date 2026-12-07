@@ -5,6 +5,7 @@
 ### Added
 
 - `evidence stats FILE` aggregates a capture into spread and fee-adjusted quantiles, durations, trade volume, book counts and latency, with a locator for the largest gross spread.
+- `evidence replay FILE` re-prices saved books under new size, fee, age or skew assumptions using the live pricing path.
 - `evidence detail` reports `offset_verified` and `hash_verified` alongside `line_verified`.
 - `coverage --summary-only`, `venues --limit N`, `gaps --json`, `help`, and consistent unknown-command diagnostics.
 

@@ -41,11 +41,15 @@ constexpr std::size_t max_groups = 512;
 constexpr int max_depth = 64;
 constexpr std::size_t max_scalar = 192;
 
-enum class Mode { summary, detail, decision, stats };
+enum class Mode { summary, detail, decision, stats, replay };
 
 struct Options {
     Mode mode = Mode::summary;
     string file, event, venue, pointer, hash;
+    string size = "1", fee_bps;
+    std::map<string, string> venue_fees;
+    std::uint64_t max_age_ms = 15000, max_skew_ms = 2000;
+    std::optional<Millis> as_of;
     std::size_t rows = 16, bytes = 8192, start = 0;
     std::uint64_t line = 0;
     std::optional<std::uint64_t> offset;
@@ -62,9 +66,10 @@ std::uint64_t number(std::string_view key, std::string_view value, std::uint64_t
 
 Options options(const std::vector<string> &args) {
     if (args.size() < 2 ||
-        (args[0] != "summary" && args[0] != "detail" && args[0] != "decision" && args[0] != "stats"))
+        (args[0] != "summary" && args[0] != "detail" && args[0] != "decision" && args[0] != "stats" &&
+         args[0] != "replay"))
         throw std::invalid_argument(
-            "expected evidence summary FILE, evidence detail FILE --line N, evidence decision FILE, or evidence stats FILE");
+            "expected evidence summary FILE, evidence detail FILE --line N, evidence decision FILE, evidence stats FILE, or evidence replay FILE");
     Options o;
     if (args[0] == "detail")
         o.mode = Mode::detail;
@@ -72,6 +77,8 @@ Options options(const std::vector<string> &args) {
         o.mode = Mode::decision;
     else if (args[0] == "stats")
         o.mode = Mode::stats;
+    else if (args[0] == "replay")
+        o.mode = Mode::replay;
     o.file = args[1];
     std::set<string> seen;
     for (std::size_t i = 2; i < args.size();) {
@@ -81,7 +88,7 @@ Options options(const std::vector<string> &args) {
             continue;
         if (i == args.size() || args[i].starts_with("--"))
             throw std::invalid_argument("missing value for " + key);
-        if (!seen.insert(key).second)
+        if (key != "--venue-fee" && !seen.insert(key).second)
             throw std::invalid_argument("duplicate option " + key);
         const auto &value = args[i++];
         if (key == "--max-rows" && o.mode != Mode::decision)
@@ -111,7 +118,28 @@ Options options(const std::vector<string> &args) {
                 throw std::invalid_argument("invalid JSON pointer");
             }
             o.pointer = value;
-        } else
+        } else if (o.mode == Mode::replay && key == "--size") {
+            if (parse_decimal(value) <= 0)
+                throw std::invalid_argument("--size must be positive");
+            o.size = value;
+        } else if (o.mode == Mode::replay && key == "--fee-bps") {
+            if (parse_decimal(value) < 0)
+                throw std::invalid_argument("--fee-bps must be nonnegative");
+            o.fee_bps = value;
+        } else if (o.mode == Mode::replay && key == "--venue-fee") {
+            const auto separator = value.find('=');
+            if (separator == 0 || separator == string::npos || separator + 1 == value.size())
+                throw std::invalid_argument("expected --venue-fee ID=BPS");
+            if (parse_decimal(value.substr(separator + 1)) < 0)
+                throw std::invalid_argument("--venue-fee must be nonnegative");
+            o.venue_fees[value.substr(0, separator)] = value.substr(separator + 1);
+        } else if (o.mode == Mode::replay && key == "--as-of-ms")
+            o.as_of = static_cast<Millis>(number(key, value, 1, 1ull << 62));
+        else if (o.mode == Mode::replay && key == "--max-age-ms")
+            o.max_age_ms = number(key, value, 0, 3600000);
+        else if (o.mode == Mode::replay && key == "--max-skew-ms")
+            o.max_skew_ms = number(key, value, 0, 3600000);
+        else
             throw std::invalid_argument("unexpected option " + key);
     }
     if (o.mode == Mode::detail && !o.line) {
@@ -1371,6 +1399,116 @@ Json statistics(Source &source, const std::filesystem::path &path) {
     };
 }
 
+std::optional<Millis> milliseconds(const Json &record, const char *key) {
+    const auto item = record.find(key);
+    if (item == record.end() || !item->is_number_integer())
+        return std::nullopt;
+    return item->get<Millis>();
+}
+
+std::uint64_t counter(const Json &record, const char *key) {
+    const auto item = record.find(key);
+    return item != record.end() && item->is_number_unsigned() ? item->get<std::uint64_t>() : 0;
+}
+
+struct ReplayBook {
+    Json bids = Json::array(), asks = Json::array();
+    Millis exchange_ms = 0, received_ms = 0, requested_ms = 0;
+    std::uint64_t epoch = 0, seq = 0;
+    string venue, operator_id, market_id, base, quote;
+};
+
+// Re-prices the latest saved book per market under new assumptions.
+Json replay(const Options &o, Source &source, const std::filesystem::path &path) {
+    std::map<string, ReplayBook> latest;
+    Line line;
+    std::uint64_t lines = 0, books = 0, malformed = 0;
+    while (source.next(line, lines + 1)) {
+        ++lines;
+        if (line.oversized)
+            continue;
+        Json record;
+        try {
+            record = parse_record(line.raw);
+        } catch (const std::exception &) {
+            ++malformed;
+            continue;
+        }
+        if (!record.is_object() || word(record, "event") != "book")
+            continue;
+        const auto &bids = field(record, "bids"), &asks = field(record, "asks");
+        if (!bids.is_array() || !asks.is_array() || bids.empty() || asks.empty())
+            continue;
+        ReplayBook book;
+        book.venue = string(word(record, "venue"));
+        book.operator_id = string(word(record, "operator"));
+        book.base = string(word(record, "base"));
+        book.quote = string(word(record, "quote"));
+        book.market_id = string(word(record, "native_market_id"));
+        if (book.market_id.empty())
+            book.market_id = string(word(record, "product"));
+        if (book.venue.empty() || book.base.empty() || book.quote.empty() || book.market_id.empty()) {
+            ++malformed;
+            continue;
+        }
+        book.bids = bids;
+        book.asks = asks;
+        book.exchange_ms = milliseconds(record, "exchange_ms").value_or(0);
+        book.received_ms = milliseconds(record, "received_ms").value_or(0);
+        book.requested_ms = milliseconds(record, "requested_ms").value_or(book.received_ms);
+        book.epoch = counter(record, "epoch");
+        book.seq = counter(record, "seq");
+        ++books;
+        auto &slot = latest[book.venue + '/' + book.market_id];
+        if (slot.market_id.empty() || book.epoch > slot.epoch ||
+            (book.epoch == slot.epoch && book.seq >= slot.seq))
+            slot = std::move(book);
+    }
+    if (latest.empty())
+        throw std::invalid_argument("no usable book records in the capture");
+    Millis as_of = o.as_of.value_or(0);
+    if (!o.as_of) {
+        for (const auto &[key, book] : latest)
+            as_of = std::max(as_of, book.received_ms);
+    }
+    if (as_of <= 0)
+        throw std::invalid_argument("cannot determine the capture time; pass --as-of-ms");
+    std::vector<PriceInput> inputs;
+    inputs.reserve(latest.size());
+    for (const auto &[key, book] : latest) {
+        Market market;
+        market.id = book.market_id;
+        market.base = book.base;
+        market.quote = book.quote;
+        market.type = "spot";
+        market.tradable = true;
+        Book priced;
+        priced.bids = book.bids;
+        priced.asks = book.asks;
+        if (book.exchange_ms > 0)
+            priced.exchange_ms = book.exchange_ms;
+        priced.transport.requested_ms = book.requested_ms;
+        priced.transport.received_ms = book.received_ms;
+        inputs.push_back({book.venue, book.operator_id.empty() ? book.venue : book.operator_id,
+                          std::move(market), std::move(priced)});
+    }
+    PricingOptions pricing;
+    pricing.size = o.size;
+    if (!o.fee_bps.empty())
+        pricing.fee_bps = o.fee_bps;
+    pricing.venue_fee_bps = o.venue_fees;
+    pricing.max_age_ms = static_cast<Millis>(o.max_age_ms);
+    pricing.max_skew_ms = static_cast<Millis>(o.max_skew_ms);
+    pricing.as_of = as_of;
+    return {{"schema_version", 1}, {"source", path.string()}, {"format", "ndjson"},
+            {"as_of_ms", as_of},
+            {"options", {{"size", o.size},
+                         {"fee_bps", o.fee_bps.empty() ? Json(nullptr) : Json(o.fee_bps)},
+                         {"venue_fees", o.venue_fees}, {"max_age_ms", o.max_age_ms},
+                         {"max_skew_ms", o.max_skew_ms}}},
+            {"books_read", books}, {"markets", latest.size()}, {"pricing", price_spreads(inputs, pricing)}};
+}
+
 // The budget counts nested array members as well as top-level rows.
 bool count_rows(const Json &value, std::size_t &remaining) {
     if (value.is_array()) {
@@ -1598,6 +1736,9 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
                              "Read a saved routes budget snapshot and check its freshness at read time.\n"},
                 {"stats", "Usage: arb-check evidence stats FILE [--max-bytes N]\n"
                           "Aggregate a capture, or profile a JSON snapshot.\n"},
+                {"replay", "Usage: arb-check evidence replay FILE [--size DECIMAL] [--fee-bps DECIMAL] "
+                           "[--venue-fee ID=BPS] [--max-age-ms N] [--max-skew-ms N] [--as-of-ms N]\n"
+                           "Re-price the latest saved book per market under new assumptions.\n"},
             };
             if (const auto found = usage.find(args[0]); found != usage.end()) {
                 out << found->second;
@@ -1620,6 +1761,9 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
             break;
         case Mode::stats:
             value = statistics(source, path);
+            break;
+        case Mode::replay:
+            value = replay(o, source, path);
             break;
         }
         source.verify();

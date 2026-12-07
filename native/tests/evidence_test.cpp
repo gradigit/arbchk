@@ -367,6 +367,32 @@ void archived_decision(const Scratch &scratch) {
     std::filesystem::resize_file(unindexed, 512 * 1024 * 1024 + 1);
     fails({"decision", unindexed}, 1, "snapshot exceeds the decision input limit");
 }
+void capture_replay(const Scratch &scratch) {
+    const auto path = scratch.input("replay.ndjson", R"({"event":"start","seq":1}
+{"event":"book","seq":2,"venue":"a","operator":"a","base":"BTC","quote":"USD","native_market_id":"A","product":"BTC/USD","bids":[["100","1"]],"asks":[["200","1"]],"exchange_ms":1000,"received_ms":1100,"requested_ms":1000,"epoch":1}
+{"event":"book","seq":3,"venue":"b","operator":"b","base":"BTC","quote":"USD","native_market_id":"B","product":"BTC/USD","bids":[["105","1"]],"asks":[["106","1"]],"exchange_ms":1000,"received_ms":1100,"requested_ms":1000,"epoch":1}
+{"event":"book","seq":4,"venue":"a","operator":"a","base":"BTC","quote":"USD","native_market_id":"A","product":"BTC/USD","bids":[["100","1"]],"asks":[["101","1"]],"exchange_ms":1000,"received_ms":1100,"requested_ms":1000,"epoch":1})");
+    const auto plain = run({"replay", path});
+    require(plain["as_of_ms"] == 1100 && plain["markets"] == 2 && plain["books_read"] == 3,
+            "replay did not select the latest book per market");
+    const auto &coverage = plain["pricing"]["spot_comparison_coverage"];
+    require(coverage["usable_spot_books"] == 2 && coverage["evaluated"] == 2 && coverage["positive_gross"] == 1 &&
+                coverage["positive_gross_unknown_fees"] == 1,
+            "replay pricing coverage changed");
+    const auto priced = run({"replay", path, "--fee-bps", "10", "--size", "1", "--venue-fee", "a=5",
+                             "--venue-fee", "b=7", "--max-age-ms", "60000"});
+    require(priced["options"]["fee_bps"] == "10" && priced["options"]["venue_fees"]["a"] == "5" &&
+                priced["options"]["venue_fees"]["b"] == "7",
+            "replay options were not echoed");
+    const auto &fee_coverage = priced["pricing"]["spot_comparison_coverage"];
+    require(fee_coverage["evaluated_with_assumed_fees"] == 2 && fee_coverage["positive_after_assumed_fees"] == 1,
+            "replay did not apply fee assumptions");
+    const auto late = run({"replay", path, "--as-of-ms", "10000000"});
+    require(late["pricing"]["spot_comparison_coverage"]["usable_spot_books"] == 0,
+            "replay ignored the age budget at a later as-of time");
+    fails({"replay", scratch.input("replay-empty.ndjson", R"({"event":"start"})")}, 2, "no usable book records");
+}
+
 void capture_statistics(const Scratch &scratch) {
     const auto path = scratch.input("stats.ndjson", R"({"event":"start","seq":1}
 {"event":"book","seq":2,"venue":"a","exchange_ms":1000,"received_ms":1150,"bids":[[1,2]],"asks":[[2,3]]}
@@ -412,4 +438,5 @@ void test_evidence() {
     indexed_snapshot(scratch);
     archived_decision(scratch);
     capture_statistics(scratch);
+    capture_replay(scratch);
 }
