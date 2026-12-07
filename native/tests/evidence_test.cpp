@@ -147,8 +147,9 @@ void archived_live(const Scratch &scratch) {
     const auto hash = locator.at("hash").get<string>();
     const auto retrieved = run({"detail", path, "--line", "8", "--offset", offset, "--hash", hash,
                                 "--pointer", "/venue"});
-    require(retrieved["value"] == "kucoin" && retrieved["line_verified"] == false,
-            "direct locator hit a different record or claimed to recount archive lines");
+    require(retrieved["value"] == "kucoin" && retrieved["line_verified"] == false &&
+                retrieved["offset_verified"] == true && retrieved["hash_verified"] == true,
+            "direct locator hit a different record or misreported its verification fields");
     fails({"detail", path, "--line", "9"}, 1, "terminating newline");
     fails({"detail", path, "--line", "8", "--offset", std::to_string(locator.at("offset").get<std::uint64_t>() + 1),
            "--hash", hash}, 1, "start of an evidence record");
@@ -364,6 +365,31 @@ void archived_decision(const Scratch &scratch) {
     std::filesystem::resize_file(unindexed, 512 * 1024 * 1024 + 1);
     fails({"decision", unindexed}, 1, "snapshot exceeds the decision input limit");
 }
+void capture_statistics(const Scratch &scratch) {
+    const auto path = scratch.input("stats.ndjson", R"({"event":"start","seq":1}
+{"event":"book","seq":2,"venue":"a","exchange_ms":1000,"received_ms":1150,"bids":[[1,2]],"asks":[[2,3]]}
+{"event":"book","seq":3,"venue":"a","exchange_ms":2000,"received_ms":2250,"bids":[[1,2]],"asks":[[2,3]]}
+{"event":"trade","seq":4,"side":"buy","amount":"0.5","price":"10"}
+{"event":"trade","seq":5,"side":"sell","amount":"0.25","price":"12"}
+{"event":"opportunity","seq":6,"state":"open","opened_ms":100,"as_of_ms":100,"gross_bps":"2","fee_adjusted_quote":"-1","snapshot_skew_ms":10}
+{"event":"opportunity","seq":7,"state":"closed","opened_ms":100,"as_of_ms":150,"gross_bps":"4","fee_adjusted_quote":"0.5","snapshot_skew_ms":20})");
+    const auto stats = run({"stats", path, "--json"});
+    require(stats["scope"]["lines"] == 7 && stats["scope"]["records"] == 7 && stats["scope"]["malformed"] == 0,
+            "stats scope changed");
+    require(stats["books"]["count"] == 2 && stats["books"]["venues"]["a"] == 2 &&
+                stats["books"]["exchange_to_receive_ms"]["p50"] == "150" &&
+                stats["books"]["exchange_to_receive_ms"]["max"] == "250",
+            "book latency aggregates changed");
+    require(stats["trades"]["count"] == 2 && stats["trades"]["buy"] == 1 && stats["trades"]["sell"] == 1 &&
+                stats["trades"]["base_volume"] == "0.75" && stats["trades"]["quote_notional"] == "8",
+            "trade aggregates lost precision or side");
+    const auto &opportunities = stats.at("opportunities");
+    require(opportunities["opened"] == 1 && opportunities["closed"] == 1 &&
+                opportunities["positive_after_fees"] == 1 && opportunities["gross_bps"]["count"] == 2 &&
+                opportunities["gross_bps"]["max"] == "4" && opportunities["open_to_close_ms"]["max"] == "50" &&
+                opportunities["max_gross_bps"]["evidence"]["line"] == 7,
+            "opportunity aggregates or evidence locator changed");
+}
 } // namespace
 
 void test_evidence() {
@@ -373,4 +399,5 @@ void test_evidence() {
     route_archive(scratch);
     indexed_snapshot(scratch);
     archived_decision(scratch);
+    capture_statistics(scratch);
 }

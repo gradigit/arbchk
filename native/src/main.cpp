@@ -30,8 +30,8 @@ namespace {
 using namespace arb;
 constexpr auto usage = R"(arb-check — public cross-exchange market data
 
-  arb-check venues [--preset default|live|korea|all] [--json]
-  arb-check coverage [--json]
+  arb-check venues [--preset default|live|korea|all] [--limit N] [--json]
+  arb-check coverage [--summary-only] [--json]
   arb-check scan ASSET [--quote QUOTE] [scan options]
   arb-check screen BTC,ETH,SOL --budget DECIMAL [--sort trade|depth|cycle] [--positive-only]
                    [--full-only] [--limit 1..8] [--report-quote USDT] [scan options]
@@ -44,7 +44,8 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check evidence summary FILE [--event EVENT] [--venue ID] [--max-bytes N] [--max-rows N]
   arb-check evidence detail FILE --line N [--offset BYTE] [--hash HASH] [--pointer JSON_POINTER]
                            [--start N] [--max-rows N] [--max-bytes N]
-  arb-check gaps [--asset ASSET] [--limit N]
+  arb-check evidence stats FILE [--max-bytes N] [--json]
+  arb-check gaps [--asset ASSET] [--limit N] [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
   arb-check live ASSET [live options]
   arb-check observe ASSET [live options]
@@ -123,7 +124,7 @@ s for the watchlist screener, r for routes, b for capacity, j/k to focus and q t
 using Values = std::map<string, std::vector<string>>;
 Values parse(int argc, char **argv, int begin, const std::set<string> &options) {
     const std::set<string> flags = {"--json", "--no-transfers", "--require-identity", "--korea-overseas",
-                                    "--decision", "--positive-only", "--full-only"};
+                                    "--decision", "--positive-only", "--full-only", "--summary-only"};
     Values out;
     for (int i = begin; i < argc; i++) {
         const string key = argv[i];
@@ -395,6 +396,10 @@ int run(int argc, char **argv) {
         return 0;
     }
     const string cmd = argv[1];
+    if (cmd == "help") {
+        std::cout << usage;
+        return 0;
+    }
     if (argc >= 3 && string(argv[2]) == "--help") {
         std::cout << usage;
         return 0;
@@ -402,16 +407,19 @@ int run(int argc, char **argv) {
     if (cmd == "evidence")
         return run_evidence(std::vector<string>(argv + 2, argv + argc), std::cout, std::cerr);
     if (cmd == "gaps") {
-        const auto v = parse(argc, argv, 2, {"--asset", "--limit"});
+        const auto v = parse(argc, argv, 2, {"--asset", "--limit", "--json"});
         const auto asset = v.contains("--asset") ? ticker(value(v, "--asset", ""), true) : "";
         std::cout << recent_research_gaps(asset, number(v, "--limit", 5, 1, 20)).dump() << "\n";
         return 0;
     }
     auto adapters = all_adapters();
     if (cmd == "venues") {
-        auto v = parse(argc, argv, 2, {"--json", "--preset", "--allowlist"});
+        auto v = parse(argc, argv, 2, {"--json", "--preset", "--allowlist", "--limit"});
+        const auto limit = static_cast<std::size_t>(number(v, "--limit", 1000, 1, 1000));
         Json rows = Json::array();
         for (const auto &a : select_adapters(adapters, value(v, "--preset", "all"), {}, allowed(v))) {
+            if (rows.size() >= limit)
+                break;
             Json row{{"id", a.id}, {"operator", a.operator_id}, {"docs", a.docs}};
             row.update(live_surface_coverage(a.id));
             rows.push_back(std::move(row));
@@ -424,8 +432,10 @@ int run(int argc, char **argv) {
         return 0;
     }
     if (cmd == "coverage") {
-        auto v = parse(argc, argv, 2, {"--json"});
+        auto v = parse(argc, argv, 2, {"--json", "--summary-only"});
         auto report = venue_coverage(adapters);
+        if (v.contains("--summary-only"))
+            report.erase("venues");
         if (v.contains("--json"))
             std::cout << report.dump() << "\n";
         else {
@@ -443,6 +453,11 @@ int run(int argc, char **argv) {
         }
         return 0;
     }
+    const bool live = cmd == "live" || cmd == "tui" || cmd == "observe";
+    const bool screen = cmd == "screen";
+    if (cmd != "scan" && cmd != "routes" && !screen && cmd != "premium" && cmd != "watch" && cmd != "quotes" &&
+        cmd != "carry" && cmd != "stream" && !live)
+        throw std::invalid_argument("unknown command: " + cmd);
     const bool has_asset = argc >= 3 && !string(argv[2]).starts_with("--");
     if (!has_asset && cmd != "tui")
         throw std::invalid_argument("missing command argument");
@@ -455,10 +470,6 @@ int run(int argc, char **argv) {
         return stream_tape(argv[2], argv[3], number(v, "--seconds", 0, 0, 86400),
                            number(v, "--events", 0, 0, 10000000), std::cout);
     }
-    const bool live = cmd == "live" || cmd == "tui" || cmd == "observe";
-    const bool screen = cmd == "screen";
-    if (cmd != "scan" && cmd != "routes" && !screen && cmd != "premium" && cmd != "watch" && cmd != "quotes" && cmd != "carry" && !live)
-        throw std::invalid_argument("unknown command: " + cmd);
     std::set<string> options = {"--json",     "--preset",      "--venues",        "--allowlist",
                                 "--size",     "--fee-bps",     "--venue-fee",     "--max-age",
                                 "--max-skew", "--max-markets", "--tape",          "--no-transfers",
