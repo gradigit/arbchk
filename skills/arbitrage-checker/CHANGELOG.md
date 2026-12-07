@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Aligned the documented minimum CLI version with the 1.10.2 release.
+- Kept 1.10.1 as the minimum CLI version; the documented commands are unchanged, and the skill is tested with 1.10.2.
 
 ## [1.10.1] - 2026-12-07
 
