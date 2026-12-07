@@ -88,7 +88,11 @@ install(FILES LICENSE NOTICE third_party/NOTICES.txt third_party/GPL-3.0.txt thi
 if(BUILD_TESTING)
   # Hang guards for the slow validators. Sanitizer builds set the scale to
   # keep the same margin without weakening Release and local runs.
-  set(ARB_TEST_TIMEOUT_SCALE 1 CACHE STRING "Multiplier for slow validator timeouts")
+  set(ARB_TEST_TIMEOUT_SCALE 1 CACHE STRING "Multiplier for slow validator timeouts (1-999)")
+  if(NOT ARB_TEST_TIMEOUT_SCALE MATCHES "^[1-9][0-9]?[0-9]?$")
+    message(WARNING "ARB_TEST_TIMEOUT_SCALE must be an integer from 1 to 999; using 1")
+    set(ARB_TEST_TIMEOUT_SCALE 1 CACHE STRING "Multiplier for slow validator timeouts (1-999)" FORCE)
+  endif()
   math(EXPR ARB_LIVE_SELECTION_TIMEOUT "30 * ${ARB_TEST_TIMEOUT_SCALE}")
   math(EXPR ARB_TUI_PTY_TIMEOUT "35 * ${ARB_TEST_TIMEOUT_SCALE}")
   set(ARB_TEST_SOURCES ${ARB_MODULES})

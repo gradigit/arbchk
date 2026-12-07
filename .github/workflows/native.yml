@@ -80,6 +80,7 @@ jobs:
       - name: Compile
         run: cmake --build build --parallel 3
       - name: Lower ASLR entropy for AddressSanitizer
+        # Keep this job on ephemeral runners: the sysctl would persist on self-hosted machines.
         run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Run deterministic suites under sanitizers
         run: ctest --test-dir build --output-on-failure --parallel 2
