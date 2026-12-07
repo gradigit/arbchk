@@ -34,6 +34,23 @@ endif()
 set(USE_TLS ON CACHE BOOL "" FORCE)
 set(USE_ZLIB OFF CACHE BOOL "" FORCE)
 set(IXWEBSOCKET_INSTALL OFF CACHE BOOL "" FORCE)
+function(arb_warnings target)
+  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    return()
+  endif()
+  # Aggregate initialization with default member initializers is intentional
+  # throughout the tree.
+  target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
+endfunction()
+function(arb_test_warnings target)
+  arb_warnings(${target})
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13
+     AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
+    # GCC 13's heuristic flags a reference into a local container whenever
+    # another argument is a temporary string. The test helpers use that pattern.
+    target_compile_options(${target} PRIVATE -Wno-dangling-reference)
+  endif()
+endfunction()
 include(native/cmake/ixwebsocket.cmake)
 set(ARB_MODULES transport pricing conversion western asian korean global_a global_b global_c extra_a extra_b extra_c
   funding universe stream scanner display watch kraken_l2 coinbase_l2 quotes regional carry live live_pricing live_output tui_view
@@ -46,18 +63,7 @@ list(TRANSFORM ARB_SOURCES PREPEND "native/src/")
 list(TRANSFORM ARB_SOURCES APPEND ".cpp")
 add_library(arbcore STATIC ${ARB_SOURCES} native/src/tui.cpp native/src/tui_dashboard.cpp
   native/src/tui_workspace.cpp native/src/tui_routes_capture.cpp native/src/spot_screen.cpp)
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  # Warn on first-party code only. Aggregate initialization with default member
-  # initializers is intentional throughout the tree.
-  target_compile_options(arbcore PUBLIC -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
-  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13
-     AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
-    # GCC 13's heuristic flags a reference into a local container whenever
-    # another argument is a temporary string. The affected test helpers take
-    # the container by reference and return a reference into it.
-    target_compile_options(arbcore PUBLIC -Wno-dangling-reference)
-  endif()
-endif()
+arb_warnings(arbcore)
 target_compile_definitions(arbcore PUBLIC ARB_LOCAL_ONLY=1)
 target_include_directories(arbcore PUBLIC native/include ${GMP_INCLUDE_DIR})
 target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json ${GMPXX_LIBRARY} ${GMP_LIBRARY} Threads::Threads PRIVATE CURL::libcurl ixwebsocket ZLIB::ZLIB)
@@ -65,6 +71,7 @@ if(TARGET PkgConfig::CURL_DEPS)
   target_link_libraries(arbcore PRIVATE PkgConfig::CURL_DEPS)
 endif()
 add_executable(arb-check native/src/main.cpp)
+arb_warnings(arb-check)
 target_compile_definitions(arb-check PRIVATE ARB_VERSION="${PROJECT_VERSION}")
 target_link_libraries(arb-check PRIVATE arbcore)
 set(ARB_BIN_DIR bin)
@@ -88,6 +95,7 @@ if(BUILD_TESTING)
   list(TRANSFORM ARB_TEST_SOURCES PREPEND "native/tests/")
   list(TRANSFORM ARB_TEST_SOURCES APPEND "_test.cpp")
   add_executable(arb-tests native/tests/runner.cpp native/tests/live_queue_test.cpp ${ARB_TEST_SOURCES})
+  arb_test_warnings(arb-tests)
   target_link_libraries(arb-tests PRIVATE arbcore ixwebsocket ZLIB::ZLIB)
   foreach(module IN LISTS ARB_MODULES)
     add_test(NAME ${module} COMMAND arb-tests ${module})
@@ -107,14 +115,17 @@ if(BUILD_TESTING)
              "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/tui_pty_test.py")
     set_tests_properties(cli-live-selection PROPERTIES TIMEOUT ${ARB_LIVE_SELECTION_TIMEOUT})
     add_executable(arb-tui-fixture native/tests/tui_fixture.cpp)
+    arb_test_warnings(arb-tui-fixture)
     target_link_libraries(arb-tui-fixture PRIVATE arbcore)
     add_test(NAME tui-pty COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/tui_pty.py" --offline
              WORKING_DIRECTORY "$<TARGET_FILE_DIR:arb-tui-fixture>")
     set_tests_properties(tui-pty PROPERTIES TIMEOUT ${ARB_TUI_PTY_TIMEOUT})
   endif()
   add_executable(arb-bench native/tests/bench.cpp)
+  arb_test_warnings(arb-bench)
   target_link_libraries(arb-bench PRIVATE arbcore)
   add_executable(arb-live-pricing-bench EXCLUDE_FROM_ALL native/tests/live_pricing_bench.cpp)
+  arb_test_warnings(arb-live-pricing-bench)
   target_link_libraries(arb-live-pricing-bench PRIVATE arbcore)
   add_test(NAME cli-help COMMAND arb-check --help)
   add_test(NAME cli-coverage COMMAND arb-check coverage --json)
