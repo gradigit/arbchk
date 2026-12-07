@@ -14,7 +14,7 @@ NOW = 1796472000000
 KRAKEN, COINBASE = MARKETS[:2]
 
 
-def test_directory(path):
+def make_test_directory(path):
     """Create a directory tree that the live-test installation check accepts.
 
     mkdir() applies the caller's umask, and a permissive umask can make the
@@ -254,10 +254,10 @@ class LiveTestBinaryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             installed = home / ".local/bin/arb-check"
-            test_directory(installed.parent)
+            make_test_directory(installed.parent)
             installed.touch(mode=0o700)
             config = home / ".config/arbchk/live-test-binary"
-            test_directory(config.parent)
+            make_test_directory(config.parent)
             config.write_text(f"{installed}\n")
             alias = home / "project-cli"
             alias.symlink_to(installed)
@@ -277,7 +277,7 @@ class LiveTestBinaryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             installed = home / ".local/bin/arb-check"
-            test_directory(installed.parent)
+            make_test_directory(installed.parent)
             installed.touch(mode=0o700)
             other = home / "arb-check"
             other.touch(mode=0o700)
@@ -288,7 +288,7 @@ class LiveTestBinaryTest(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "Local live tests require"):
                     live_test_binary(other)
                 config = home / ".config/arbchk/live-test-binary"
-                test_directory(config.parent)
+                make_test_directory(config.parent)
                 config.write_text(f"{other}\n")
                 with self.assertRaisesRegex(SystemExit, "Local live tests require"):
                     live_test_binary()
