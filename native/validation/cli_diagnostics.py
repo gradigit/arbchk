@@ -49,6 +49,11 @@ def exercise(root):
     reject(b"unexpected option --option" + escaped, "evidence", "summary", root / "unused",
            "--option" + controls, "value")
 
+    summary = run("coverage", "--summary-only", "--json")
+    assert summary.returncode == 0 and "venues" not in json.loads(summary.stdout), summary
+    text = run("coverage", "--summary-only")
+    assert text.returncode == 0 and b"Operator\tAdapter" not in text.stdout, text
+
 
 if __name__ == "__main__":
     if sys.argv[1:] != ["--offline"]:

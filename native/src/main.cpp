@@ -56,10 +56,6 @@ Scan options
   --preset NAME             default, live, korea, all
   --allowlist FILE          JSON array of permitted adapter IDs
   --size DECIMAL            Base quantity, default 1
-  --budget DECIMAL          Fee-inclusive buy budget in reporting currency (routes, screen and tui)
-  --decision                Print a compact budget, P&L and inventory-return decision (routes)
-  --korea-overseas          Limit each joint buy/sell pair to one Korean and one overseas venue
-  --account-limits FILE     Check dated local evidence for opening inventory and transfer limits
   --fee-bps DECIMAL         Assumed quote-denominated taker fee per leg
   --venue-fee ID=BPS        Per-adapter override; repeatable
   --fee-profile FILE        Spot taker rates, default from the arbchk/fees.json config file
@@ -75,6 +71,13 @@ Scan options
   --timeout SECONDS         Deadline per REST request (default 8)
   --jobs N                  Maximum operators queried concurrently (default 8)
   --json                    Emit schema-versioned scan output
+
+Route, screen and tui options
+  --budget DECIMAL          Fee-inclusive buy budget in the reporting currency
+  --report-quote QUOTE      Comparison currency (default USDT)
+  --decision                Print a compact budget, P&L and inventory-return decision (routes)
+  --korea-overseas          Limit each joint buy/sell pair to one Korean and one overseas venue
+  --account-limits FILE     Check dated local evidence for opening inventory and transfer limits
 
 Premium defaults to Coinone and Binance with three spot books: ASSET/KRW,
 USDT/KRW and ASSET/USDT. Specify additional surfaces with --venues or --preset.
@@ -434,20 +437,23 @@ int run(int argc, char **argv) {
     if (cmd == "coverage") {
         auto v = parse(argc, argv, 2, {"--json", "--summary-only"});
         auto report = venue_coverage(adapters);
-        if (v.contains("--summary-only"))
+        const bool summary_only = v.contains("--summary-only");
+        if (summary_only)
             report.erase("venues");
         if (v.contains("--json"))
             std::cout << report.dump() << "\n";
         else {
-            std::cout << report.at("evidence").get<string>() << "\n"
-                      << report.at("summary").dump(2)
-                      << "\nOperator\tAdapter\tCatalog\tSpot lookup\tBook\tTape\tLive book\tLive tape\n";
-            for (const auto &venue : report.at("venues")) {
-                for (const auto &surface : venue.at("native_surfaces")) {
-                    std::cout << venue.at("operator_id").get<string>() << "\t" << surface.at("id").get<string>();
-                    for (const auto *capability : {"catalog", "spot_catalog", "book", "tape", "live_book", "live_tape"})
-                        std::cout << "\t" << (surface.at(capability).get<bool>() ? "yes" : "-");
-                    std::cout << "\n";
+            std::cout << report.at("evidence").get<string>() << "\n" << report.at("summary").dump(2) << "\n";
+            if (!summary_only) {
+                std::cout << "Operator\tAdapter\tCatalog\tSpot lookup\tBook\tTape\tLive book\tLive tape\n";
+                for (const auto &venue : report.at("venues")) {
+                    for (const auto &surface : venue.at("native_surfaces")) {
+                        std::cout << venue.at("operator_id").get<string>() << "\t" << surface.at("id").get<string>();
+                        for (const auto *capability :
+                             {"catalog", "spot_catalog", "book", "tape", "live_book", "live_tape"})
+                            std::cout << "\t" << (surface.at(capability).get<bool>() ? "yes" : "-");
+                        std::cout << "\n";
+                    }
                 }
             }
         }

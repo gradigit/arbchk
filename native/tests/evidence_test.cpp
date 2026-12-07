@@ -389,6 +389,8 @@ void capture_statistics(const Scratch &scratch) {
                 opportunities["gross_bps"]["max"] == "4" && opportunities["open_to_close_ms"]["max"] == "50" &&
                 opportunities["max_gross_bps"]["evidence"]["line"] == 7,
             "opportunity aggregates or evidence locator changed");
+    const auto snapshot = scratch.input("stats-snapshot.json", R"({"asset":"BTC","as_of_ms":1})");
+    fails({"stats", snapshot}, 2, "stats requires an NDJSON capture");
 }
 } // namespace
 

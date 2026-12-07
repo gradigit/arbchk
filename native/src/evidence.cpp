@@ -1224,6 +1224,11 @@ Json statistics(Source &source, const std::filesystem::path &path) {
             continue;
         }
         ++records;
+        // A JSON snapshot is a single object without an event field. Other
+        // evidence modes read it, but the capture aggregates would be empty.
+        if (records == 1 && (!record.contains("event") || !record.at("event").is_string()))
+            throw std::invalid_argument(
+                "stats requires an NDJSON capture; use summary or decision for JSON snapshots");
         const auto event = record.contains("event") && record.at("event").is_string()
                                ? record.at("event").get<string>()
                                : string{};
