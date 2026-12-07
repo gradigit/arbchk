@@ -45,7 +45,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check evidence detail FILE --line N [--offset BYTE] [--hash HASH] [--pointer JSON_POINTER]
                            [--start N] [--max-rows N] [--max-bytes N]
   arb-check evidence stats FILE [--max-bytes N] [--json]
-  arb-check gaps [--asset ASSET] [--limit N] [--json]
+  arb-check gaps [--asset ASSET] [--limit N] [--state-dir DIR] [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
   arb-check live ASSET [live options]
   arb-check observe ASSET [live options]
@@ -410,9 +410,11 @@ int run(int argc, char **argv) {
     if (cmd == "evidence")
         return run_evidence(std::vector<string>(argv + 2, argv + argc), std::cout, std::cerr);
     if (cmd == "gaps") {
-        const auto v = parse(argc, argv, 2, {"--asset", "--limit", "--json"});
+        const auto v = parse(argc, argv, 2, {"--asset", "--limit", "--json", "--state-dir"});
         const auto asset = v.contains("--asset") ? ticker(value(v, "--asset", ""), true) : "";
-        std::cout << recent_research_gaps(asset, number(v, "--limit", 5, 1, 20)).dump() << "\n";
+        const auto root = v.contains("--state-dir") ? std::filesystem::path(value(v, "--state-dir", ""))
+                                                    : std::filesystem::path{};
+        std::cout << recent_research_gaps(asset, number(v, "--limit", 5, 1, 20), root).dump() << "\n";
         return 0;
     }
     auto adapters = all_adapters();

@@ -54,6 +54,9 @@ def exercise(root):
     text = run("coverage", "--summary-only")
     assert text.returncode == 0 and b"Operator\tAdapter" not in text.stdout, text
 
+    empty = run("gaps", "--state-dir", root / "missing-state", "--json")
+    assert empty.returncode == 0 and json.loads(empty.stdout) == {"runs": [], "schema_version": 1}, empty
+
 
 if __name__ == "__main__":
     if sys.argv[1:] != ["--offline"]:

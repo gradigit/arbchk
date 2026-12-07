@@ -114,8 +114,12 @@ Options options(const std::vector<string> &args) {
         } else
             throw std::invalid_argument("unexpected option " + key);
     }
-    if (o.mode == Mode::detail && !o.line)
-        throw std::invalid_argument("detail requires --line");
+    if (o.mode == Mode::detail && !o.line) {
+        // A pointer implies a record to address; JSON snapshots are line 1.
+        if (o.pointer.empty())
+            throw std::invalid_argument("detail requires --line");
+        o.line = 1;
+    }
     if (o.offset && o.hash.empty())
         throw std::invalid_argument("--offset requires the locator's --hash");
     return o;
@@ -1228,7 +1232,7 @@ Json statistics(Source &source, const std::filesystem::path &path) {
         // evidence modes read it, but the capture aggregates would be empty.
         if (records == 1 && (!record.contains("event") || !record.at("event").is_string()))
             throw std::invalid_argument(
-                "stats requires an NDJSON capture; use summary or decision for JSON snapshots");
+                "stats requires an NDJSON capture; use summary for JSON snapshots");
         const auto event = record.contains("event") && record.at("event").is_string()
                                ? record.at("event").get<string>()
                                : string{};
@@ -1333,7 +1337,7 @@ Json detail_envelope(const Json &locator, const Options &o, std::string_view for
                    // line_verified means the record was located by line number
                    // alone. offset_verified and hash_verified report the other
                    // parts of a supplied locator, or null when not supplied.
-                   {"line_verified", !o.offset || locator.at("offset") == 0},
+                   {"line_verified", o.offset && *o.offset != 0 ? Json(nullptr) : Json(true)},
                    {"offset_verified", o.offset ? Json(locator.at("offset") == *o.offset) : Json(nullptr)},
                    {"hash_verified", o.hash.empty() ? Json(nullptr) : Json(true)},
                    {"start", o.start}, {"next_start", nullptr}, {"truncated", false}};

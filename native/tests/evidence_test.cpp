@@ -97,6 +97,8 @@ void archived_snapshot(const Scratch &scratch) {
     const auto detail = run({"detail", path, "--line", "1", "--offset", "0", "--hash", hash,
                              "--pointer", "/an~1object/~0value"});
     require(detail["value"] == "0.0000100", "JSON pointer escaped path or decimal fidelity changed");
+    const auto inferred = run({"detail", path, "--pointer", "/an~1object/~0value"});
+    require(inferred["value"] == "0.0000100", "a pointer without --line did not default to line 1");
     const auto base_pointer = locator["pointer"].get<string>() + "/book/bids";
     const auto first = run({"detail", path, "--line", "1", "--pointer", base_pointer, "--max-rows", "3"});
     require(first["value"] == Json::array({book["bids"][0]}) && first["next_start"] == 1 &&
@@ -147,7 +149,7 @@ void archived_live(const Scratch &scratch) {
     const auto hash = locator.at("hash").get<string>();
     const auto retrieved = run({"detail", path, "--line", "8", "--offset", offset, "--hash", hash,
                                 "--pointer", "/venue"});
-    require(retrieved["value"] == "kucoin" && retrieved["line_verified"] == false &&
+    require(retrieved["value"] == "kucoin" && retrieved["line_verified"].is_null() &&
                 retrieved["offset_verified"] == true && retrieved["hash_verified"] == true,
             "direct locator hit a different record or misreported its verification fields");
     fails({"detail", path, "--line", "9"}, 1, "terminating newline");
