@@ -244,6 +244,14 @@ class VerifierTest(unittest.TestCase):
 
 
 class LiveTestBinaryTest(unittest.TestCase):
+    def setUp(self):
+        # Exercise the fixture modes under a permissive umask as well: GitHub
+        # runners use 022, where the old mkdir(parents=True) happened to work.
+        self.previous_umask = os.umask(0o002)
+
+    def tearDown(self):
+        os.umask(self.previous_umask)
+
     @patch.dict("os.environ", {}, clear=True)
     def test_missing_permission_stops_before_binary_selection(self):
         with self.assertRaisesRegex(SystemExit, "ARBCHK_MARKET_DATA"):
