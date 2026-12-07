@@ -63,6 +63,8 @@ env ARBCHK_MARKET_DATA=1 ./build/arb-check screen BTC,ETH --venues kraken,coinba
 
 For an initial screen, compare the trade and return-cycle results at the same budget. Check the evidence timestamps, depth consumed, FX direction, fee assumptions, native token identity, compatible transfer networks and account limits. A missing input remains unknown. Modelled cash flows assume pre-positioned inventory and may change before any trade or settlement. Each asset uses a separate hypothetical budget. Do not add those rows together.
 
+`evidence stats FILE` aggregates a capture into spread and fee-adjusted quantiles, open-to-close durations, trade volume by side, per-venue book counts and exchange-to-receive latency, with a locator for the largest gross spread. Commands exit 0 on success, 1 when no listing was established or an evidence read failed, and 2 for a usage error or a refused network command.
+
 ## For automation
 
 Use [the CLI skill](skills/arbitrage-checker/SKILL.md) for bounded observations and replay. Use [the independent research skill](skills/public-market-research/SKILL.md) to check sources without installing this tool. The [agent guide](docs/agent-research.md) explains how to keep raw records local and request only the fields needed. This build disables external terminal chat.

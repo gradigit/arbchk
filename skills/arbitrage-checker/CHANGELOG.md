@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `evidence stats FILE` aggregates a capture into spread and fee-adjusted quantiles, durations, trade volume, book counts and latency, with a locator for the largest gross spread.
+- `evidence detail` reports `offset_verified` and `hash_verified` alongside `line_verified`.
+- `coverage --summary-only`, `venues --limit N`, `gaps --json`, `help`, and consistent unknown-command diagnostics.
+
+### Changed
+
+- Documented the nested-member meaning of `--max-rows` and the 0/1/2 exit-status contract.
+
 ## [1.10.2] - 2026-12-07
 
 ### Fixed
