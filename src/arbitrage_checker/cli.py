@@ -10,7 +10,7 @@ try:
     from .spreads import compare
     from .venues import ALL, DEFAULT, now_ms, scan_venue, utc
 except ModuleNotFoundError as error:
-    if error.name not in {"ccxt", "requests"}:
+    if error.name not in {"ccxt", "requests"} or __name__ != "__main__":
         raise
     raise SystemExit(
         "the legacy Python CLI requires optional dependencies; "
