@@ -384,6 +384,13 @@ void capture_replay(const Scratch &scratch) {
     require(priced["options"]["fee_bps"] == "10" && priced["options"]["venue_fees"]["a"] == "5" &&
                 priced["options"]["venue_fees"]["b"] == "7",
             "replay options were not echoed");
+    const auto routed = run({"replay", path, "--size", "1", "--fee-bps", "10", "--route", "--budget", "50",
+                             "--report-quote", "USD"}, 32768);
+    require(routed["route_research"]["routes"].is_array() &&
+                routed["route_research"]["capacity"].is_object() &&
+                routed["route_research"]["asset"] == "BTC",
+            "offline route replay changed");
+    fails({"replay", path, "--budget", "0"}, 2, "--budget");
     const auto &fee_coverage = priced["pricing"]["spot_comparison_coverage"];
     require(fee_coverage["evaluated_with_assumed_fees"] == 2 && fee_coverage["positive_after_assumed_fees"] == 1,
             "replay did not apply fee assumptions");

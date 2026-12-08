@@ -1,7 +1,10 @@
 #include "arb/evidence.hpp"
 #include "arb/archive_parts.hpp"
+#include "arb/capacity.hpp"
+#include "arb/mixed_capacity.hpp"
 #include "arb/pricing.hpp"
 #include "arb/research_store.hpp"
+#include "arb/route_research.hpp"
 #include "diagnostic_text.hpp"
 
 #include <nlohmann/json.hpp>
@@ -47,6 +50,8 @@ struct Options {
     Mode mode = Mode::summary;
     string file, event, venue, pointer, hash;
     string size = "1", fee_bps;
+    string budget, report_quote = "USD", asset;
+    bool route = false, mixed = false;
     std::map<string, string> venue_fees;
     std::uint64_t max_age_ms = 15000, max_skew_ms = 2000;
     std::optional<Millis> as_of;
@@ -86,6 +91,14 @@ Options options(const std::vector<string> &args) {
         // JSON is the only output format; accept the flag for symmetry.
         if (key == "--json")
             continue;
+        if (key == "--route") {
+            o.route = true;
+            continue;
+        }
+        if (key == "--mixed") {
+            o.mixed = true;
+            continue;
+        }
         if (i == args.size() || args[i].starts_with("--"))
             throw std::invalid_argument("missing value for " + key);
         if (key != "--venue-fee" && !seen.insert(key).second)
@@ -135,6 +148,14 @@ Options options(const std::vector<string> &args) {
             o.venue_fees[value.substr(0, separator)] = value.substr(separator + 1);
         } else if (o.mode == Mode::replay && key == "--as-of-ms")
             o.as_of = static_cast<Millis>(number(key, value, 1, 1ull << 62));
+        else if (o.mode == Mode::replay && key == "--budget") {
+            if (parse_decimal(value) <= 0)
+                throw std::invalid_argument("--budget must be positive");
+            o.budget = value;
+        } else if (o.mode == Mode::replay && key == "--report-quote")
+            o.report_quote = value;
+        else if (o.mode == Mode::replay && key == "--asset")
+            o.asset = value;
         else if (o.mode == Mode::replay && key == "--max-age-ms")
             o.max_age_ms = number(key, value, 0, 3600000);
         else if (o.mode == Mode::replay && key == "--max-skew-ms")
@@ -1500,13 +1521,37 @@ Json replay(const Options &o, Source &source, const std::filesystem::path &path)
     pricing.max_age_ms = static_cast<Millis>(o.max_age_ms);
     pricing.max_skew_ms = static_cast<Millis>(o.max_skew_ms);
     pricing.as_of = as_of;
-    return {{"schema_version", 1}, {"source", path.string()}, {"format", "ndjson"},
-            {"as_of_ms", as_of},
-            {"options", {{"size", o.size},
-                         {"fee_bps", o.fee_bps.empty() ? Json(nullptr) : Json(o.fee_bps)},
-                         {"venue_fees", o.venue_fees}, {"max_age_ms", o.max_age_ms},
-                         {"max_skew_ms", o.max_skew_ms}}},
-            {"books_read", books}, {"markets", latest.size()}, {"pricing", price_spreads(inputs, pricing)}};
+    Json result = {{"schema_version", 1}, {"source", path.string()}, {"format", "ndjson"},
+                   {"as_of_ms", as_of},
+                   {"options", {{"size", o.size},
+                                {"fee_bps", o.fee_bps.empty() ? Json(nullptr) : Json(o.fee_bps)},
+                                {"venue_fees", o.venue_fees}, {"max_age_ms", o.max_age_ms},
+                                {"max_skew_ms", o.max_skew_ms}}},
+                   {"books_read", books}, {"markets", latest.size()},
+                   {"pricing", price_spreads(inputs, pricing)}};
+    if (o.route) {
+        string asset = o.asset;
+        if (asset.empty()) {
+            std::set<string> bases;
+            for (const auto &[key, book] : latest)
+                bases.insert(book.base);
+            if (bases.size() != 1)
+                throw std::invalid_argument("--route needs --asset when the capture spans several base assets");
+            asset = *bases.begin();
+        }
+        const std::optional<string> budget =
+            o.budget.empty() ? std::nullopt : std::optional<string>(o.budget);
+        auto routes = price_routes(inputs, pricing, asset, o.report_quote, {}, budget);
+        if (budget) {
+            routes["capacity"] = price_capacity(inputs, pricing, asset, o.report_quote, *budget);
+            if (o.mixed)
+                routes["mixed_capacity"] =
+                    price_mixed_capacity(inputs, pricing, asset, o.report_quote, *budget, {}, false, nullptr);
+        }
+        result["route_research"] = std::move(routes);
+        result["report_quote"] = o.report_quote;
+    }
+    return result;
 }
 
 // The budget counts nested array members as well as top-level rows.
@@ -1737,8 +1782,10 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
                 {"stats", "Usage: arb-check evidence stats FILE [--max-bytes N]\n"
                           "Aggregate a capture, or profile a JSON snapshot.\n"},
                 {"replay", "Usage: arb-check evidence replay FILE [--size DECIMAL] [--fee-bps DECIMAL] "
-                           "[--venue-fee ID=BPS] [--max-age-ms N] [--max-skew-ms N] [--as-of-ms N]\n"
-                           "Re-price the latest saved book per market under new assumptions.\n"},
+                           "[--venue-fee ID=BPS] [--max-age-ms N] [--max-skew-ms N] [--as-of-ms N] "
+                           "[--route [--budget DECIMAL] [--report-quote QUOTE] [--asset ASSET]]\n"
+                           "Re-price the latest saved book per market under new assumptions, optionally "
+                           "running the route planner offline.\n"},
             };
             if (const auto found = usage.find(args[0]); found != usage.end()) {
                 out << found->second;
