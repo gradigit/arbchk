@@ -44,13 +44,13 @@ constexpr std::size_t max_groups = 512;
 constexpr int max_depth = 64;
 constexpr std::size_t max_scalar = 192;
 
-enum class Mode { summary, detail, decision, stats, replay };
+enum class Mode { summary, detail, decision, stats, replay, project };
 
 struct Options {
     Mode mode = Mode::summary;
     string file, event, venue, pointer, hash;
     string size = "1", fee_bps;
-    string budget, report_quote = "USD", asset;
+    string budget, report_quote = "USD", asset, format = "csv";
     std::vector<string> sweep;
     bool route = false, mixed = false;
     std::map<string, string> venue_fees;
@@ -73,9 +73,9 @@ std::uint64_t number(std::string_view key, std::string_view value, std::uint64_t
 Options options(const std::vector<string> &args) {
     if (args.size() < 2 ||
         (args[0] != "summary" && args[0] != "detail" && args[0] != "decision" && args[0] != "stats" &&
-         args[0] != "replay"))
+         args[0] != "replay" && args[0] != "export"))
         throw std::invalid_argument(
-            "expected evidence summary FILE, evidence detail FILE --line N, evidence decision FILE, evidence stats FILE, or evidence replay FILE");
+            "expected evidence summary FILE, evidence detail FILE --line N, evidence decision FILE, evidence stats FILE, evidence replay FILE, or evidence export FILE");
     Options o;
     if (args[0] == "detail")
         o.mode = Mode::detail;
@@ -85,6 +85,8 @@ Options options(const std::vector<string> &args) {
         o.mode = Mode::stats;
     else if (args[0] == "replay")
         o.mode = Mode::replay;
+    else if (args[0] == "export")
+        o.mode = Mode::project;
     o.file = args[1];
     std::set<string> seen;
     for (std::size_t i = 2; i < args.size();) {
@@ -110,6 +112,14 @@ Options options(const std::vector<string> &args) {
         else if (key == "--max-bytes")
             o.bytes = number(key, value, 1024, 32768);
         else if (o.mode == Mode::summary && (key == "--event" || key == "--venue")) {
+            if (value.empty() || value.size() > max_scalar)
+                throw std::invalid_argument("invalid value for " + key);
+            (key == "--event" ? o.event : o.venue) = value;
+        } else if (o.mode == Mode::project && key == "--format") {
+            if (value != "csv" && value != "tsv")
+                throw std::invalid_argument("--format expects csv or tsv");
+            o.format = value;
+        } else if (o.mode == Mode::project && (key == "--event" || key == "--venue")) {
             if (value.empty() || value.size() > max_scalar)
                 throw std::invalid_argument("invalid value for " + key);
             (key == "--event" ? o.event : o.venue) = value;
@@ -1227,6 +1237,46 @@ Json summarize(const Options &o, Source &source, const std::filesystem::path &pa
     return summary.output(path);
 }
 
+// Tidy long-format projection of summary rows for desk reports.
+void write_export(const Json &summary, const Options &o, std::ostream &out) {
+    const char separator = o.format == "tsv" ? '\t' : ',';
+    const auto cell = [&](const string &text) {
+        if (separator == '\t')
+            return text;
+        if (text.find_first_of(",\"\n\r") == string::npos)
+            return text;
+        string quoted = "\"";
+        for (const char c : text) {
+            if (c == '"')
+                quoted += '"';
+            quoted += c;
+        }
+        return quoted + '"';
+    };
+    out << "line" << separator << "offset" << separator << "hash" << separator << "pointer" << separator
+        << "kind" << separator << "field" << separator << "value\n";
+    std::size_t written = 0;
+    for (const auto &row : summary.at("rows")) {
+        const auto &evidence = row.at("evidence");
+        for (const auto &[name, value] : row.at("fields").items()) {
+            const auto text = value.is_string() ? value.get<string>() : value.dump();
+            const auto line = std::to_string(evidence.at("line").get<std::uint64_t>()) + separator +
+                              std::to_string(evidence.at("offset").get<std::uint64_t>()) + separator +
+                              cell(evidence.at("hash").get<string>()) + separator +
+                              cell(evidence.at("pointer").get<string>()) + separator +
+                              cell(row.at("kind").get<string>()) + separator + cell(name) + separator +
+                              cell(text) + '\n';
+            if (written + line.size() > o.bytes) {
+                out << "#" << separator << "truncated" << separator << summary.at("rows").size()
+                    << separator << "rows" << separator << "" << separator << "" << separator << "\n";
+                return;
+            }
+            out << line;
+            written += line.size();
+        }
+    }
+}
+
 struct Measure {
     std::vector<mpq_class> values;
     void add(const mpq_class &value) { values.push_back(value); }
@@ -1546,8 +1596,13 @@ Json replay(const Options &o, Source &source, const std::filesystem::path &path)
             std::set<string> bases;
             for (const auto &[key, book] : latest)
                 bases.insert(book.base);
-            if (bases.size() != 1)
-                throw std::invalid_argument("--route needs --asset when the capture spans several base assets");
+            if (bases.size() != 1) {
+                string choices;
+                for (const auto &base : bases)
+                    choices += (choices.empty() ? "" : ", ") + base;
+                throw std::invalid_argument(
+                    "--route needs --asset when the capture spans several base assets: " + choices);
+            }
             asset = *bases.begin();
         }
         const std::optional<string> budget =
@@ -1808,6 +1863,9 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
                              "Read a saved routes budget snapshot and check its freshness at read time.\n"},
                 {"stats", "Usage: arb-check evidence stats FILE [--max-bytes N]\n"
                           "Aggregate a capture, or profile a JSON snapshot.\n"},
+                {"export", "Usage: arb-check evidence export FILE [--format csv|tsv] [--event EVENT] "
+                           "[--venue ID] [--max-bytes N]\n"
+                           "Project summary rows as a tidy table for desk reports.\n"},
                 {"replay", "Usage: arb-check evidence replay FILE [--size DECIMAL] [--fee-bps DECIMAL] "
                            "[--venue-fee ID=BPS] [--max-age-ms N] [--max-skew-ms N] [--as-of-ms N] "
                            "[--sweep S1,S2,...] [--route [--budget DECIMAL] [--report-quote QUOTE] "
@@ -1840,6 +1898,9 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
         case Mode::replay:
             value = replay(o, source, path);
             break;
+        case Mode::project:
+            write_export(summarize(o, source, path), o, out);
+            return 0;
         }
         source.verify();
         auto encoded = encode(value);

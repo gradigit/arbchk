@@ -46,8 +46,7 @@ struct Scratch {
     std::filesystem::path path;
 };
 
-Json run(std::vector<string> arguments, std::size_t max_bytes = 8192) {
-    arguments.insert(arguments.end(), {"--max-bytes", std::to_string(max_bytes)});
+Json run(std::vector<string> arguments, std::size_t max_bytes = 8192) {    arguments.insert(arguments.end(), {"--max-bytes", std::to_string(max_bytes)});
     std::ostringstream out, err;
     const auto rc = arb::run_evidence(arguments, out, err);
     if (rc)
@@ -55,6 +54,12 @@ Json run(std::vector<string> arguments, std::size_t max_bytes = 8192) {
     require(err.str().empty(), "evidence wrote unexpected diagnostics");
     require(out.str().size() <= max_bytes && out.str().ends_with('\n'), "evidence exceeded its output budget");
     return Json::parse(out.str());
+}
+
+std::pair<int, string> raw(std::vector<string> arguments) {
+    std::ostringstream out, err;
+    const auto code = arb::run_evidence(arguments, out, err);
+    return {code, out.str()};
 }
 
 const Json &row(const Json &result, const string &kind) {
@@ -396,6 +401,15 @@ void capture_replay(const Scratch &scratch) {
                 swept["sweep"][1]["best_net"] == "3.794" && swept["sweep"][2]["evaluated"] == 0,
             "size sweep curve changed");
     fails({"replay", path, "--sweep", "0"}, 2, "--sweep");
+    const auto [csv_code, csv] = raw({"export", path, "--format", "csv"});
+    require(csv_code == 0 && csv.starts_with("line,offset,hash,pointer,kind,field,value\n") &&
+                csv.find(",book,") != string::npos,
+            "CSV export changed");
+    const auto [tsv_code, tsv] = raw({"export", path, "--format", "tsv", "--event", "book"});
+    require(tsv_code == 0 && tsv.starts_with("line\toffset\thash\tpointer\tkind\tfield\tvalue\n") &&
+                tsv.find("book\tevent") != string::npos,
+            "TSV export changed");
+    fails({"export", path, "--format", "xml"}, 2, "--format");
     const auto &fee_coverage = priced["pricing"]["spot_comparison_coverage"];
     require(fee_coverage["evaluated_with_assumed_fees"] == 2 && fee_coverage["positive_after_assumed_fees"] == 1,
             "replay did not apply fee assumptions");

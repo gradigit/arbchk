@@ -8,6 +8,7 @@
 - `evidence replay FILE` re-prices saved books under new size, fee, age or skew assumptions using the live pricing path.
 - `evidence detail` reports `offset_verified` and `hash_verified` alongside `line_verified`.
 - `coverage --summary-only`, `venues --limit N`, `gaps --json`, `help`, and consistent unknown-command diagnostics.
+- `evidence export FILE --format csv|tsv` projects summary rows as a tidy table for desk reports.
 
 ### Changed
 
