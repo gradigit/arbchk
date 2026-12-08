@@ -1365,6 +1365,13 @@ Json statistics(Source &source, const std::filesystem::path &path) {
         return document_statistics(document->node, path);
     source.seek(0);
     std::map<string, std::size_t> events, venues;
+    struct MidTrack {
+        mpq_class last;
+        mpq_class sum_squared;
+        std::size_t updates = 0, returns = 0, signs = 0, same_sign = 0;
+        bool has_last = false, last_up = false;
+    };
+    std::map<string, MidTrack> mids;
     Measure gross, net, durations, transit, skew;
     std::size_t opened = 0, updated = 0, closed = 0, positive = 0;
     std::size_t trades = 0, buys = 0, sells = 0, books = 0, crossed = 0, missing_exchange = 0;
@@ -1455,6 +1462,33 @@ Json statistics(Source &source, const std::filesystem::path &path) {
                 ++missing_exchange;
             if (crossed_book(record))
                 ++crossed;
+            try {
+                const auto &bids = field(record, "bids"), &asks = field(record, "asks");
+                if (bids.is_array() && asks.is_array() && !bids.empty() && !asks.empty()) {
+                    const mpq_class mid = (parse_decimal(scalar(bids.front().at(0))) +
+                                           parse_decimal(scalar(asks.front().at(0)))) / 2;
+                    string market = string(word(record, "product"));
+                    if (market.empty())
+                        market = string(word(record, "native_market_id"));
+                    auto &track = mids[string(word(record, "venue")) + " " + market];
+                    ++track.updates;
+                    if (track.has_last && track.last > 0) {
+                        const mpq_class change = (mid - track.last) / track.last;
+                        track.sum_squared += change * change;
+                        ++track.returns;
+                        if (change != 0) {
+                            const bool up = change > 0;
+                            if (track.signs && up == track.last_up)
+                                ++track.same_sign;
+                            ++track.signs;
+                            track.last_up = up;
+                        }
+                    }
+                    track.last = mid;
+                    track.has_last = true;
+                }
+            } catch (const std::exception &) {
+            }
         }
     }
     Json event_counts = Json::object();
@@ -1463,6 +1497,16 @@ Json statistics(Source &source, const std::filesystem::path &path) {
     Json venue_counts = Json::object();
     for (const auto &[name, count] : venues)
         venue_counts[name] = count;
+    Json volatility = Json::object();
+    for (const auto &[name, track] : mids) {
+        const auto value = std::sqrt(track.sum_squared.get_d()) * 10000;
+        volatility[name] = {
+            {"updates", track.updates},
+            {"mid_volatility_bps", std::to_string(value)},
+            {"return_persistence",
+             track.signs ? Json(std::to_string(static_cast<double>(track.same_sign) / track.signs))
+                         : Json(nullptr)}};
+    }
     return {
         {"schema_version", 1}, {"source", path.string()}, {"format", "ndjson"},
         {"scope", {{"lines", lines}, {"records", records}, {"malformed", malformed}, {"oversized", oversized},
@@ -1478,6 +1522,7 @@ Json statistics(Source &source, const std::filesystem::path &path) {
         {"books", {{"count", books}, {"venues", std::move(venue_counts)},
                    {"exchange_to_receive_ms", transit.report()}, {"missing_exchange_time", missing_exchange},
                    {"crossed_books", crossed}}},
+        {"volatility", {{"venues", std::move(volatility)}}},
     };
 }
 

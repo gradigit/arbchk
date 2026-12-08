@@ -421,9 +421,9 @@ void capture_replay(const Scratch &scratch) {
 
 void capture_statistics(const Scratch &scratch) {
     const auto path = scratch.input("stats.ndjson", R"({"event":"start","seq":1}
-{"event":"book","seq":2,"venue":"a","exchange_ms":1000,"received_ms":1150,"bids":[[1,2]],"asks":[[2,3]]}
-{"event":"book","seq":3,"venue":"a","exchange_ms":2000,"received_ms":2250,"bids":[[1,2]],"asks":[[2,3]]}
-{"event":"book","seq":4,"venue":"a","received_ms":2300,"bids":[[5,1]],"asks":[[4,1]]}
+{"event":"book","seq":2,"venue":"a","product":"BTC/USD","exchange_ms":1000,"received_ms":1150,"bids":[[1,2]],"asks":[[2,3]]}
+{"event":"book","seq":3,"venue":"a","product":"BTC/USD","exchange_ms":2000,"received_ms":2250,"bids":[[1,2]],"asks":[[2,3]]}
+{"event":"book","seq":4,"venue":"a","product":"BTC/USD","received_ms":2300,"bids":[[5,1]],"asks":[[4,1]]}
 {"event":"trade","seq":5,"side":"buy","amount":"0.5","price":"10"}
 {"event":"trade","seq":6,"side":"sell","amount":"0.25","price":"12"}
 {"event":"opportunity","seq":7,"state":"open","opened_ms":100,"as_of_ms":100,"gross_bps":"2","fee_adjusted_quote":"-1","snapshot_skew_ms":10}
@@ -446,6 +446,10 @@ void capture_statistics(const Scratch &scratch) {
                 opportunities["gross_bps"]["max"] == "4" && opportunities["open_to_close_ms"]["max"] == "50" &&
                 opportunities["max_gross_bps"]["evidence"]["line"] == 8,
             "opportunity aggregates or evidence locator changed");
+    require(stats["volatility"]["venues"]["a BTC/USD"]["updates"] == 3 &&
+                stats["volatility"]["venues"]["a BTC/USD"]["mid_volatility_bps"] == "20000.000000" &&
+                stats["volatility"]["venues"]["a BTC/USD"]["return_persistence"] == "0.000000",
+            "mid volatility aggregates changed");
     const auto snapshot = scratch.input(
         "stats-snapshot.json",
         R"({"asset":"BTC","as_of_ms":1,"spot_spreads":[{"gross_bps":"2"},{"gross_bps":"5"}]})");
