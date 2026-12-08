@@ -1,6 +1,7 @@
 #include "arb/evidence.hpp"
 #include "arb/archive_parts.hpp"
 #include "arb/capacity.hpp"
+#include "arb/conversion.hpp"
 #include "arb/mixed_capacity.hpp"
 #include "arb/pricing.hpp"
 #include "arb/research_store.hpp"
@@ -50,9 +51,9 @@ struct Options {
     Mode mode = Mode::summary;
     string file, event, venue, pointer, hash;
     string size = "1", fee_bps;
-    string budget, report_quote = "USD", asset, format = "csv";
+    string budget, report_quote = "USD", asset, format = "csv", local_quote = "KRW", reference_quote = "USDT";
     std::vector<string> sweep;
-    bool route = false, mixed = false;
+    bool route = false, mixed = false, premium = false;
     std::map<string, string> venue_fees;
     std::uint64_t max_age_ms = 15000, max_skew_ms = 2000;
     std::optional<Millis> as_of;
@@ -100,6 +101,10 @@ Options options(const std::vector<string> &args) {
         }
         if (key == "--mixed") {
             o.mixed = true;
+            continue;
+        }
+        if (key == "--premium") {
+            o.premium = true;
             continue;
         }
         if (i == args.size() || args[i].starts_with("--"))
@@ -167,6 +172,10 @@ Options options(const std::vector<string> &args) {
             o.report_quote = value;
         else if (o.mode == Mode::replay && key == "--asset")
             o.asset = value;
+        else if (o.mode == Mode::replay && key == "--local-quote")
+            o.local_quote = value;
+        else if (o.mode == Mode::replay && key == "--reference-quote")
+            o.reference_quote = value;
         else if (o.mode == Mode::replay && key == "--sweep") {
             std::istringstream sizes(value);
             for (string size; std::getline(sizes, size, ',');) {
@@ -1662,6 +1671,11 @@ Json replay(const Options &o, Source &source, const std::filesystem::path &path)
         result["route_research"] = std::move(routes);
         result["report_quote"] = o.report_quote;
     }
+    if (o.premium) {
+        if (o.asset.empty())
+            throw std::invalid_argument("--premium needs --asset");
+        result["premium"] = price_premium(inputs, pricing, o.asset, o.local_quote, o.reference_quote);
+    }
     if (!o.sweep.empty()) {
         Json curve = Json::array();
         for (const auto &size : o.sweep) {
@@ -1914,7 +1928,8 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
                 {"replay", "Usage: arb-check evidence replay FILE [--size DECIMAL] [--fee-bps DECIMAL] "
                            "[--venue-fee ID=BPS] [--max-age-ms N] [--max-skew-ms N] [--as-of-ms N] "
                            "[--sweep S1,S2,...] [--route [--budget DECIMAL] [--report-quote QUOTE] "
-                           "[--asset ASSET] [--mixed]]\n"
+                           "[--asset ASSET] [--mixed]] [--premium [--local-quote QUOTE] "
+                           "[--reference-quote QUOTE]]\n"
                            "Re-price the latest saved book per market under new assumptions, optionally "
                            "running the route planner offline.\n"},
             };

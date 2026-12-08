@@ -213,6 +213,17 @@ void evaluate_direction(Output &out, bool buy_foreign, const Prepared &local, co
                 {"local_fee_bps", local.fee ? Json(decimal_text(*local.fee * 10000)) : Json(nullptr)},
                 {"foreign_fee_bps", foreign.fee ? Json(decimal_text(*foreign.fee * 10000)) : Json(nullptr)},
                 {"fx_fee_bps", fx.fee ? Json(decimal_text(*fx.fee * 10000)) : Json(nullptr)}};
+    // Triangular closure before fees: the local amount the FX leg yields for
+    // the foreign quantity versus the amount the local asset leg yields.
+    const std::optional<Amount> conversion =
+        fill_curve(buy_foreign ? fx.fx_asks : fx.fx_bids, *reference_notional);
+    if (conversion && *conversion > 0 && *local_notional > 0) {
+        const mpq_class converted = *conversion;
+        const mpq_class residual = (converted - *local_notional) * 10000 / *local_notional;
+        row["implied_cross_residual_bps"] = decimal_text(residual);
+    } else {
+        row["implied_cross_residual_bps"] = nullptr;
+    }
     write_scenario(row, gross, false);
     write_scenario(row, net, true);
     if (gross.cash) {
