@@ -343,8 +343,7 @@ Json evaluated(const string &venue, Sample &sample, Millis as_of, const ScanOpti
 }
 } // namespace
 
-Json carry(const std::vector<Adapter> &venues, const ScanOptions &opts, const ClientFactory &client) {
-    if (venues.empty() || opts.asset.empty() || opts.timeout < 1 || opts.jobs < 1 || opts.max_markets < 1 ||
+Json carry(const std::vector<Adapter> &venues, const ScanOptions &opts, const ClientFactory &client) {    if (venues.empty() || opts.asset.empty() || opts.timeout < 1 || opts.jobs < 1 || opts.max_markets < 1 ||
         opts.pricing.max_age_ms < 0 || opts.pricing.max_skew_ms < 0)
         throw std::invalid_argument("invalid carry options");
     const std::set<string> supported = {"binanceusdm", "bybitlinear", "okxswap", "krakenfutures"};
@@ -390,6 +389,38 @@ Json carry(const std::vector<Adapter> &venues, const ScanOptions &opts, const Cl
             {"observations", std::move(rows)},
             {"usable_observations", usable},
             {"venues", std::move(status)}};
+}
+Json carry_offline(const Json &report) {
+    if (!report.is_object() || !report.contains("observations") || !report.at("observations").is_array())
+        throw std::invalid_argument("carry input must be a saved carry report with observations");
+    Json result = report;
+    Json derived = Json::array();
+    for (const auto &observation : result.at("observations")) {
+        if (!observation.is_object())
+            throw std::invalid_argument("invalid carry observation");
+        Json rows = Json::array();
+        for (const auto &funding : observation.value("funding", Json::array())) {
+            if (!funding.is_object() || !funding.contains("value"))
+                continue;
+            const mpq_class value = parse_decimal(scalar(funding.at("value")));
+            Json row = {{"kind", funding.value("kind", Json(nullptr))},
+                        {"value", funding.at("value")},
+                        {"interval_minutes", funding.value("interval_minutes", Json(nullptr))}};
+            const auto interval = funding.value("interval_minutes", Json(nullptr));
+            if (interval.is_number_integer() && interval.get<Millis>() > 0) {
+                const mpq_class annualized = value * 525600 / interval.get<Millis>();
+                row["annualized_fraction"] = decimal_text(annualized);
+            }
+            rows.push_back(std::move(row));
+        }
+        derived.push_back({{"venue", observation.value("venue", Json(nullptr))},
+                           {"market", observation.value("market", Json(nullptr))},
+                           {"mark_index_basis_bps", observation.value("mark_index_basis_bps", Json(nullptr))},
+                           {"funding", std::move(rows)}});
+    }
+    result["derived"] = std::move(derived);
+    result["offline"] = true;
+    return result;
 }
 void show_carry(const Json &report, std::ostream &out) {
     const auto label = [](const Json &value) { return detail::terminal_text(value.get_ref<const string &>()); };

@@ -159,9 +159,33 @@ void bybit_fixtures() {
     for (const auto *control : {"\x1b", "\r", "\x7f", "\xc2\x9b", "\xe2\x80\xae"})
         require(displayed.find(control) == string::npos, "carry wrote a terminal control character");
 }
+void offline_analysis() {
+    const Json saved = {{"observations",
+                         {{{"venue", "okxswap"},
+                           {"market", "BTC-USDT-SWAP"},
+                           {"mark_index_basis_bps", "21.5"},
+                           {"funding", {{{"kind", "indicative_next"}, {"value", "0.0001"}, {"interval_minutes", 480}},
+                                        {{"kind", "settled"}, {"value", "0.0001"}, {"interval_minutes", 60}}}}}}},
+                        {"usable_observations", 1}};
+    const auto report = carry_offline(saved);
+    require(report.at("offline") == true, "offline marker missing");
+    require(report.at("derived").at(0).at("funding").at(0).at("annualized_fraction") == "0.1095",
+            "eight-hour funding annualization changed");
+    require(report.at("derived").at(0).at("funding").at(1).at("annualized_fraction") == "0.876",
+            "hourly funding annualization changed");
+    require(report.at("derived").at(0).at("mark_index_basis_bps") == "21.5", "basis was not preserved");
+    bool rejected = false;
+    try {
+        (void)carry_offline(Json{{"asset", "BTC"}});
+    } catch (const std::invalid_argument &) {
+        rejected = true;
+    }
+    require(rejected, "a document without observations was accepted");
+}
 } // namespace
 void test_carry() {
     binance_fixtures();
     bybit_fixtures();
     kraken_okx_fixtures();
+    offline_analysis();
 }

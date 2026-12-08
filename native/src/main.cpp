@@ -467,7 +467,8 @@ int run(int argc, char **argv) {
         cmd != "carry" && cmd != "stream" && !live)
         throw std::invalid_argument("unknown command: " + cmd);
     const bool has_asset = argc >= 3 && !string(argv[2]).starts_with("--");
-    if (!has_asset && cmd != "tui")
+    const bool carry_input = cmd == "carry" && argc >= 3 && string(argv[2]) == "--input";
+    if (!has_asset && cmd != "tui" && !carry_input)
         throw std::invalid_argument("missing command argument");
     if (cmd == "stream") {
         if (argc < 4)
@@ -508,7 +509,7 @@ int run(int argc, char **argv) {
     }
     if (cmd == "carry")
         options = {"--quote",       "--venues",  "--allowlist", "--max-age", "--max-skew",
-                   "--max-markets", "--timeout", "--jobs",      "--json"};
+                   "--max-markets", "--timeout", "--jobs",      "--json",   "--input"};
     options.insert("--max-age-ms");
     options.insert("--max-skew-ms");
     if (cmd == "routes")
@@ -737,6 +738,11 @@ int run(int argc, char **argv) {
         if (v.contains("--fee-profile"))
             path = value(v, "--fee-profile", "");
         opts.fee_provenance = apply_fee_profile(opts.pricing, load_fee_profile(path, adapters));
+    }
+    if (carry_input) {
+        const auto report = carry_offline(read_config(value(v, "--input", "")));
+        std::cout << report.dump(v.contains("--json") ? -1 : 2) << "\n";
+        return report.at("observations").empty() ? 1 : 0;
     }
     require_market_data_opt_in();
     if (cmd == "watch")
