@@ -51,6 +51,7 @@ struct Options {
     string file, event, venue, pointer, hash;
     string size = "1", fee_bps;
     string budget, report_quote = "USD", asset;
+    std::vector<string> sweep;
     bool route = false, mixed = false;
     std::map<string, string> venue_fees;
     std::uint64_t max_age_ms = 15000, max_skew_ms = 2000;
@@ -156,6 +157,16 @@ Options options(const std::vector<string> &args) {
             o.report_quote = value;
         else if (o.mode == Mode::replay && key == "--asset")
             o.asset = value;
+        else if (o.mode == Mode::replay && key == "--sweep") {
+            std::istringstream sizes(value);
+            for (string size; std::getline(sizes, size, ',');) {
+                if (size.empty() || parse_decimal(size) <= 0)
+                    throw std::invalid_argument("--sweep expects comma-separated positive sizes");
+                o.sweep.push_back(size);
+            }
+            if (o.sweep.empty() || o.sweep.size() > 8)
+                throw std::invalid_argument("--sweep accepts 1 to 8 sizes");
+        }
         else if (o.mode == Mode::replay && key == "--max-age-ms")
             o.max_age_ms = number(key, value, 0, 3600000);
         else if (o.mode == Mode::replay && key == "--max-skew-ms")
@@ -1551,6 +1562,22 @@ Json replay(const Options &o, Source &source, const std::filesystem::path &path)
         result["route_research"] = std::move(routes);
         result["report_quote"] = o.report_quote;
     }
+    if (!o.sweep.empty()) {
+        Json curve = Json::array();
+        for (const auto &size : o.sweep) {
+            auto options = pricing;
+            options.size = size;
+            const auto priced = price_spreads(inputs, options);
+            const auto &coverage = priced.at("spot_comparison_coverage");
+            const auto &rows = priced.at("spot_spreads");
+            curve.push_back({{"size", size},
+                             {"evaluated", coverage.at("evaluated")},
+                             {"positive_gross", coverage.at("positive_gross")},
+                             {"positive_after_fees", coverage.at("positive_after_assumed_fees")},
+                             {"best_net", rows.empty() ? Json(nullptr) : rows.front().at("fee_adjusted_quote")}});
+        }
+        result["sweep"] = std::move(curve);
+    }
     return result;
 }
 
@@ -1783,7 +1810,8 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
                           "Aggregate a capture, or profile a JSON snapshot.\n"},
                 {"replay", "Usage: arb-check evidence replay FILE [--size DECIMAL] [--fee-bps DECIMAL] "
                            "[--venue-fee ID=BPS] [--max-age-ms N] [--max-skew-ms N] [--as-of-ms N] "
-                           "[--route [--budget DECIMAL] [--report-quote QUOTE] [--asset ASSET]]\n"
+                           "[--sweep S1,S2,...] [--route [--budget DECIMAL] [--report-quote QUOTE] "
+                           "[--asset ASSET] [--mixed]]\n"
                            "Re-price the latest saved book per market under new assumptions, optionally "
                            "running the route planner offline.\n"},
             };

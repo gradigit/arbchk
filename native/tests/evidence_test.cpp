@@ -391,6 +391,11 @@ void capture_replay(const Scratch &scratch) {
                 routed["route_research"]["asset"] == "BTC",
             "offline route replay changed");
     fails({"replay", path, "--budget", "0"}, 2, "--budget");
+    const auto swept = run({"replay", path, "--fee-bps", "10", "--sweep", "0.5,1,2"});
+    require(swept["sweep"].size() == 3 && swept["sweep"][0]["size"] == "0.5" &&
+                swept["sweep"][1]["best_net"] == "3.794" && swept["sweep"][2]["evaluated"] == 0,
+            "size sweep curve changed");
+    fails({"replay", path, "--sweep", "0"}, 2, "--sweep");
     const auto &fee_coverage = priced["pricing"]["spot_comparison_coverage"];
     require(fee_coverage["evaluated_with_assumed_fees"] == 2 && fee_coverage["positive_after_assumed_fees"] == 1,
             "replay did not apply fee assumptions");
