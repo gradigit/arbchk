@@ -37,6 +37,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
                    [--full-only] [--limit 1..8] [--report-quote USDT] [scan options]
   arb-check quotes ASSET [--quote USD] [--seconds 30] [--events 5] [--size DECIMAL]
   arb-check carry ASSET [--quote QUOTE] [--venues id,id] [--json]
+  arb-check carry --input FILE [--position long|short --entry PRICE --leverage N --maintenance-margin-bps N] [--json]
   arb-check watch ASSET [--interval 10] [--cycles 6] [scan options]
   arb-check premium ASSET [--local-quote KRW] [--reference-quote USDT] [scan options]
   arb-check routes ASSET [--report-quote USDT] [--budget DECIMAL [--decision]] [scan options]
@@ -509,7 +510,8 @@ int run(int argc, char **argv) {
     }
     if (cmd == "carry")
         options = {"--quote",       "--venues",  "--allowlist", "--max-age", "--max-skew",
-                   "--max-markets", "--timeout", "--jobs",      "--json",   "--input"};
+                   "--max-markets", "--timeout", "--jobs",      "--json",   "--input",
+                   "--entry",       "--leverage", "--maintenance-margin-bps", "--position"};
     options.insert("--max-age-ms");
     options.insert("--max-skew-ms");
     if (cmd == "routes")
@@ -740,7 +742,19 @@ int run(int argc, char **argv) {
         opts.fee_provenance = apply_fee_profile(opts.pricing, load_fee_profile(path, adapters));
     }
     if (carry_input) {
-        const auto report = carry_offline(read_config(value(v, "--input", "")));
+        Json position = Json();
+        const bool margin = v.contains("--entry") || v.contains("--leverage") || v.contains("--maintenance-margin-bps") ||
+                            v.contains("--position");
+        if (margin) {
+            for (const auto *key : {"--entry", "--leverage", "--maintenance-margin-bps", "--position"})
+                if (!v.contains(key))
+                    throw std::invalid_argument(
+                        "--entry, --leverage, --maintenance-margin-bps and --position go together");
+            position = {{"side", value(v, "--position", "")}, {"entry", value(v, "--entry", "")},
+                        {"leverage", value(v, "--leverage", "")},
+                        {"maintenance_margin_bps", value(v, "--maintenance-margin-bps", "")}};
+        }
+        const auto report = carry_offline(read_config(value(v, "--input", "")), position);
         std::cout << report.dump(v.contains("--json") ? -1 : 2) << "\n";
         return report.at("observations").empty() ? 1 : 0;
     }

@@ -390,7 +390,7 @@ Json carry(const std::vector<Adapter> &venues, const ScanOptions &opts, const Cl
             {"usable_observations", usable},
             {"venues", std::move(status)}};
 }
-Json carry_offline(const Json &report) {
+Json carry_offline(const Json &report, const Json &position) {
     if (!report.is_object() || !report.contains("observations") || !report.at("observations").is_array())
         throw std::invalid_argument("carry input must be a saved carry report with observations");
     Json result = report;
@@ -420,6 +420,31 @@ Json carry_offline(const Json &report) {
     }
     result["derived"] = std::move(derived);
     result["offline"] = true;
+    if (position.is_object()) {
+        for (const auto *key : {"side", "entry", "leverage", "maintenance_margin_bps"})
+            if (!position.contains(key))
+                throw std::invalid_argument("position needs side, entry, leverage and maintenance_margin_bps");
+        if (position.at("side") != "long" && position.at("side") != "short")
+            throw std::invalid_argument("position side must be long or short");
+        const mpq_class entry = parse_decimal(scalar(position.at("entry")));
+        const mpq_class leverage = parse_decimal(scalar(position.at("leverage")));
+        const mpq_class maintenance = parse_decimal(scalar(position.at("maintenance_margin_bps"))) / 10000;
+        const mpq_class one = 1;
+        if (entry <= 0 || leverage <= 0 || maintenance < 0 || maintenance >= one / leverage)
+            throw std::invalid_argument("invalid position margin inputs");
+        const bool long_side = position.at("side") == "long";
+        mpq_class liquidation;
+        if (long_side)
+            liquidation = entry * (one - one / leverage + maintenance);
+        else
+            liquidation = entry * (one + one / leverage - maintenance);
+        result["position"] = {{"side", position.at("side")},
+                              {"entry", decimal_text(entry)},
+                              {"leverage", decimal_text(leverage)},
+                              {"maintenance_margin_bps", position.at("maintenance_margin_bps")},
+                              {"initial_margin_fraction", decimal_text(one / leverage)},
+                              {"liquidation_price", decimal_text(liquidation)}};
+    }
     return result;
 }
 void show_carry(const Json &report, std::ostream &out) {

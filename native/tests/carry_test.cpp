@@ -182,10 +182,28 @@ void offline_analysis() {
     }
     require(rejected, "a document without observations was accepted");
 }
+void margin_model() {
+    const Json saved = {{"observations", Json::array()}};
+    const auto long_position = carry_offline(
+        saved, {{"side", "long"}, {"entry", "46000"}, {"leverage", "10"}, {"maintenance_margin_bps", "50"}});
+    require(long_position.at("position").at("liquidation_price") == "41630", "long liquidation price changed");
+    require(long_position.at("position").at("initial_margin_fraction") == "0.1", "initial margin changed");
+    const auto short_position = carry_offline(
+        saved, {{"side", "short"}, {"entry", "46000"}, {"leverage", "10"}, {"maintenance_margin_bps", "50"}});
+    require(short_position.at("position").at("liquidation_price") == "50370", "short liquidation price changed");
+    bool rejected = false;
+    try {
+        (void)carry_offline(saved, {{"side", "long"}});
+    } catch (const std::invalid_argument &) {
+        rejected = true;
+    }
+    require(rejected, "an incomplete position was accepted");
+}
 } // namespace
 void test_carry() {
     binance_fixtures();
     bybit_fixtures();
     kraken_okx_fixtures();
     offline_analysis();
+    margin_model();
 }
