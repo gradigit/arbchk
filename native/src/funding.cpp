@@ -305,6 +305,10 @@ string endpoint(const string &venue, const string &asset) {
         return "https://api.exchange.coinbase.com/currencies";
     if (venue == "bybit")
         return "https://api.bybit.com/v5/asset/coin-info";
+    if (venue == "okx")
+        return "https://www.okx.com/api/v5/asset/currencies";
+    if (venue == "mexc")
+        return "https://api.mexc.com/api/v3/capital/config/getall";
     if (venue == "binance")
         return "https://www.binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll";
     return extra_public_funding_url(venue, asset);
@@ -519,6 +523,42 @@ void read_flags(Json &result, const string &venue, const string &asset, const Js
             fixed_fee(entry, field(network, "withdrawFee"));
             result["networks"].push_back(std::move(entry));
         }
+    } else if (venue == "okx") {
+        require(field(body, "code") == "0", "OKX currency request failed");
+        const auto &rows = body.at("data");
+        require(rows.is_array(), "invalid OKX currency list");
+        result["status"] = "reported";
+        for (const auto &network : rows) {
+            if (field(network, "ccy") != asset)
+                continue;
+            Json entry{{"network", text(field(network, "chain"))},
+                       {"deposit", field(network, "canDep")},
+                       {"withdrawal", field(network, "canWd")},
+                       {"memo_required", field(network, "needTag")}};
+            const auto &address = field(network, "contractAddr");
+            if (address.is_string() && !address.get_ref<const string &>().empty())
+                entry["contract_address"] = address;
+            fixed_fee(entry, field(network, "wdFee"));
+            entry["withdrawal_minimum"] = minimum(field(network, "minWd"));
+            result["networks"].push_back(std::move(entry));
+        }
+    } else if (venue == "mexc") {
+        require(field(body, "code") == 0, "MEXC currency request failed");
+        row = matching(body.at("data"), "coin", asset);
+        if (!row)
+            return;
+        result["status"] = "reported";
+        for (const auto &network : field(*row, "networkList")) {
+            Json entry{{"network", text(field(network, "network"))},
+                       {"deposit", field(network, "depositEnable")},
+                       {"withdrawal", field(network, "withdrawEnable")}};
+            const auto &address = field(network, "contractAddress");
+            if (address.is_string() && !address.get_ref<const string &>().empty())
+                entry["contract_address"] = address;
+            fixed_fee(entry, field(network, "withdrawFee"));
+            entry["withdrawal_minimum"] = minimum(field(network, "withdrawMin"));
+            result["networks"].push_back(std::move(entry));
+        }
     } else if (venue == "coinbase") {
         require(body.is_array(), "invalid Coinbase currency list");
         row = matching(body, "id", asset);
@@ -657,17 +697,26 @@ Json funding(const Get &get, const string &venue, const string &asset) {
         return result;
     }
     Response response;
-    if (venue == "bybit") {
+    if (venue == "bybit" || venue == "okx" || venue == "mexc") {
         const auto keys = load_api_keys();
-        const auto found = keys.find("bybit");
+        const auto found = keys.find(venue);
         if (found == keys.end()) {
             result["status"] = "private";
-            result["documentation"] = "https://bybit-exchange.github.io/docs/v5/asset/coin-info";
+            const auto doc = private_docs().find(venue);
+            if (doc != private_docs().end())
+                result["documentation"] = doc->second;
             return result;
         }
         if (!get.headers)
             throw std::runtime_error("transport cannot send signed headers");
-        response = get.headers(url, bybit_headers(found->second, "", now_ms()));
+        if (venue == "bybit") {
+            response = get.headers(url, bybit_headers(found->second, "", now_ms()));
+        } else if (venue == "okx") {
+            response = get.headers(url, okx_headers(found->second, now_ms(), "/api/v5/asset/currencies"));
+        } else {
+            response = get.headers(url + "?" + mexc_signed_query(found->second, "", now_ms()),
+                                   mexc_headers(found->second));
+        }
     } else {
         response = get(url);
     }

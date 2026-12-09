@@ -21,4 +21,17 @@ void test_signing() {
             "bybit signature changed");
     for (const auto &line : lines)
         require(line.find("secret") == string::npos, "the secret leaked into a header");
+    // OKX: base64(HMAC-SHA256(timestamp + method + path + body)) at 2020-12-08T09:08:57.715Z.
+    const auto okx = okx_headers(ApiKey{"key", "secret", "phrase"}, 1607418537715, "/api/v5/asset/currencies");
+    require(okx.size() == 4 && okx[2] == "OK-ACCESS-TIMESTAMP: 2020-12-08T09:08:57.715Z" &&
+                okx[1] == "OK-ACCESS-SIGN: FyRode1NrLhKgCNfBWE9InL26DGHNdQzebHbyMr/RoM=" &&
+                okx[3] == "OK-ACCESS-PASSPHRASE: phrase",
+            "okx signature changed");
+    // MEXC: hex HMAC-SHA256 over the query including timestamp and recvWindow.
+    require(mexc_signed_query(ApiKey{"key", "secret", ""}, "", 1700000000000) ==
+                "timestamp=1700000000000&recvWindow=5000&signature="
+                "52713c242e41357b33f1eeba15ca7207838d2487182ac9873a8d305ae59b0d8b",
+            "mexc signature changed");
+    require(mexc_headers(ApiKey{"key", "secret", ""}) == std::vector<string>{"X-MEXC-APIKEY: key"},
+            "mexc header changed");
 }

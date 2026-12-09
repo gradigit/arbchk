@@ -8,4 +8,15 @@ namespace arb {
 // The returned lines are request headers; the secret is never included.
 std::vector<string> bybit_headers(const ApiKey &key, const string &query, Millis timestamp,
                                   const string &recv_window = "5000");
+
+// OKX v5: base64 HMAC-SHA256 of timestamp + method + requestPath + body, with the
+// ISO-8601 millisecond timestamp and the passphrase as headers.
+std::vector<string> okx_headers(const ApiKey &key, Millis timestamp, const string &request_path,
+                                const string &method = "GET", const string &body = "");
+
+// MEXC: the query string extended with timestamp, recvWindow and an HMAC-SHA256
+// signature, plus the API key header.
+string mexc_signed_query(const ApiKey &key, const string &base_query, Millis timestamp,
+                         const string &recv_window = "5000");
+std::vector<string> mexc_headers(const ApiKey &key);
 } // namespace arb
