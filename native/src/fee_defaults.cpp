@@ -14,6 +14,10 @@ const std::map<string, FeeDefault> &default_fees() {
         {"kraken", {"80", "40", "https://www.kraken.com/pro/fees", "2026-12-09"}},
         {"bithumb", {"25", "25", "https://www.bithumb.com/react/info/fee/trade", "2026-12-09"}},
         {"bitflyer", {"10", "10", "https://bitflyer.com/en/commission", "2026-12-09"}},
+        {"coinbase", {"90", "50", "https://www.coinbase.com/blog/were-lowering-fees-for-many-active-traders-on-coinbase-advanced", "2026-12-09"}},
+        {"coinone", {"25", "25", "https://coinone.co.kr/support/fee-guide", "2026-12-09"}},
+        {"bitfinex", {"0", "0", "https://www.bitfinex.com/fees/", "2026-12-09"}},
+        {"kucoin", {"10", "10", "https://www.kucoin.com/vip/privilege/fee", "2026-12-09"}},
     };
     return table;
 }
