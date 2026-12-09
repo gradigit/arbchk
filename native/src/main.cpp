@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include "arb/display.hpp"
 #include "arb/evidence.hpp"
+#include "arb/fee_defaults.hpp"
 #include "arb/fee_profile.hpp"
 #include "arb/account_limits.hpp"
 #include "arb/mixed_capacity.hpp"
@@ -784,7 +785,9 @@ int run(int argc, char **argv) {
         std::optional<std::filesystem::path> path;
         if (v.contains("--fee-profile"))
             path = value(v, "--fee-profile", "");
-        opts.fee_provenance = apply_fee_profile(opts.pricing, load_fee_profile(path, adapters));
+        auto provenance = apply_fee_profile(opts.pricing, load_fee_profile(path, adapters));
+        apply_fee_defaults(opts.pricing, provenance);
+        opts.fee_provenance = std::move(provenance);
     }
     if (carry_input) {
         Json position = Json::object();

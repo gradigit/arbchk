@@ -1,0 +1,36 @@
+#include "arb/fee_defaults.hpp"
+#include "arb/pricing.hpp"
+
+namespace arb {
+
+const std::map<string, FeeDefault> &default_fees() {
+    // Only entries checked against the venue's own fee page belong here.
+    // Unverified venues stay absent so their net remains unknown.
+    static const std::map<string, FeeDefault> table = {
+        {"binance", {"10", "10", "https://www.binance.com/en/fee/trading", "2026-12-09"}},
+        {"okx", {"10", "8", "https://www.okx.com/en-us/fees", "2026-12-09"}},
+        {"bybit", {"10", "10", "https://www.bybit.com/en/fee/spot", "2026-12-09"}},
+        {"bitstamp", {"40", "30", "https://www.bitstamp.net/fee-schedule/", "2026-12-09"}},
+    };
+    return table;
+}
+
+void apply_fee_defaults(PricingOptions &pricing, Json &provenance) {
+    if (!provenance.contains("venue_sources") || !provenance.at("venue_sources").is_object())
+        provenance["venue_sources"] = Json::object();
+    Json sources = Json::object();
+    for (const auto &[venue, entry] : default_fees()) {
+        if (pricing.fee_bps || pricing.venue_fee_bps.contains(venue))
+            continue;
+        pricing.venue_fee_bps.emplace(venue, entry.taker_bps);
+        pricing.venue_maker_fee_bps.emplace(venue, entry.maker_bps);
+        sources[venue] = {{"taker_bps", entry.taker_bps},
+                          {"maker_bps", entry.maker_bps},
+                          {"source", entry.source},
+                          {"checked", entry.checked}};
+        provenance["venue_sources"][venue] = "default";
+    }
+    provenance["default_sources"] = std::move(sources);
+}
+
+} // namespace arb
