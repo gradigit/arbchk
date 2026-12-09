@@ -60,8 +60,8 @@ jobs:
           wheel=("$RUNNER_TEMP"/wheels/*.whl)
           python3 -m pip install "${wheel[0]}[legacy]"
           arb-check --version
-          arb-check venues --preset korea --json | jq -e 'length == 5'
-          arb-check venues --json | jq -e '[.[] | select(.live_book and .live_tape)] | length >= 22'
+          arb-check venues --preset korea --json | jq -e '.venues | length == 5'
+          arb-check venues --json | jq -e '[.venues[] | select(.live_book and .live_tape)] | length >= 22'
           for notice in LICENSE NOTICE NOTICES.txt GPL-3.0.txt LGPL-3.0.txt; do
             test -s "$VIRTUAL_ENV/share/arbchk/$notice"
           done
