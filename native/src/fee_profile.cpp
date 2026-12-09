@@ -82,15 +82,16 @@ Json parse_profile(const fs::path &path, const string &data) {
     }
 }
 
-string read_rate(const fs::path &path, const string &field, const Json &input) {
+string read_rate(const fs::path &path, const string &field, const Json &input, bool allow_rebate = false) {
     try {
         const auto text = scalar(input);
         const auto rate = parse_decimal(text);
-        if (rate >= 0 && rate < 10000)
+        if (allow_rebate ? (rate > -10000 && rate < 10000) : (rate >= 0 && rate < 10000))
             return text;
     } catch (const std::invalid_argument &) {
     }
-    profile_error(path, field + " must be a decimal >= 0 and < 10000 bps");
+    profile_error(path, field + (allow_rebate ? " must be a decimal above -10000 and below 10000 bps"
+                                              : " must be a decimal >= 0 and < 10000 bps"));
 }
 
 bool valid_venue(const string &venue) {
@@ -113,7 +114,7 @@ std::optional<FeeProfile> load_fee_profile(const std::optional<std::filesystem::
     const auto doc = parse_profile(*path, *data);
     if (!doc.is_object())
         profile_error(*path, "expected a JSON object");
-    FeeProfile result{fs::absolute(*path), {}, {}};
+    FeeProfile result{fs::absolute(*path), {}, {}, {}, {}};
     for (const auto &[key, value] : doc.items()) {
         if (key == "default_fee_bps") {
             result.default_fee_bps = read_rate(*path, key, value);
@@ -129,7 +130,23 @@ std::optional<FeeProfile> load_fee_profile(const std::optional<std::filesystem::
             if (!known_adapters.empty() &&
                 std::ranges::none_of(known_adapters, [&](const Adapter &adapter) { return adapter.id == venue; }))
                 profile_error(*path, "unknown adapter ID in venue_fee_bps: " + venue);
-            result.venue_fee_bps.emplace(venue, read_rate(*path, "venue_fee_bps." + venue, fee));
+            if (!fee.is_object()) {
+                result.venue_fee_bps.emplace(venue, read_rate(*path, "venue_fee_bps." + venue, fee));
+                continue;
+            }
+            for (const auto &[field, setting] : fee.items()) {
+                const auto name = "venue_fee_bps." + venue + "." + field;
+                if (field == "taker_bps")
+                    result.venue_fee_bps[venue] = read_rate(*path, name, setting);
+                else if (field == "maker_bps")
+                    result.venue_maker_fee_bps[venue] = read_rate(*path, name, setting, true);
+                else if (field == "fee_currency") {
+                    if (!setting.is_string() || (setting != "base" && setting != "quote"))
+                        profile_error(*path, name + " must be base or quote");
+                    result.venue_fee_currency[venue] = setting.get<string>();
+                } else
+                    profile_error(*path, "unsupported venue fee field: " + field);
+            }
         }
     }
     return result;
@@ -148,6 +165,11 @@ Json apply_fee_profile(PricingOptions &pricing, const std::optional<FeeProfile> 
         for (const auto &[venue, fee] : profile->venue_fee_bps)
             if (pricing.venue_fee_bps.try_emplace(venue, fee).second)
                 venue_sources[venue] = "profile";
+        for (const auto &[venue, fee] : profile->venue_maker_fee_bps)
+            if (pricing.venue_maker_fee_bps.try_emplace(venue, fee).second)
+                venue_sources[venue] = "profile";
+        for (const auto &[venue, currency] : profile->venue_fee_currency)
+            pricing.venue_fee_currency.try_emplace(venue, currency);
     }
     return {{"profile_path", profile ? Json(profile->path.string()) : Json(nullptr)},
             {"default_source", std::move(default_source)},

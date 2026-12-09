@@ -149,6 +149,8 @@ The optional `trading_balances` map gives spendable spot inventory by venue and 
 
 The optional `$XDG_CONFIG_HOME/arbchk/fees.json` or `~/.config/arbchk/fees.json` contains `default_fee_bps` and a `venue_fee_bps` object keyed by adapter ID. An absolute `XDG_CONFIG_HOME` selects the first path. The CLI creates no default file. `--fee-profile FILE` selects an explicit profile. For each venue, the first applicable input is repeatable `--venue-fee ID=BPS`, `--fee-bps BPS`, the profile’s adapter rate, then its default. If none applies, net is unknown for a direction that needs that fee. The top-level `/fee_provenance` records `profile_path`, `default_source` and `venue_sources` in the route snapshot.
 
+A `venue_fee_bps` entry may be a bare rate or an object with `taker_bps`, `maker_bps` and `fee_currency` (`base` or `quote`), so a real per-exchange tier can be recorded once: `{"venue_fee_bps": {"okx": {"taker_bps": "10", "maker_bps": "-0.5", "fee_currency": "quote"}}}`. Maker rates may be negative rebates and apply with `--maker`; taker rates must be nonnegative and below 10000 bps. The project intentionally ships no exchange fee defaults: tiers are account-specific and change, so a wrong default is worse than an unknown one. Supply your own tier as a profile, a CLI override or an evidence-backed input.
+
 ## Dashboard
 
 Open `env ARBCHK_MARKET_DATA=1 arb-check tui BTC --venues kraken,coinbase` in a terminal for the human view. The focused bid–ask spread belongs to that venue. Press Tab or `j`/`k` to move focus, `[` or `]` for deeper levels, `,` or `.` to page prints, `v` for detail, `o` for omissions, and `q` to exit. Use the saved machine-readable records for reproducible agent evidence.

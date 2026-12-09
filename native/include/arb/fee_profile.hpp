@@ -12,6 +12,8 @@ struct FeeProfile {
     std::filesystem::path path;
     std::optional<string> default_fee_bps;
     std::map<string, string> venue_fee_bps;
+    std::map<string, string> venue_maker_fee_bps;
+    std::map<string, string> venue_fee_currency;
 };
 
 // A missing default profile leaves fees unspecified. An explicit path must be readable.

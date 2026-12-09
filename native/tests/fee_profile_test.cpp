@@ -129,8 +129,20 @@ void test_fee_profile() {
                 !resolve_fee(partial, "upbit"),
             "explicit partial profile inherited or imposed a default fee");
 
-    const std::pair<std::string_view, std::string_view> invalid[] = {
-        {"", "malformed JSON"},
+    write_profile(explicit_path,
+                  R"({"venue_fee_bps":{"okx":{"taker_bps":"2","maker_bps":-0.5,"fee_currency":"base"}}})");
+    const auto tiered = load_fee_profile(explicit_path, adapters);
+    PricingOptions tiered_pricing;
+    apply_fee_profile(tiered_pricing, tiered);
+    require(tiered && tiered->venue_fee_bps.at("okx") == "2" &&
+                tiered->venue_maker_fee_bps.at("okx") == "-0.5" &&
+                tiered->venue_fee_currency.at("okx") == "base" &&
+                tiered_pricing.venue_fee_currency.at("okx") == "base",
+            "venue fee object form was lost");
+    write_profile(explicit_path, R"({"venue_fee_bps":{"okx":{"fee_currency":"ether"}}})");
+    rejected([&] { load_fee_profile(explicit_path, adapters); }, "must be base or quote");
+
+    const std::pair<std::string_view, std::string_view> invalid[] = {        {"", "malformed JSON"},
         {"[15]", "expected a JSON object"},
         {R"({"default_fee_bps":3,"default_fee_bps":5})", "duplicate JSON key"},
         {R"({"venue_fee_bps":{"okx":0,"okx":1}})", "duplicate JSON key"},
