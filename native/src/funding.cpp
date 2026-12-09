@@ -299,6 +299,10 @@ string endpoint(const string &venue, const string &asset) {
         return "https://api.poloniex.com/v2/currencies/" + id;
     if (venue == "whitebit")
         return "https://whitebit.com/api/v4/public/assets";
+    if (venue == "coinbase")
+        return "https://api.exchange.coinbase.com/currencies";
+    if (venue == "binance")
+        return "https://www.binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll";
     return extra_public_funding_url(venue, asset);
 }
 
@@ -471,6 +475,48 @@ void read_flags(Json &result, const string &venue, const string &asset, const Js
                 fixed_fee(entry, field(chain, "withdrawFee"));
             else
                 entry["withdrawal_fee_type"] = "rate_or_unverified";
+        }
+    } else if (venue == "binance") {
+        require(field(body, "code") == "000000", "Binance currency request failed");
+        const auto &rows = body.at("data");
+        require(rows.is_array(), "invalid Binance coin list");
+        row = matching(rows, "coin", asset);
+        if (!row)
+            return;
+        result["status"] = "reported";
+        result["deposit"] = field(*row, "depositAllEnable");
+        result["withdrawal"] = field(*row, "withdrawAllEnable");
+        for (const auto &network : field(*row, "networkList")) {
+            Json entry{{"network", text(field(network, "network"))},
+                       {"deposit", field(network, "depositEnable")},
+                       {"withdrawal", field(network, "withdrawEnable")}};
+            const auto &address = field(network, "contractAddress");
+            if (address.is_string() && !address.get_ref<const string &>().empty())
+                entry["contract_address"] = address;
+            fixed_fee(entry, field(network, "withdrawFee"));
+            entry["withdrawal_minimum"] = minimum(field(network, "minWithdrawAmount"));
+            result["networks"].push_back(std::move(entry));
+        }
+    } else if (venue == "coinbase") {
+        require(body.is_array(), "invalid Coinbase currency list");
+        row = matching(body, "id", asset);
+        if (!row)
+            return;
+        result["status"] = "reported";
+        const auto &networks = field(*row, "supported_networks");
+        require(networks.is_array(), "invalid Coinbase network list");
+        for (const auto &network : networks) {
+            result["networks"].push_back(
+                {{"network", text(field(network, "name"))},
+                 {"network_id", text(field(network, "id"))},
+                 {"component_status", text(field(network, "status"))},
+                 {"deposit", nullptr},
+                 {"withdrawal", nullptr},
+                 {"withdrawal_minimum", minimum(field(network, "min_withdrawal_amount"))},
+                 {"withdrawal_maximum", minimum(field(network, "max_withdrawal_amount"))}});
+            const auto &address = field(network, "contract_address");
+            if (address.is_string() && !address.get_ref<const string &>().empty())
+                result["networks"].back()["contract_address"] = address;
         }
     } else if (venue == "coinex") {
         require(field(body, "code") == 0, "CoinEx currency request failed");
