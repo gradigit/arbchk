@@ -50,6 +50,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check evidence stats FILE [--max-bytes N] [--json]
   arb-check gaps [--asset ASSET] [--limit N] [--state-dir DIR] [--json]
   arb-check schema [NAME] [--list]
+  arb-check fees [--volume N] [--fee-profile FILE] [--fee-group ID=GROUP] [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
   arb-check live ASSET [live options]
   arb-check observe ASSET [live options]
@@ -476,6 +477,57 @@ int run(int argc, char **argv) {
                     }
                 }
             }
+        }
+        return 0;
+    }
+    if (cmd == "fees") {
+        auto v = parse(argc, argv, 2, {"--json", "--volume", "--fee-profile", "--fee-group"});
+        std::optional<std::filesystem::path> path;
+        if (v.contains("--fee-profile"))
+            path = value(v, "--fee-profile", "");
+        std::map<string, string> groups;
+        if (v.contains("--fee-group"))
+            for (const auto &entry : v.at("--fee-group")) {
+                const auto separator = entry.find('=');
+                if (separator == 0 || separator == string::npos || separator + 1 == entry.size())
+                    throw std::invalid_argument("expected --fee-group ID=GROUP");
+                groups[entry.substr(0, separator)] = entry.substr(separator + 1);
+            }
+        const string volume = value(v, "--volume", "0");
+        if (parse_decimal(volume) < 0)
+            throw std::invalid_argument("--volume must be nonnegative");
+        PricingOptions pricing;
+        auto provenance = apply_fee_profile(pricing, load_fee_profile(path, adapters), groups);
+        apply_fee_defaults(pricing, provenance, volume);
+        Json rows = Json::object();
+        for (const auto &[venue, taker] : pricing.venue_fee_bps) {
+            Json row = {{"taker_bps", taker},
+                        {"maker_bps", pricing.venue_maker_fee_bps.contains(venue)
+                                          ? Json(pricing.venue_maker_fee_bps.at(venue))
+                                          : Json(nullptr)},
+                        {"fee_currency", pricing.venue_fee_currency.contains(venue)
+                                             ? Json(pricing.venue_fee_currency.at(venue))
+                                             : Json("quote")},
+                        {"origin", provenance.at("venue_sources").value(venue, Json("default"))}};
+            if (provenance.contains("default_sources") && provenance.at("default_sources").contains(venue))
+                for (const auto &[key, value] : provenance.at("default_sources").at(venue).items())
+                    row[key] = value;
+            rows[venue] = std::move(row);
+        }
+        const Json table = {{"schema_version", 1},
+                            {"profile_path", provenance.at("profile_path")},
+                            {"volume", volume},
+                            {"venues", std::move(rows)}};
+        if (v.contains("--json")) {
+            std::cout << table.dump() << "\n";
+        } else {
+            std::cout << "Venue\tTaker\tMaker\tCurrency\tSource\tTier volume\n";
+            for (const auto &[venue, row] : table.at("venues").items())
+                std::cout << venue << "\t" << row.at("taker_bps").get<string>() << "\t"
+                          << (row.at("maker_bps").is_null() ? "-" : row.at("maker_bps").get<string>()) << "\t"
+                          << row.at("fee_currency").get<string>() << "\t" << row.at("origin").get<string>() << "\t"
+                          << (row.contains("tier_min_volume") ? row.at("tier_min_volume").get<string>() : "-")
+                          << "\n";
         }
         return 0;
     }
