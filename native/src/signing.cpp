@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdio>
 #include <ctime>
+#include <random>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <stdexcept>
@@ -76,6 +77,54 @@ string mexc_signed_query(const ApiKey &key, const string &base_query, Millis tim
 
 std::vector<string> mexc_headers(const ApiKey &key) {
     return {"X-MEXC-APIKEY: " + key.api_key};
+}
+
+std::vector<string> upbit_headers(const ApiKey &key, const string &nonce, const string &query_hash) {
+    const auto encoded = [](const string &raw) {
+        std::array<unsigned char, 4 * ((EVP_MAX_MD_SIZE + 2) / 3) + 1> buffer{};
+        const int written = EVP_EncodeBlock(buffer.data(), reinterpret_cast<const unsigned char *>(raw.data()),
+                                           static_cast<int>(raw.size()));
+        string text(reinterpret_cast<const char *>(buffer.data()), static_cast<std::size_t>(written));
+        for (auto &c : text) {
+            if (c == '+')
+                c = '-';
+            else if (c == '/')
+                c = '_';
+        }
+        while (!text.empty() && text.back() == '=')
+            text.pop_back();
+        return text;
+    };
+    const auto header = encoded(Json{{"alg", "HS512"}, {"typ", "JWT"}}.dump());
+    Json payload = {{"access_key", key.api_key}, {"nonce", nonce}};
+    if (!query_hash.empty()) {
+        payload["query_hash"] = query_hash;
+        payload["query_hash_alg"] = "SHA512";
+    }
+    const auto body = encoded(payload.dump());
+    const auto signing_input = header + "." + body;
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int length = 0;
+    if (!HMAC(EVP_sha512(), key.api_secret.data(), static_cast<int>(key.api_secret.size()),
+              reinterpret_cast<const unsigned char *>(signing_input.data()), signing_input.size(), digest,
+              &length))
+        throw std::runtime_error("cannot sign request");
+    const auto signature = encoded(string(reinterpret_cast<const char *>(digest), length));
+    return {"Authorization: Bearer " + signing_input + "." + signature};
+}
+
+string uuid() {
+    static constexpr char digits[] = "0123456789abcdef";
+    std::random_device device;
+    std::mt19937_64 engine((static_cast<std::uint64_t>(device()) << 32) ^ device());
+    string id = "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx";
+    for (auto &c : id) {
+        if (c == 'x')
+            c = digits[engine() % 16];
+        else if (c == 'y')
+            c = "89ab"[engine() % 4];
+    }
+    return id;
 }
 
 } // namespace arb

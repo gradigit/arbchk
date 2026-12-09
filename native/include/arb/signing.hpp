@@ -19,4 +19,10 @@ std::vector<string> okx_headers(const ApiKey &key, Millis timestamp, const strin
 string mexc_signed_query(const ApiKey &key, const string &base_query, Millis timestamp,
                          const string &recv_window = "5000");
 std::vector<string> mexc_headers(const ApiKey &key);
+
+// Upbit: JWT HS512 over {access_key, nonce[, query_hash SHA512]}, Bearer header.
+std::vector<string> upbit_headers(const ApiKey &key, const string &nonce, const string &query_hash = {});
+
+// A random UUID v4 for request nonces.
+string uuid();
 } // namespace arb

@@ -309,6 +309,8 @@ string endpoint(const string &venue, const string &asset) {
         return "https://www.okx.com/api/v5/asset/currencies";
     if (venue == "mexc")
         return "https://api.mexc.com/api/v3/capital/config/getall";
+    if (venue == "upbit")
+        return "https://api.upbit.com/v1/status/wallet";
     if (venue == "binance")
         return "https://www.binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll";
     return extra_public_funding_url(venue, asset);
@@ -559,6 +561,14 @@ void read_flags(Json &result, const string &venue, const string &asset, const Js
             entry["withdrawal_minimum"] = minimum(field(network, "withdrawMin"));
             result["networks"].push_back(std::move(entry));
         }
+    } else if (venue == "upbit") {
+        require(body.is_array(), "invalid Upbit wallet status list");
+        row = matching(body, "currency", asset);
+        if (!row)
+            return;
+        result["status"] = "reported";
+        result["component_status"] = text(field(*row, "wallet_state"));
+        result["blockchain_status"] = text(field(*row, "block_state"));
     } else if (venue == "coinbase") {
         require(body.is_array(), "invalid Coinbase currency list");
         row = matching(body, "id", asset);
@@ -697,7 +707,7 @@ Json funding(const Get &get, const string &venue, const string &asset) {
         return result;
     }
     Response response;
-    if (venue == "bybit" || venue == "okx" || venue == "mexc") {
+    if (venue == "bybit" || venue == "okx" || venue == "mexc" || venue == "upbit") {
         const auto keys = load_api_keys();
         const auto found = keys.find(venue);
         if (found == keys.end()) {
@@ -713,9 +723,11 @@ Json funding(const Get &get, const string &venue, const string &asset) {
             response = get.headers(url, bybit_headers(found->second, "", now_ms()));
         } else if (venue == "okx") {
             response = get.headers(url, okx_headers(found->second, now_ms(), "/api/v5/asset/currencies"));
-        } else {
+        } else if (venue == "mexc") {
             response = get.headers(url + "?" + mexc_signed_query(found->second, "", now_ms()),
                                    mexc_headers(found->second));
+        } else {
+            response = get.headers(url, upbit_headers(found->second, uuid()));
         }
     } else {
         response = get(url);

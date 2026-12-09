@@ -34,4 +34,16 @@ void test_signing() {
             "mexc signature changed");
     require(mexc_headers(ApiKey{"key", "secret", ""}) == std::vector<string>{"X-MEXC-APIKEY: key"},
             "mexc header changed");
+    // Upbit: JWT HS512, independently computed for the fixed nonce.
+    const auto upbit = upbit_headers(ApiKey{"key", "secret", ""}, "b2f1e3f8-2dc1-4d6f-a838-c74c49b0e39a");
+    require(upbit.size() == 1 &&
+                upbit[0] == "Authorization: Bearer "
+                            "eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9.eyJhY2Nlc3Nfa2V5Ijoia2V5Iiwibm9uY2UiOiJiMmYxZTNmOC0yZ"
+                            "GMxLTRkNmYtYTgzOC1jNzRjNDliMGUzOWEifQ.nlBxvjOcrrH-4aJSluB5avL7rgEDWZkr4-IZGufYxJmXlgmpwcQjVv0a"
+                            "KVq_Yck7H3oueVGlVFsbDZ2bRdvYZQ",
+            "upbit jwt changed");
+    const auto nonce = uuid();
+    require(nonce.size() == 36 && nonce[8] == '-' && nonce[13] == '-' && nonce[18] == '-' && nonce[23] == '-' &&
+                nonce != uuid(),
+            "uuid changed");
 }
