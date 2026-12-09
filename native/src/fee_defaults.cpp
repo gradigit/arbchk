@@ -18,6 +18,10 @@ const std::map<string, FeeDefault> &default_fees() {
         {"coinone", {"25", "25", "https://coinone.co.kr/support/fee-guide", "2026-12-09"}},
         {"bitfinex", {"0", "0", "https://www.bitfinex.com/fees/", "2026-12-09"}},
         {"kucoin", {"10", "10", "https://www.kucoin.com/vip/privilege/fee", "2026-12-09"}},
+        {"upbit", {"5", "5", "https://support.upbit.com/hc/ko/articles/900006143046", "2026-12-09"}},
+        {"mexc", {"5", "0", "https://www.mexc.com/fee", "2026-12-09"}},
+        {"htx", {"20", "20", "https://www.htx.com/fee", "2026-12-09"}},
+        {"bitget", {"10", "10", "https://www.bitget.com/support/articles/12560603820584", "2026-12-09"}},
     };
     return table;
 }
