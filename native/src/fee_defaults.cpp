@@ -34,6 +34,10 @@ const std::map<string, FeeDefault> &table() {
         {"bitbank", {"10", "0", "https://bitbank.cc/guide/fee", "2026-12-09", {}}},
         {"gmocoin", {"5", "-0.01", "https://support.coin.z.com/hc/ja/articles/360001782187", "2026-12-09", {}}},
         {"btcmarkets", {"85", "85", "https://www.btcmarkets.net/fees", "2026-12-09", {}}},
+        {"gemini", {"120", "60", "https://www.gemini.com/fees/activetrader-fee-schedule", "2026-12-09", {}}},
+        {"gate", {"10", "10", "https://www.gate.io/en/fee", "2026-12-09", {}}},
+        {"valr", {"35", "18", "https://support.valr.com/hc/en-us/articles/360015777451", "2026-12-09", {}}},
+        {"independentreserve", {"50", "50", "https://www.independentreserve.com/fees", "2026-12-09", {}}},
     };
     return values;
 }
