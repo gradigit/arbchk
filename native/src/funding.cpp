@@ -1,4 +1,6 @@
 #include "arb/transfer.hpp"
+#include "arb/keys.hpp"
+#include "arb/signing.hpp"
 
 #include <algorithm>
 #include <array>
@@ -301,6 +303,8 @@ string endpoint(const string &venue, const string &asset) {
         return "https://whitebit.com/api/v4/public/assets";
     if (venue == "coinbase")
         return "https://api.exchange.coinbase.com/currencies";
+    if (venue == "bybit")
+        return "https://api.bybit.com/v5/asset/coin-info";
     if (venue == "binance")
         return "https://www.binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll";
     return extra_public_funding_url(venue, asset);
@@ -497,6 +501,24 @@ void read_flags(Json &result, const string &venue, const string &asset, const Js
             entry["withdrawal_minimum"] = minimum(field(network, "minWithdrawAmount"));
             result["networks"].push_back(std::move(entry));
         }
+    } else if (venue == "bybit") {
+        require(field(body, "retCode") == 0, "Bybit currency request failed");
+        const auto &rows = body.at("result").at("rows");
+        require(rows.is_array(), "invalid Bybit currency list");
+        row = matching(rows, "coin", asset);
+        if (!row)
+            return;
+        result["status"] = "reported";
+        for (const auto &network : field(*row, "chains")) {
+            Json entry{{"network", text(field(network, "chain"))},
+                       {"deposit", enum_flag(field(network, "chainDeposit"), "1", "0")},
+                       {"withdrawal", enum_flag(field(network, "chainWithdraw"), "1", "0")}};
+            const auto &address = field(network, "contractAddress");
+            if (address.is_string() && !address.get_ref<const string &>().empty())
+                entry["contract_address"] = address;
+            fixed_fee(entry, field(network, "withdrawFee"));
+            result["networks"].push_back(std::move(entry));
+        }
     } else if (venue == "coinbase") {
         require(body.is_array(), "invalid Coinbase currency list");
         row = matching(body, "id", asset);
@@ -634,7 +656,21 @@ Json funding(const Get &get, const string &venue, const string &asset) {
         }
         return result;
     }
-    const auto response = get(url);
+    Response response;
+    if (venue == "bybit") {
+        const auto keys = load_api_keys();
+        const auto found = keys.find("bybit");
+        if (found == keys.end()) {
+            result["status"] = "private";
+            result["documentation"] = "https://bybit-exchange.github.io/docs/v5/asset/coin-info";
+            return result;
+        }
+        if (!get.headers)
+            throw std::runtime_error("transport cannot send signed headers");
+        response = get.headers(url, bybit_headers(found->second, "", now_ms()));
+    } else {
+        response = get(url);
+    }
     result["source"] = url;
     const auto doc = public_docs().find(venue);
     result["documentation"] = doc == public_docs().end() ? extra_public_funding_docs(venue) : doc->second;

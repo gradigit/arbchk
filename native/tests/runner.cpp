@@ -52,6 +52,7 @@ void test_tui_screener();
 void test_schema();
 void test_fee_defaults();
 void test_keys();
+void test_signing();
 void test_wire();
 void test_wire_korea_ab();
 void test_wire_korea_cd();
@@ -94,6 +95,7 @@ int main(int argc, char **argv) {
         {"schema", test_schema},
         {"fee_defaults", test_fee_defaults},
         {"keys", test_keys},
+        {"signing", test_signing},
         {"wire", test_wire},
         {"wire_korea_ab", test_wire_korea_ab},
         {"wire_korea_cd", test_wire_korea_cd},

@@ -557,7 +557,7 @@ class Client {
         }
     }
 
-    Response request(const string &url, const string *payload) {
+    Response request(const string &url, const string *payload, const std::vector<string> *extra = nullptr) {
         const auto origin = detail::origin_key(url);
         std::lock_guard lock(mutex);
         const auto deadline = std::min(session_deadline, steady_clock::now() + seconds(timeout));
@@ -571,6 +571,9 @@ class Client {
             headers.add("Accept: application/json");
             if (payload)
                 headers.add("Content-Type: application/json");
+            if (extra)
+                for (const auto &line : *extra)
+                    headers.add(line);
             if (url.starts_with("https://api.gateio.ws/"))
                 headers.add("X-Gate-Size-Decimal: 1");
             if (payload && url.starts_with("https://openapi.lbank.com/api/v3/market/")) {
@@ -644,6 +647,9 @@ Get bind_client(std::shared_ptr<Client> client) {
     get.post = [client](const string &url, const Json &payload) {
         auto encoded = payload.dump();
         return client->request(url, &encoded);
+    };
+    get.headers = [client](const string &url, const std::vector<string> &lines) {
+        return client->request(url, nullptr, &lines);
     };
     return get;
 }
