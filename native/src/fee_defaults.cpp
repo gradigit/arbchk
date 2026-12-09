@@ -11,6 +11,9 @@ const std::map<string, FeeDefault> &default_fees() {
         {"okx", {"10", "8", "https://www.okx.com/en-us/fees", "2026-12-09"}},
         {"bybit", {"10", "10", "https://www.bybit.com/en/fee/spot", "2026-12-09"}},
         {"bitstamp", {"40", "30", "https://www.bitstamp.net/fee-schedule/", "2026-12-09"}},
+        {"kraken", {"80", "40", "https://www.kraken.com/pro/fees", "2026-12-09"}},
+        {"bithumb", {"25", "25", "https://www.bithumb.com/react/info/fee/trade", "2026-12-09"}},
+        {"bitflyer", {"10", "10", "https://bitflyer.com/en/commission", "2026-12-09"}},
     };
     return table;
 }
