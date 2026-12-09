@@ -311,6 +311,8 @@ string endpoint(const string &venue, const string &asset) {
         return "https://api.mexc.com/api/v3/capital/config/getall";
     if (venue == "upbit")
         return "https://api.upbit.com/v1/status/wallet";
+    if (venue == "cryptocom")
+        return "https://api.crypto.com/exchange/v1/private/get-currency-networks";
     if (venue == "binance")
         return "https://www.binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll";
     return extra_public_funding_url(venue, asset);
@@ -561,6 +563,22 @@ void read_flags(Json &result, const string &venue, const string &asset, const Js
             entry["withdrawal_minimum"] = minimum(field(network, "withdrawMin"));
             result["networks"].push_back(std::move(entry));
         }
+    } else if (venue == "cryptocom") {
+        require(field(body, "code") == 0, "Crypto.com currency request failed");
+        const auto &map = field(body, "result").at("currency_map");
+        const auto found = map.find(asset);
+        if (found == map.end())
+            return;
+        result["status"] = "reported";
+        for (const auto &network : field(*found, "network_list")) {
+            Json entry{{"network", text(field(network, "network_id"))},
+                       {"deposit", field(network, "deposit_enabled")},
+                       {"withdrawal", field(network, "withdraw_enabled")},
+                       {"confirmations", field(network, "confirmation_required")}};
+            fixed_fee(entry, field(network, "withdrawal_fee"));
+            entry["withdrawal_minimum"] = minimum(field(network, "min_withdrawal_amount"));
+            result["networks"].push_back(std::move(entry));
+        }
     } else if (venue == "upbit") {
         require(body.is_array(), "invalid Upbit wallet status list");
         row = matching(body, "currency", asset);
@@ -707,7 +725,8 @@ Json funding(const Get &get, const string &venue, const string &asset) {
         return result;
     }
     Response response;
-    if (venue == "bybit" || venue == "okx" || venue == "mexc" || venue == "upbit") {
+    if (venue == "bybit" || venue == "okx" || venue == "mexc" || venue == "upbit" ||
+        venue == "cryptocom") {
         const auto keys = load_api_keys();
         const auto found = keys.find(venue);
         if (found == keys.end()) {
@@ -726,8 +745,13 @@ Json funding(const Get &get, const string &venue, const string &asset) {
         } else if (venue == "mexc") {
             response = get.headers(url + "?" + mexc_signed_query(found->second, "", now_ms()),
                                    mexc_headers(found->second));
-        } else {
+        } else if (venue == "upbit") {
             response = get.headers(url, upbit_headers(found->second, uuid()));
+        } else {
+            if (!get.post)
+                throw std::runtime_error("transport cannot send a signed request body");
+            response = get.post(url, cryptocom_request(found->second, "private/get-currency-networks", 1,
+                                                       Json::object(), now_ms()));
         }
     } else {
         response = get(url);
