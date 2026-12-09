@@ -127,4 +127,62 @@ string uuid() {
     return id;
 }
 
+namespace {
+string base64url_decode(const string &text) {
+    string padded = text;
+    for (auto &c : padded) {
+        if (c == '-')
+            c = '+';
+        else if (c == '_')
+            c = '/';
+    }
+    while (padded.size() % 4)
+        padded += '=';
+    std::vector<unsigned char> decoded(padded.size());
+    const int written = EVP_DecodeBlock(decoded.data(), reinterpret_cast<const unsigned char *>(padded.data()),
+                                       static_cast<int>(padded.size()));
+    if (written < 0)
+        throw std::invalid_argument("invalid base64url secret");
+    auto length = static_cast<std::size_t>(written);
+    for (auto it = padded.rbegin(); it != padded.rend() && *it == '='; ++it)
+        --length;
+    return string(reinterpret_cast<const char *>(decoded.data()), length);
+}
+
+string flatten(const Json &node) {
+    if (node.is_object()) {
+        string text;
+        for (const auto &[key, value] : node.items()) // nlohmann orders object keys
+            text += key + flatten(value);
+        return text;
+    }
+    if (node.is_array()) {
+        string text;
+        for (const auto &item : node)
+            text += flatten(item);
+        return text;
+    }
+    return node.is_string() ? node.get<string>() : node.dump();
+}
+} // namespace
+
+Json cryptocom_request(const ApiKey &key, const string &method, std::uint64_t id, const Json &params,
+                       Millis nonce) {
+    const auto payload = method + std::to_string(id) + key.api_key + flatten(params) + std::to_string(nonce);
+    return {{"id", id},
+            {"method", method},
+            {"api_key", key.api_key},
+            {"params", params},
+            {"nonce", nonce},
+            {"sig", hex_hmac_sha256(key.api_secret, payload)}};
+}
+
+std::vector<string> phemex_headers(const ApiKey &key, const string &path, const string &query,
+                                   const string &body, Millis expiry_seconds) {
+    const auto secret = base64url_decode(key.api_secret);
+    const auto signature = hex_hmac_sha256(secret, path + query + std::to_string(expiry_seconds) + body);
+    return {"x-phemex-access-token: " + key.api_key, "x-phemex-request-expiry: " + std::to_string(expiry_seconds),
+            "x-phemex-request-signature: " + signature};
+}
+
 } // namespace arb

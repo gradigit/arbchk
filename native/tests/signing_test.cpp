@@ -46,4 +46,17 @@ void test_signing() {
     require(nonce.size() == 36 && nonce[8] == '-' && nonce[13] == '-' && nonce[18] == '-' && nonce[23] == '-' &&
                 nonce != uuid(),
             "uuid changed");
+    // Crypto.com: hex HMAC-SHA256 over method + id + api_key + flat params + nonce.
+    const auto request = cryptocom_request(ApiKey{"key", "secret", ""}, "private/get-currency-networks", 1,
+                                           Json::object(), 1700000000000);
+    require(request.at("sig") == "41afeced8f42f73077fa1c899c6ceef60c4b363dc23b9c35b9cdf4d709316af1" &&
+                request.at("api_key") == "key" && request.at("nonce") == 1700000000000,
+            "cryptocom signature changed");
+    // Phemex: HMAC over path + query + expiry, keyed with the base64url-decoded secret.
+    const auto phemex = phemex_headers(ApiKey{"key", "c2VjcmV0", ""}, "/accounts/accountPositions", "currency=BTC", "",
+                                      1575735514);
+    require(phemex.size() == 3 &&
+                phemex[2] == "x-phemex-request-signature: "
+                             "f5e41a7c4437e224ab95b114bc60a0d7b6ca9a2e1ed06ca23a1f905968280125",
+            "phemex signature changed");
 }

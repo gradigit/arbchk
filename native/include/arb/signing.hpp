@@ -25,4 +25,14 @@ std::vector<string> upbit_headers(const ApiKey &key, const string &nonce, const 
 
 // A random UUID v4 for request nonces.
 string uuid();
+
+// Crypto.com Exchange v1: POST envelope {id, method, api_key, params, nonce, sig}
+// where sig is hex HMAC-SHA256 over method + id + api_key + flattened params + nonce.
+Json cryptocom_request(const ApiKey &key, const string &method, std::uint64_t id, const Json &params,
+                       Millis nonce);
+
+// Phemex: HMAC-SHA256 over path + query + expiry + body, keyed with the
+// base64url-decoded secret.
+std::vector<string> phemex_headers(const ApiKey &key, const string &path, const string &query,
+                                   const string &body, Millis expiry_seconds);
 } // namespace arb
