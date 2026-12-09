@@ -99,7 +99,7 @@ Routes saves the full snapshot and missing evidence locally, then prints a bound
 JSON result. --quote filters native asset markets and --venue-quote ID=QUOTE
 overrides the asset market on one venue. --report-quote names the
 comparison currency. Routes defaults to six market books per venue and no tape.
-Fees must be supplied to estimate a fee-adjusted edge.
+Fees default to verified base-tier rates where a venue publishes them; supply your tier to override.
 Routes and screen start with Binance, OKX, Bybit, Kraken, Coinbase and Bitstamp.
 Screen compares up to eight independent spot snapshots with the same budget.
 Trade prioritizes spend within the budget, then ranks assets by that plan's P&L.
