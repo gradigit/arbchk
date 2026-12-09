@@ -36,4 +36,24 @@ void test_fee_defaults() {
     Json third = {{"venue_sources", Json::object()}};
     apply_fee_defaults(global, third);
     require(global.venue_fee_bps.empty(), "defaults applied despite a global fee");
+    PricingOptions tiered;
+    Json tiered_report = {{"venue_sources", Json::object()}};
+    apply_fee_defaults(tiered, tiered_report, "10000");
+    require(tiered.venue_fee_bps.at("kraken") == "38" && tiered.venue_maker_fee_bps.at("kraken") == "22" &&
+                tiered_report.at("default_sources").at("kraken").at("tier_min_volume") == "10000",
+            "volume tier selection changed");
+    PricingOptions top;
+    Json top_report = {{"venue_sources", Json::object()}};
+    apply_fee_defaults(top, top_report, "1000000000");
+    require(top.venue_fee_bps.at("kraken") == "5" && top.venue_maker_fee_bps.at("kraken") == "0",
+            "the highest volume tier changed");
+    bool negative = false;
+    try {
+        PricingOptions bad;
+        Json bad_report = {{"venue_sources", Json::object()}};
+        apply_fee_defaults(bad, bad_report, "-1");
+    } catch (const std::invalid_argument &) {
+        negative = true;
+    }
+    require(negative, "a negative volume was accepted");
 }

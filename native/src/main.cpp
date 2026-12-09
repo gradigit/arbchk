@@ -65,6 +65,7 @@ Scan options
   --maker-fee-bps DECIMAL   Maker fee per leg; negative is a rebate
   --venue-maker-fee ID=BPS Per-adapter maker override; repeatable
   --fee-currency ID=base|quote  Charge the fee in this asset; repeatable
+  --volume DECIMAL         30-day quote volume used to pick a fee tier
   --venue-fee ID=BPS        Per-adapter override; repeatable
   --fee-profile FILE        Spot taker rates, default from the arbchk/fees.json config file
   --identity-file FILE      Venue -> native market ID -> base_identity, quote_identity
@@ -497,7 +498,7 @@ int run(int argc, char **argv) {
     }
     std::set<string> options = {"--json",     "--preset",      "--venues",        "--allowlist",
                                 "--size",     "--fee-bps",     "--venue-fee",     "--max-age",
-                                "--maker",    "--maker-fee-bps", "--venue-maker-fee", "--fee-currency",
+                                "--maker",    "--maker-fee-bps", "--venue-maker-fee", "--fee-currency", "--volume",
                                 "--max-skew", "--max-markets", "--tape",          "--no-transfers",
                                 "--timeout",  "--jobs",        "--identity-file", "--require-identity"};
     if (cmd == "premium") {
@@ -786,7 +787,10 @@ int run(int argc, char **argv) {
         if (v.contains("--fee-profile"))
             path = value(v, "--fee-profile", "");
         auto provenance = apply_fee_profile(opts.pricing, load_fee_profile(path, adapters));
-        apply_fee_defaults(opts.pricing, provenance);
+        const string volume = value(v, "--volume", "0");
+        if (parse_decimal(volume) < 0)
+            throw std::invalid_argument("--volume must be nonnegative");
+        apply_fee_defaults(opts.pricing, provenance, volume);
         opts.fee_provenance = std::move(provenance);
     }
     if (carry_input) {
