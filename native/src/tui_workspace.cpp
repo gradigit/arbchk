@@ -637,9 +637,18 @@ bool WorkspaceEditor::input(TuiInput input) {
     if (input.key == TuiKey::save)
         return true;
     if (input.key == TuiKey::tab || input.key == TuiKey::backtab) {
-        page_ = static_cast<Page>((static_cast<int>(page_) + (input.key == TuiKey::tab ? 1 : 4)) % 5);
+        page_ = static_cast<Page>((static_cast<int>(page_) + (input.key == TuiKey::tab ? 1 : 5)) % 6);
         cursor_ = 0;
         moved_ = false;
+        if (page_ == Page::keys && !keys_loaded_) {
+            try {
+                keys_ = load_api_keys();
+                key_status_ = std::to_string(keys_.size()) + " configured";
+            } catch (const std::exception &error) {
+                error_ = error.what();
+            }
+            keys_loaded_ = true;
+        }
         return false;
     }
     const bool text_edit =
@@ -652,6 +661,7 @@ bool WorkspaceEditor::input(TuiInput input) {
                        : page_ == Page::venues  ? venues.size()
                        : page_ == Page::quotes  ? draft_.venues.size() + draft_.route_venues.size() + 2
                        : page_ == Page::size    ? static_cast<size_t>(size_rows)
+                       : page_ == Page::keys    ? 6
                                                 : 0;
     cursor_ = count ? std::min(cursor_, count - 1) : 0;
     if (count && (input.key == TuiKey::up || input.key == TuiKey::down)) {
@@ -667,6 +677,33 @@ bool WorkspaceEditor::input(TuiInput input) {
             toggle(venues[cursor_]);
         if (page_ == Page::size && cursor_ == capacity_scope)
             draft_.korea_overseas = !draft_.korea_overseas;
+        if (page_ == Page::keys) {
+            const auto &venue = key_entry_[0];
+            if (cursor_ == 4) {
+                if (venue.empty() || key_entry_[1].empty() || key_entry_[2].empty()) {
+                    error_ = "Enter a venue, API key and secret";
+                } else {
+                    keys_[venue] = {key_entry_[1], key_entry_[2], key_entry_[3]};
+                    try {
+                        save_api_keys(keys_);
+                        key_status_ = "Saved " + venue;
+                    } catch (const std::exception &error) {
+                        error_ = error.what();
+                    }
+                }
+            } else if (cursor_ == 5) {
+                if (!keys_.erase(venue)) {
+                    key_status_ = "No key for " + venue;
+                } else {
+                    try {
+                        save_api_keys(keys_);
+                        key_status_ = "Removed " + venue;
+                    } catch (const std::exception &error) {
+                        error_ = error.what();
+                    }
+                }
+            }
+        }
     } else if (input.key == TuiKey::add && (page_ == Page::watchlist || (page_ == Page::symbols && count))) {
         const auto &symbol = page_ == Page::watchlist          ? draft_.asset
                              : cursor_ == results_.rows.size() ? symbol_search_
@@ -679,6 +716,19 @@ bool WorkspaceEditor::input(TuiInput input) {
         }
     } else if (page_ == Page::watchlist && count && input.key == TuiKey::cancel) {
         draft_.watchlist.erase(draft_.watchlist.begin() + static_cast<std::ptrdiff_t>(cursor_));
+    } else if (page_ == Page::keys && text_edit) {
+        error_.clear();
+        if (cursor_ < 4) {
+            auto &field = key_entry_[cursor_];
+            if (input.key == TuiKey::backspace)
+                tui_backspace(field);
+            else if (input.key == TuiKey::clear)
+                field.clear();
+            else
+                tui_append_byte(field, input.byte, cursor_ == 0 ? 64 : 256);
+            if (cursor_ == 0)
+                field = lower(std::move(field));
+        }
     } else if (page_ != Page::watchlist && !(page_ == Page::size && cursor_ == capacity_scope) && text_edit) {
         error_.clear();
         const bool target = page_ == Page::size && cursor_ == route_target;
@@ -715,7 +765,8 @@ std::vector<string> WorkspaceEditor::render(int columns, int height, bool color)
         return {tui_text("Esc discard   Resize for workspace", columns)};
     const bool wide = columns >= 72 && height >= 15;
     const bool compact_keys = columns < 65;
-    constexpr std::array<std::string_view, 5> names{"Watchlist", "Symbols", "Venues", "Quotes", "Size"};
+    constexpr std::array<std::string_view, 6> names{"Watchlist", "Symbols", "Venues", "Quotes", "Size",
+                                                    "Keys"};
     const auto page_index = static_cast<size_t>(page_);
     const bool target_will_clear = target_currency_ != draft_.report_quote && draft_.budget &&
                                    !draft_.budget->empty();
@@ -815,9 +866,10 @@ std::vector<string> WorkspaceEditor::render(int columns, int height, bool color)
         const auto eligible = [&](const Summary &item) {
             return item.differs() && !(clear_warning && item.label == "Route target");
         };
-        constexpr std::array<std::array<std::string_view, 3>, 5> relevant{{
+        constexpr std::array<std::array<std::string_view, 3>, 6> relevant{{
             {"Watchlist", "Asset", ""}, {"Asset", "", ""}, {"Live venues", "Snapshot only", ""},
             {"Reporting", "Common quote", "Quote overrides"}, {"Base size", "Route target", "Capacity scope"},
+            {"", "", ""},
         }};
         auto edit = std::find_if(summary.begin(), summary.end(), eligible);
         for (const auto label : relevant[page_index]) {
@@ -948,6 +1000,12 @@ std::vector<string> WorkspaceEditor::render(int columns, int height, bool color)
         compact_action = "↑↓ fields  " + string(cursor_ == base_size ? "Base size" : "Target") + "  ^U clear";
         break;
     }
+    case Page::keys:
+        count = 6;
+        body("Read-only keys: " + api_key_path().string(), FormInk::text);
+        action = "↑↓ field   Enter save or remove   Type to edit";
+        compact_action = "↑↓ field  Enter save";
+        break;
     }
 
     const auto visible = static_cast<size_t>(std::max(1, list_end - line));
@@ -1003,6 +1061,25 @@ std::vector<string> WorkspaceEditor::render(int columns, int height, bool color)
             else
                 field(i, "Capacity scope", draft_.korea_overseas ? (wide ? "Korea ↔ overseas" : "KR ↔ overseas")
                                                                : "All selected");
+        } else if (page_ == Page::keys) {
+            const auto masked = [](const string &value) {
+                if (value.empty())
+                    return string{};
+                const auto keep = value.size() <= 4 ? 0 : value.size() - 4;
+                return string(value.size() - keep, '*') + value.substr(keep);
+            };
+            if (i == 0)
+                field(i, "Venue", key_entry_[0], true);
+            else if (i == 1)
+                field(i, "API key", masked(key_entry_[1]), true);
+            else if (i == 2)
+                field(i, "API secret", masked(key_entry_[2]), true);
+            else if (i == 3)
+                field(i, "Passphrase", masked(key_entry_[3]), true);
+            else if (i == 4)
+                field(i, "Save key", key_status_);
+            else
+                field(i, "Remove key", std::to_string(keys_.size()) + " configured");
         } else if (page_ == Page::quotes) {
             if (!i)
                 field(i, "Common quote", draft_.quote, true);

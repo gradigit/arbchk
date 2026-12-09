@@ -90,4 +90,10 @@ void test_keys() {
         refused = true;
     }
     require(refused, "an incomplete key entry was accepted");
+
+    save_api_keys({{"bybit", {"k1", "s1", ""}}});
+    struct stat saved {};
+    require(::stat((scratch.path / "arbchk/keys.json").c_str(), &saved) == 0 && (saved.st_mode & 0777) == 0600,
+            "saved key file is not 0600");
+    require(load_api_keys().at("bybit").api_key == "k1", "saved key did not reload");
 }

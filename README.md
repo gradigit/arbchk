@@ -55,7 +55,7 @@ env ARBCHK_MARKET_DATA=1 ./build/arb-check screen BTC,ETH --venues kraken,coinba
 | In the terminal | Key |
 | --- | --- |
 | Search symbols and change focus | **/** and **j/k** |
-| Edit and save venue, watchlist, size and fee settings | **w**, then **Ctrl+S** |
+| Edit and save venue, watchlist, size, fee settings and read-only API keys | **w**, then **Ctrl+S** |
 | Compare the watchlist and inspect a decision | **s**, then **Enter** |
 | Filter positive or full-size results | **p** or **f** in the screener |
 | Inspect routes and capacity | **r**, then **b** |

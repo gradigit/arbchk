@@ -20,6 +20,7 @@ fs::path key_path() {
     throw std::runtime_error("no configuration directory for API keys");
 }
 
+
 bool valid_venue(const string &venue) {
     return !venue.empty() && venue.size() <= 64 &&
            venue.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") == string::npos;
@@ -61,6 +62,10 @@ string read_file(const fs::path &path) {
 }
 } // namespace
 
+fs::path api_key_path() {
+    return key_path();
+}
+
 std::map<string, ApiKey> load_api_keys() {
     const auto path = key_path();
     const auto data = read_file(path);
@@ -93,8 +98,48 @@ std::map<string, ApiKey> load_api_keys() {
     return keys;
 }
 
-Json describe_api_keys() {
-    const auto keys = load_api_keys();
+void save_api_keys(const std::map<string, ApiKey> &keys) {
+    const auto path = key_path();
+    std::error_code error;
+    fs::create_directories(path.parent_path(), error);
+    if (error)
+        throw std::runtime_error("cannot create API key directory: " + path.parent_path().string());
+    fs::permissions(path.parent_path(), fs::perms::owner_all, fs::perm_options::replace, error);
+    Json document = Json::object();
+    for (const auto &[venue, key] : keys) {
+        Json entry = {{"api_key", key.api_key}, {"api_secret", key.api_secret}};
+        if (!key.passphrase.empty())
+            entry["passphrase"] = key.passphrase;
+        document[venue] = std::move(entry);
+    }
+    auto temporary = (path.parent_path() / (path.filename().string() + ".XXXXXX")).string();
+    const int fd = ::mkstemp(temporary.data());
+    if (fd < 0)
+        throw std::runtime_error("cannot create API key file");
+    const auto payload = document.dump(2) + "\n";
+    std::size_t sent = 0;
+    while (sent < payload.size()) {
+        const auto count = ::write(fd, payload.data() + sent, payload.size() - sent);
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count <= 0) {
+            ::close(fd);
+            ::unlink(temporary.c_str());
+            throw std::runtime_error("cannot write API key file");
+        }
+        sent += static_cast<std::size_t>(count);
+    }
+    if (::fchmod(fd, 0600) < 0 || ::fsync(fd) < 0 || ::close(fd) < 0) {
+        ::unlink(temporary.c_str());
+        throw std::runtime_error("cannot sync API key file");
+    }
+    if (::rename(temporary.c_str(), path.c_str()) < 0) {
+        ::unlink(temporary.c_str());
+        throw std::runtime_error("cannot install API key file: " + path.string());
+    }
+}
+
+Json describe_api_keys() {    const auto keys = load_api_keys();
     Json venues = Json::object();
     for (const auto &[venue, key] : keys) {
         const auto &id = key.api_key;
