@@ -1,0 +1,78 @@
+#include "arb/schema.hpp"
+
+#include <map>
+
+namespace arb {
+
+Json output_schema(const string &name, bool list) {
+    const Json version = {{"const", 1}};
+    const Json text = {{"type", "string"}};
+    const Json integer = {{"type", "integer"}};
+    const Json object_type = {{"type", "object"}};
+    const Json array_type = {{"type", "array"}};
+    const auto object = [](string title, Json required, Json properties) {
+        return Json{{"$schema", "https://json-schema.org/draft/2020-12/schema"},
+                    {"title", std::move(title)},
+                    {"type", "object"},
+                    {"required", std::move(required)},
+                    {"properties", std::move(properties)},
+                    {"additionalProperties", true}};
+    };
+
+    Json venue_properties = {{"id", text}, {"operator", text}, {"docs", text},
+                             {"live_book", {{"type", "boolean"}}}, {"live_tape", {{"type", "boolean"}}}};
+    venue_properties["live_depth_limit"] = {{"type", Json::array({"integer", "null"})}};
+    venue_properties["live_unavailable_reason"] = {{"type", Json::array({"string", "null"})}};
+    Json venue_item = {{"type", "object"}, {"required", Json::array({"id", "operator", "docs"})},
+                       {"properties", venue_properties}};
+    Json venues_properties = {{"schema_version", version},
+                              {"venues", {{"type", "array"}, {"items", venue_item}}}};
+
+    Json coverage_properties = {{"source", text}, {"evidence", text},
+                                {"summary", {{"type", "object"},
+                                             {"required", Json::array({"native_operators", "native_surfaces"})}}}};
+
+    Json summary_properties = {{"schema_version", version}, {"source", text}, {"format", text},
+                               {"archive", object_type}, {"coverage", object_type},
+                               {"rows", array_type}, {"truncated", {{"type", "boolean"}}}};
+
+    Json stats_properties = {{"schema_version", version}, {"source", text}, {"format", text},
+                             {"scope", object_type}, {"event_counts", object_type},
+                             {"opportunities", object_type}, {"trades", object_type},
+                             {"books", object_type}, {"volatility", object_type},
+                             {"document", object_type}};
+
+    Json replay_properties = {{"schema_version", version}, {"source", text}, {"format", text},
+                              {"as_of_ms", integer}, {"options", object_type},
+                              {"books_read", integer}, {"markets", integer},
+                              {"pricing", object_type}, {"route_research", object_type},
+                              {"premium", object_type}, {"sweep", array_type}};
+
+    const std::map<string, Json> schemas = {
+        {"venues", object("arb-check venues", Json::array({"schema_version", "venues"}),
+                          std::move(venues_properties))},
+        {"coverage", object("arb-check coverage", Json::array({"source", "evidence", "summary"}),
+                            std::move(coverage_properties))},
+        {"evidence-summary",
+         object("arb-check evidence summary", Json::array({"schema_version", "source", "format", "coverage"}),
+                std::move(summary_properties))},
+        {"evidence-stats",
+         object("arb-check evidence stats", Json::array({"schema_version", "source", "format", "scope"}),
+                std::move(stats_properties))},
+        {"evidence-replay",
+         object("arb-check evidence replay", Json::array({"schema_version", "source", "format", "as_of_ms"}),
+                std::move(replay_properties))},
+    };
+    if (list) {
+        Json names = Json::array();
+        for (const auto &[key, value] : schemas)
+            names.push_back(key);
+        return names;
+    }
+    const auto found = schemas.find(name.empty() ? "venues" : name);
+    if (found == schemas.end())
+        throw std::invalid_argument("unknown schema: " + name + " (see schema --list)");
+    return found->second;
+}
+
+} // namespace arb

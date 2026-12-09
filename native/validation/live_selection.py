@@ -43,7 +43,7 @@ def exercise(env, allowlist):
     def omissions(record):
         return {row["venue"]: row for row in record["omitted_venues"]}
 
-    venues = {row["id"]: row for row in json.loads(run("venues", "--json").stdout)}
+    venues = {row["id"]: row for row in json.loads(run("venues", "--json").stdout)["venues"]}
     coverage = json.loads(run("coverage", "--json").stdout)
     assert {s["id"] for v in coverage["venues"] for s in v["native_surfaces"]} == set(venues)
     for entity in coverage["venues"]:
@@ -96,7 +96,7 @@ def exercise(env, allowlist):
     }
     full_feed_ids = [key for key, row in venues.items() if row["live_book"] and row["live_tape"]]
     assert set(full_feed_quotes) == set(full_feed_ids), full_feed
-    assert {row["id"] for row in json.loads(run("venues", "--preset", "live", "--json").stdout)} == set(full_feed_ids)
+    assert {row["id"] for row in json.loads(run("venues", "--preset", "live", "--json").stdout)["venues"]} == set(full_feed_ids)
     assert full_feed_quotes == {venue: native_quotes.get(venue, "USDT") for venue in full_feed_ids}, full_feed
     assert not omissions(full_feed), full_feed
 

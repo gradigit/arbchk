@@ -13,8 +13,8 @@ command -v jq >/dev/null
 # Keep each operator sequential even when it has spot and multiple derivatives surfaces.
 selected=$(jq -cn --args '$ARGS.positional' "$@")
 groups=$("$bin" venues --preset all --json | jq -er --argjson ids "$selected" '
-  if (($ids - [.[] | .id])|length) > 0 then error("unknown surface") else
-    [.[] | select(.id as $id | ($ids|length) == 0 or ($ids|index($id)) != null)]
+  if (($ids - [.venues[] | .id])|length) > 0 then error("unknown surface") else
+    [.venues[] | select(.id as $id | ($ids|length) == 0 or ($ids|index($id)) != null)]
     | group_by(.operator)[] | map(.id) | join(" ") end
 ')
 

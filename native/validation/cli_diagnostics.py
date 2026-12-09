@@ -25,7 +25,7 @@ def exercise(root):
     allowlist.write_text(json.dumps(["kraken", "coinex-futures"]), encoding="utf-8")
     result = run(*allow_args)
     assert result.returncode == 0 and not result.stderr, result
-    assert {row["id"] for row in json.loads(result.stdout)} == {"kraken", "coinex-futures"}
+    assert {row["id"] for row in json.loads(result.stdout)["venues"]} == {"kraken", "coinex-futures"}
 
     allowlist.write_text("[]", encoding="utf-8")
     reject(b"allowlist must be a nonempty JSON array", *allow_args)

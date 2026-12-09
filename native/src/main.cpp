@@ -7,6 +7,7 @@
 #include "arb/mixed_capacity.hpp"
 #include "arb/observe.hpp"
 #include "arb/research_store.hpp"
+#include "arb/schema.hpp"
 #include "arb/live_output.hpp"
 #include "arb/tui.hpp"
 #include "arb/watch.hpp"
@@ -47,6 +48,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
                            [--start N] [--max-rows N] [--max-bytes N]
   arb-check evidence stats FILE [--max-bytes N] [--json]
   arb-check gaps [--asset ASSET] [--limit N] [--state-dir DIR] [--json]
+  arb-check schema [NAME] [--list]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
   arb-check live ASSET [live options]
   arb-check observe ASSET [live options]
@@ -132,7 +134,7 @@ using Values = std::map<string, std::vector<string>>;
 Values parse(int argc, char **argv, int begin, const std::set<string> &options) {
     const std::set<string> flags = {"--json", "--no-transfers", "--require-identity", "--korea-overseas",
                                     "--decision", "--positive-only", "--full-only", "--summary-only",
-                                    "--maker"};
+                                    "--maker", "--list"};
     Values out;
     for (int i = begin; i < argc; i++) {
         const string key = argv[i];
@@ -436,10 +438,16 @@ int run(int argc, char **argv) {
             rows.push_back(std::move(row));
         }
         if (v.contains("--json"))
-            std::cout << rows.dump() << "\n";
+            std::cout << Json{{"schema_version", 1}, {"venues", rows}}.dump() << "\n";
         else
             for (const auto &row : rows)
                 std::cout << row.at("id").get<string>() << "\t" << row.at("operator").get<string>() << "\n";
+        return 0;
+    }
+    if (cmd == "schema") {
+        const bool named = argc >= 3 && !string(argv[2]).starts_with("--");
+        auto v = parse(argc, argv, named ? 3 : 2, {"--json", "--list"});
+        std::cout << output_schema(named ? argv[2] : "", v.contains("--list")).dump(2) << "\n";
         return 0;
     }
     if (cmd == "coverage") {
