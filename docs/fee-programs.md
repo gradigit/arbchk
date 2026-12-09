@@ -31,6 +31,25 @@ Negative numbers are maker rebates (the venue pays you). Binance and Bybit
 rates are reviewed weekly against maker volume share; HTX and Bitget assess
 monthly; OKX assesses weekly or hourly depending on the track.
 
+## Fee grouping
+
+Exchanges rarely charge one rate per venue: they classify pairs into groups with
+different maker/taker rates. Observed during the crawl:
+
+- KuCoin Spot Class A/B/C (VIP0 10/10, 20/20, 30/30 bps), determined by the base currency.
+- OKX Spot Group 1 (top pairs), Group 2, Group 3, plus Special-Rule and Zero-Fee pairs.
+- Bitget Group A (core), Group B (high-potential), Group C (futures cold start).
+- Bybit crypto pairs vs fiat pairs (10/10 vs 15/20 bps at the base tier).
+- Binance zero-fee pairs and the BTC fee event, which do not accrue maker volume.
+- MEXC standard pairs, "0 Fees" tags and Special Rate pairs.
+- HTX Prime levels; Gate pair classes.
+
+arbchk models this through the fee profile: record each group's rates once
+(`"groups": {"A": {...}, "B": {...}}`) and select the group per adapter with
+`--fee-group ID=GROUP`. Per-pair group assignment still comes from the venue
+(its catalog or fee API), which the adapters do not yet carry; until then a
+group selection applies to the whole adapter.
+
 ## How to use these
 
 1. Put your own effective rates in the fee profile, for example

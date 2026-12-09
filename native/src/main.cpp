@@ -68,6 +68,7 @@ Scan options
   --volume DECIMAL         30-day quote volume used to pick a fee tier
   --venue-fee ID=BPS        Per-adapter override; repeatable
   --fee-profile FILE        Spot taker rates, default from the arbchk/fees.json config file
+  --fee-group ID=GROUP      Select a profile fee group for an adapter; repeatable
   --identity-file FILE      Venue -> native market ID -> base_identity, quote_identity
   --require-identity        Compare only matching identity pins for both currencies
   --max-age SECONDS         Upper bound on book age (default 15)
@@ -144,7 +145,7 @@ Values parse(int argc, char **argv, int begin, const std::set<string> &options) 
         if (!options.contains(key))
             throw std::invalid_argument("unexpected option: " + key);
         if (out.contains(key) && key != "--venue-fee" && key != "--venue-quote" &&
-            key != "--venue-maker-fee" && key != "--fee-currency")
+            key != "--venue-maker-fee" && key != "--fee-currency" && key != "--fee-group")
             throw std::invalid_argument("duplicate option: " + key);
         if (flags.contains(key))
             out[key].push_back("true");
@@ -786,7 +787,16 @@ int run(int argc, char **argv) {
         std::optional<std::filesystem::path> path;
         if (v.contains("--fee-profile"))
             path = value(v, "--fee-profile", "");
-        auto provenance = apply_fee_profile(opts.pricing, load_fee_profile(path, adapters));
+        std::map<string, string> fee_groups;
+        if (v.contains("--fee-group"))
+            for (const auto &entry : v.at("--fee-group")) {
+                const auto separator = entry.find('=');
+                if (separator == 0 || separator == string::npos || separator + 1 == entry.size())
+                    throw std::invalid_argument("expected --fee-group ID=GROUP");
+                if (!fee_groups.emplace(entry.substr(0, separator), entry.substr(separator + 1)).second)
+                    throw std::invalid_argument("duplicate fee group: " + entry.substr(0, separator));
+            }
+        auto provenance = apply_fee_profile(opts.pricing, load_fee_profile(path, adapters), fee_groups);
         const string volume = value(v, "--volume", "0");
         if (parse_decimal(volume) < 0)
             throw std::invalid_argument("--volume must be nonnegative");

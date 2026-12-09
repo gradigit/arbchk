@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <fcntl.h>
+#include <set>
 #include <stdexcept>
 #include <sys/stat.h>
 #include <system_error>
@@ -114,7 +115,7 @@ std::optional<FeeProfile> load_fee_profile(const std::optional<std::filesystem::
     const auto doc = parse_profile(*path, *data);
     if (!doc.is_object())
         profile_error(*path, "expected a JSON object");
-    FeeProfile result{fs::absolute(*path), {}, {}, {}, {}};
+    FeeProfile result{fs::absolute(*path), {}, {}, {}, {}, {}};
     for (const auto &[key, value] : doc.items()) {
         if (key == "default_fee_bps") {
             result.default_fee_bps = read_rate(*path, key, value);
@@ -144,6 +145,30 @@ std::optional<FeeProfile> load_fee_profile(const std::optional<std::filesystem::
                     if (!setting.is_string() || (setting != "base" && setting != "quote"))
                         profile_error(*path, name + " must be base or quote");
                     result.venue_fee_currency[venue] = setting.get<string>();
+                } else if (field == "groups") {
+                    if (!setting.is_object())
+                        profile_error(*path, name + " must be an object");
+                    for (const auto &[group, rates] : setting.items()) {
+                        if (group.empty() || group.size() > 32)
+                            profile_error(*path, "invalid fee group name");
+                        if (!rates.is_object())
+                            profile_error(*path, "fee group must be an object");
+                        FeeGroup entry;
+                        for (const auto &[tier_field, rate] : rates.items()) {
+                            const auto label = name + "." + group + "." + tier_field;
+                            if (tier_field == "taker_bps")
+                                entry.taker_bps = read_rate(*path, label, rate);
+                            else if (tier_field == "maker_bps")
+                                entry.maker_bps = read_rate(*path, label, rate, true);
+                            else if (tier_field == "fee_currency") {
+                                if (!rate.is_string() || (rate != "base" && rate != "quote"))
+                                    profile_error(*path, label + " must be base or quote");
+                                entry.fee_currency = rate.get<string>();
+                            } else
+                                profile_error(*path, "unsupported fee group field: " + tier_field);
+                        }
+                        result.venue_groups[venue][group] = std::move(entry);
+                    }
                 } else
                     profile_error(*path, "unsupported venue fee field: " + field);
             }
@@ -152,11 +177,15 @@ std::optional<FeeProfile> load_fee_profile(const std::optional<std::filesystem::
     return result;
 }
 
-Json apply_fee_profile(PricingOptions &pricing, const std::optional<FeeProfile> &profile) {
+Json apply_fee_profile(PricingOptions &pricing, const std::optional<FeeProfile> &profile,
+                       const std::map<string, string> &groups) {
     Json default_source = pricing.fee_bps ? Json("cli") : Json(nullptr);
     Json venue_sources = Json::object();
-    for (const auto &entry : pricing.venue_fee_bps)
+    std::set<string> from_cli;
+    for (const auto &entry : pricing.venue_fee_bps) {
         venue_sources[entry.first] = "cli";
+        from_cli.insert(entry.first);
+    }
     if (profile && !pricing.fee_bps) {
         if (profile->default_fee_bps) {
             pricing.fee_bps = profile->default_fee_bps;
@@ -170,6 +199,25 @@ Json apply_fee_profile(PricingOptions &pricing, const std::optional<FeeProfile> 
                 venue_sources[venue] = "profile";
         for (const auto &[venue, currency] : profile->venue_fee_currency)
             pricing.venue_fee_currency.try_emplace(venue, currency);
+        for (const auto &[venue, group] : groups) {
+            const auto venue_entry = profile->venue_groups.find(venue);
+            if (venue_entry == profile->venue_groups.end())
+                throw std::runtime_error("no fee groups for adapter: " + venue);
+            const auto entry = venue_entry->second.find(group);
+            if (entry == venue_entry->second.end())
+                throw std::runtime_error("unknown fee group for " + venue + ": " + group);
+            if (from_cli.contains(venue))
+                continue;
+            if (!entry->second.taker_bps.empty())
+                pricing.venue_fee_bps[venue] = entry->second.taker_bps;
+            if (!entry->second.maker_bps.empty())
+                pricing.venue_maker_fee_bps[venue] = entry->second.maker_bps;
+            if (!entry->second.fee_currency.empty())
+                pricing.venue_fee_currency[venue] = entry->second.fee_currency;
+            venue_sources[venue] = "profile:group:" + group;
+        }
+    } else if (!groups.empty()) {
+        throw std::runtime_error("fee group selected without a fee profile");
     }
     return {{"profile_path", profile ? Json(profile->path.string()) : Json(nullptr)},
             {"default_source", std::move(default_source)},
