@@ -3,6 +3,7 @@
 #include <ixwebsocket/IXWebSocketServer.h>
 #include <atomic>
 #include <future>
+#include <set>
 #include <stdexcept>
 #include <thread>
 
@@ -215,6 +216,20 @@ void test_scanner() {
         if (!b)
             throw std::runtime_error(message);
     };
+    const auto adapters = all_adapters();
+    std::set<string> ranked_operators;
+    for (const auto &adapter : select_adapters(adapters, "ranked", {}, {}))
+        ranked_operators.insert(adapter.operator_id);
+    check(ranked_operators == std::set<string>{"binance", "coinbase", "upbit", "okx", "bybit", "bitget",
+                                               "gate", "kucoin", "mexc", "htx", "bingx", "xt"},
+          "ranked preset operators differ from the published list");
+    std::set<string> japanese_venues;
+    for (const auto &adapter : select_adapters(adapters, "japan", {}, {}))
+        japanese_venues.insert(adapter.id);
+    check(japanese_venues == std::set<string>{"bitflyer", "bitbank", "coincheck", "gmocoin", "okj", "zaif"},
+          "Japan preset misses a registered Japanese venue");
+    check(select_adapters(adapters, "ranked", {}, {"upbit"}).front().id == "upbit",
+          "ranked preset did not honor the allowlist");
     std::atomic<int> empty_calls{0};
     Adapter a{"sample",
               "sample",

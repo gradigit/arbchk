@@ -36,6 +36,8 @@ CMake downloads pinned dependencies at configuration time. The tests use local f
 ```sh
 ./build/arb-check coverage --json
 ./build/arb-check venues --preset live --json
+./build/arb-check venues --preset ranked --json
+./build/arb-check venues --preset korea --json
 ./build/arb-check evidence summary examples/synthetic.json
 ./build/arb-check evidence detail examples/synthetic.json --line 1 --pointer /venues/0/markets/0/book/asks
 ```
@@ -62,6 +64,12 @@ env ARBCHK_MARKET_DATA=1 ./build/arb-check screen BTC,ETH --venues kraken,coinba
 | Leave a panel or quit | **Esc** or **q** |
 
 For an initial screen, compare the trade and return-cycle results at the same budget. Check the evidence timestamps, depth consumed, FX direction, fee assumptions, native token identity, compatible transfer networks and account limits. A missing input remains unknown. Modelled cash flows assume pre-positioned inventory and may change before any trade or settlement. Each asset uses a separate hypothetical budget. Do not add those rows together.
+
+## Browse more venues
+
+The native CLI has `ranked`, `korea`, and `japan` presets. The ranked preset selects native adapters for the union of CoinMarketCap's top ten spot and top ten derivatives operators as reviewed on December 5, 2026. The native Korea preset selects Upbit, Bithumb, Coinone, Korbit (now Digital X), and GOPAX. The native Japan preset selects bitFlyer, Bitbank, Coincheck, GMO Coin, OKJ, and Zaif. Use `coverage --json` to inspect which feeds are implemented in the native build. [CoinMarketCap spot](https://coinmarketcap.com/rankings/exchanges/) · [CoinMarketCap derivatives](https://coinmarketcap.com/rankings/exchanges/derivatives/)
+
+The optional Python compatibility scanner has a broader catalog of 95 configured venue IDs, including selected order-book DEXs and feeds that can be partially available or unreachable. It uses public REST snapshots and offers a discovery-only scan. [Compatibility scanner coverage and commands](docs/venue-coverage.md)
 
 ## For automation
 
