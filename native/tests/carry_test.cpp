@@ -199,6 +199,17 @@ void margin_model() {
     }
     require(rejected, "an incomplete position was accepted");
 }
+void hedge_model() {
+    const Json saved = {{"observations",
+                         {{{"venue", "v"},
+                           {"market", "M"},
+                           {"mark_index_basis_bps", "20"},
+                           {"funding", {{{"value", "0.0001"}, {"interval_minutes", 480}}}}}}}};
+    const auto hedge = carry_offline(saved, {{"hedge", {{"spot_side", "long"}, {"hold_hours", "24"}}}});
+    require(hedge.at("hedge").at("perp_side") == "short", "hedge side changed");
+    require(hedge.at("hedge").at("expected_capture_fraction") == "0.0023", "hedge capture changed");
+    require(hedge.at("hedge").at("funding_periods") == "3", "hedge funding periods changed");
+}
 } // namespace
 void test_carry() {
     binance_fixtures();
@@ -206,4 +217,5 @@ void test_carry() {
     kraken_okx_fixtures();
     offline_analysis();
     margin_model();
+    hedge_model();
 }

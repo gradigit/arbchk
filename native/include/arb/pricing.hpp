@@ -19,6 +19,8 @@ struct PricingOptions {
     bool maker = false;
     std::optional<string> maker_fee_bps;
     std::map<string, string> venue_maker_fee_bps;
+    string fee_currency = "quote";
+    std::map<string, string> venue_fee_currency;
     Millis max_age_ms = 15000, max_skew_ms = 2000, as_of = 0;
     bool require_verified_identity = false;
 };
@@ -70,6 +72,7 @@ struct PreparedSpotBook {
     string venue, operator_id, market_id, base, quote, quality;
     string source, base_id, quote_id, quote_settlement;
     ObservationWindow window{};
+    bool base_fee = false;
     std::optional<mpq_class> buy, sell, min_notional, max_notional, fee;
 };
 

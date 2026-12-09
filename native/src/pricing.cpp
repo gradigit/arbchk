@@ -344,6 +344,9 @@ detail::PreparedSpotBook detail::SpreadPricing::prepare(const string &venue, con
     if (p.quality == "usable") {
         const auto found = rates_.find(venue);
         p.fee = found == rates_.end() ? default_fee_ : std::optional<mpq_class>(found->second);
+        const auto currency = options_.venue_fee_currency.find(venue);
+        p.base_fee = (currency == options_.venue_fee_currency.end() ? options_.fee_currency
+                                                                   : currency->second) == "base";
     }
     return p;
 }
@@ -403,7 +406,15 @@ Json detail::SpreadPricing::report(std::span<const PreparedSpotBook *const> inpu
                 mpq_class gross_bps = gross * 10000 / cost;
                 Json net = nullptr;
                 if (buy.fee && sell.fee) {
-                    const mpq_class value = gross - cost * *buy.fee - proceeds * *sell.fee;
+                    // A quote fee is paid on top of the cash flow; a base fee is
+                    // deducted from the received asset (buy) or the delivered one.
+                    mpq_class buy_cost;
+                    if (buy.base_fee)
+                        buy_cost = cost / (1 - *buy.fee);
+                    else
+                        buy_cost = cost * (1 + *buy.fee);
+                    const mpq_class sell_value = proceeds * (1 - *sell.fee);
+                    const mpq_class value = sell_value - buy_cost;
                     net = decimal_text(value);
                     if (value > 0)
                         ++count.positive_net;

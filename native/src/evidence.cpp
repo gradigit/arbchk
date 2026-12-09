@@ -54,7 +54,7 @@ struct Options {
     string budget, report_quote = "USD", asset, format = "csv", local_quote = "KRW", reference_quote = "USDT";
     std::vector<string> sweep;
     bool route = false, mixed = false, premium = false, maker = false;
-    std::map<string, string> venue_fees, venue_maker_fees;
+    std::map<string, string> venue_fees, venue_maker_fees, fee_currency;
     std::uint64_t max_age_ms = 15000, max_skew_ms = 2000;
     std::optional<Millis> as_of;
     std::size_t rows = 16, bytes = 8192, start = 0;
@@ -113,7 +113,8 @@ Options options(const std::vector<string> &args) {
         }
         if (i == args.size() || args[i].starts_with("--"))
             throw std::invalid_argument("missing value for " + key);
-        if (key != "--venue-fee" && key != "--venue-maker-fee" && !seen.insert(key).second)
+        if (key != "--venue-fee" && key != "--venue-maker-fee" && key != "--fee-currency" &&
+            !seen.insert(key).second)
             throw std::invalid_argument("duplicate option " + key);
         const auto &value = args[i++];
         if (key == "--max-rows" && o.mode != Mode::decision)
@@ -177,6 +178,12 @@ Options options(const std::vector<string> &args) {
             if (parse_decimal(value.substr(separator + 1)) <= -10000)
                 throw std::invalid_argument("--venue-maker-fee must be above -10000");
             o.venue_maker_fees[value.substr(0, separator)] = value.substr(separator + 1);
+        } else if (o.mode == Mode::replay && key == "--fee-currency") {
+            const auto separator = value.find('=');
+            if (separator == 0 || separator == string::npos ||
+                (value.substr(separator + 1) != "base" && value.substr(separator + 1) != "quote"))
+                throw std::invalid_argument("expected --fee-currency ID=base|quote");
+            o.fee_currency[value.substr(0, separator)] = value.substr(separator + 1);
         } else if (o.mode == Mode::replay && key == "--as-of-ms")
             o.as_of = static_cast<Millis>(number(key, value, 1, 1ull << 62));
         else if (o.mode == Mode::replay && key == "--budget") {
@@ -1652,6 +1659,7 @@ Json replay(const Options &o, Source &source, const std::filesystem::path &path)
     if (!o.maker_fee_bps.empty())
         pricing.maker_fee_bps = o.maker_fee_bps;
     pricing.venue_maker_fee_bps = o.venue_maker_fees;
+    pricing.venue_fee_currency = o.fee_currency;
     pricing.max_age_ms = static_cast<Millis>(o.max_age_ms);
     pricing.max_skew_ms = static_cast<Millis>(o.max_skew_ms);
     pricing.as_of = as_of;
@@ -1946,7 +1954,8 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
                            "Project summary rows as a tidy table for desk reports.\n"},
                 {"replay", "Usage: arb-check evidence replay FILE [--size DECIMAL] [--fee-bps DECIMAL] "
                            "[--venue-fee ID=BPS] [--maker [--maker-fee-bps DECIMAL] "
-                           "[--venue-maker-fee ID=BPS]] [--max-age-ms N] [--max-skew-ms N] [--as-of-ms N] "
+                           "[--venue-maker-fee ID=BPS]] [--fee-currency ID=base|quote] [--max-age-ms N] "
+                           "[--max-skew-ms N] [--as-of-ms N] "
                            "[--sweep S1,S2,...] [--route [--budget DECIMAL] [--report-quote QUOTE] "
                            "[--asset ASSET] [--mixed]] [--premium [--local-quote QUOTE] "
                            "[--reference-quote QUOTE]]\n"

@@ -38,7 +38,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
                    [--full-only] [--limit 1..8] [--report-quote USDT] [scan options]
   arb-check quotes ASSET [--quote USD] [--seconds 30] [--events 5] [--size DECIMAL]
   arb-check carry ASSET [--quote QUOTE] [--venues id,id] [--json]
-  arb-check carry --input FILE [--position long|short --entry PRICE --leverage N --maintenance-margin-bps N] [--json]
+  arb-check carry --input FILE [--position long|short --entry PRICE --leverage N --maintenance-margin-bps N] [--hedge-spot long|short [--hold-hours N]] [--json]
   arb-check watch ASSET [--interval 10] [--cycles 6] [scan options]
   arb-check premium ASSET [--local-quote KRW] [--reference-quote USDT] [scan options]
   arb-check routes ASSET [--report-quote USDT] [--budget DECIMAL [--decision]] [scan options]
@@ -63,6 +63,7 @@ Scan options
   --maker                   Assume resting (maker) fills and use maker rates
   --maker-fee-bps DECIMAL   Maker fee per leg; negative is a rebate
   --venue-maker-fee ID=BPS Per-adapter maker override; repeatable
+  --fee-currency ID=base|quote  Charge the fee in this asset; repeatable
   --venue-fee ID=BPS        Per-adapter override; repeatable
   --fee-profile FILE        Spot taker rates, default from the arbchk/fees.json config file
   --identity-file FILE      Venue -> native market ID -> base_identity, quote_identity
@@ -141,7 +142,7 @@ Values parse(int argc, char **argv, int begin, const std::set<string> &options) 
         if (!options.contains(key))
             throw std::invalid_argument("unexpected option: " + key);
         if (out.contains(key) && key != "--venue-fee" && key != "--venue-quote" &&
-            key != "--venue-maker-fee")
+            key != "--venue-maker-fee" && key != "--fee-currency")
             throw std::invalid_argument("duplicate option: " + key);
         if (flags.contains(key))
             out[key].push_back("true");
@@ -495,7 +496,7 @@ int run(int argc, char **argv) {
     }
     std::set<string> options = {"--json",     "--preset",      "--venues",        "--allowlist",
                                 "--size",     "--fee-bps",     "--venue-fee",     "--max-age",
-                                "--maker",    "--maker-fee-bps", "--venue-maker-fee",
+                                "--maker",    "--maker-fee-bps", "--venue-maker-fee", "--fee-currency",
                                 "--max-skew", "--max-markets", "--tape",          "--no-transfers",
                                 "--timeout",  "--jobs",        "--identity-file", "--require-identity"};
     if (cmd == "premium") {
@@ -525,7 +526,8 @@ int run(int argc, char **argv) {
     if (cmd == "carry")
         options = {"--quote",       "--venues",  "--allowlist", "--max-age", "--max-skew",
                    "--max-markets", "--timeout", "--jobs",      "--json",   "--input",
-                   "--entry",       "--leverage", "--maintenance-margin-bps", "--position"};
+                   "--entry",       "--leverage", "--maintenance-margin-bps", "--position",
+                   "--hedge-spot",  "--hold-hours"};
     options.insert("--max-age-ms");
     options.insert("--max-skew-ms");
     if (cmd == "routes")
@@ -754,6 +756,17 @@ int run(int argc, char **argv) {
             if (!opts.pricing.venue_maker_fee_bps.emplace(id, fee).second)
                 throw std::invalid_argument("duplicate maker fee override: " + id);
         }
+    if (v.contains("--fee-currency"))
+        for (const auto &entry : v.at("--fee-currency")) {
+            const auto pos = entry.find('=');
+            if (pos == string::npos || (entry.substr(pos + 1) != "base" && entry.substr(pos + 1) != "quote"))
+                throw std::invalid_argument("expected --fee-currency ID=base|quote");
+            const auto id = entry.substr(0, pos);
+            if (std::none_of(selected.begin(), selected.end(), [&](const Adapter &a) { return a.id == id; }))
+                throw std::invalid_argument("fee currency references unselected adapter: " + id);
+            if (!opts.pricing.venue_fee_currency.emplace(id, entry.substr(pos + 1)).second)
+                throw std::invalid_argument("duplicate fee currency: " + id);
+        }
     if (live)
         set_live_quotes(v, opts, selected, session);
     if (saved_quote) {
@@ -774,7 +787,7 @@ int run(int argc, char **argv) {
         opts.fee_provenance = apply_fee_profile(opts.pricing, load_fee_profile(path, adapters));
     }
     if (carry_input) {
-        Json position = Json();
+        Json position = Json::object();
         const bool margin = v.contains("--entry") || v.contains("--leverage") || v.contains("--maintenance-margin-bps") ||
                             v.contains("--position");
         if (margin) {
@@ -786,6 +799,9 @@ int run(int argc, char **argv) {
                         {"leverage", value(v, "--leverage", "")},
                         {"maintenance_margin_bps", value(v, "--maintenance-margin-bps", "")}};
         }
+        if (v.contains("--hedge-spot"))
+            position["hedge"] = {{"spot_side", value(v, "--hedge-spot", "")},
+                                 {"hold_hours", value(v, "--hold-hours", "24")}};
         const auto report = carry_offline(read_config(value(v, "--input", "")), position);
         std::cout << report.dump(v.contains("--json") ? -1 : 2) << "\n";
         return report.at("observations").empty() ? 1 : 0;
