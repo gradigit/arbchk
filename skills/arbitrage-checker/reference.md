@@ -151,7 +151,7 @@ The optional `$XDG_CONFIG_HOME/arbchk/fees.json` or `~/.config/arbchk/fees.json`
 
 A `venue_fee_bps` entry may be a bare rate or an object with `taker_bps`, `maker_bps` and `fee_currency` (`base` or `quote`), so a real per-exchange tier can be recorded once: `{"venue_fee_bps": {"okx": {"taker_bps": "10", "maker_bps": "-0.5", "fee_currency": "quote"}}}`. Maker rates may be negative rebates and apply with `--maker`; taker rates must be nonnegative and below 10000 bps.
 
-The binary ships base-tier spot defaults only for venues whose own fee page was checked - at the time of writing Binance, OKX, Bybit, Bitstamp, Kraken, Bithumb, bitFlyer, Coinbase, Coinone, Bitfinex, KuCoin, Upbit, MEXC, HTX and Bitget - each with its source URL and check date in `/fee_provenance.default_sources`. They are the lowest-priority source: CLI and profile inputs always win, and venues without a verified default keep an unknown fee, so net stays unknown rather than guessed. Tiers are account-specific and change, so treat a default as a starting point, not your rate.
+The binary ships base-tier spot defaults only for venues whose own fee page was checked; `/fee_provenance.default_sources` lists the exact venues with each source URL and check date. They are the lowest-priority source: CLI and profile inputs always win, and venues without a verified default keep an unknown fee, so net stays unknown rather than guessed. Tiers are account-specific and change, so treat a default as a starting point, not your rate.
 
 ## Dashboard
 

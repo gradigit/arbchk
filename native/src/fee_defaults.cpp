@@ -22,6 +22,10 @@ const std::map<string, FeeDefault> &default_fees() {
         {"mexc", {"5", "0", "https://www.mexc.com/fee", "2026-12-09"}},
         {"htx", {"20", "20", "https://www.htx.com/fee", "2026-12-09"}},
         {"bitget", {"10", "10", "https://www.bitget.com/support/articles/12560603820584", "2026-12-09"}},
+        {"cryptocom", {"50", "25", "https://crypto.com/exchange-pro/en-US/document/fees-limits", "2026-12-09"}},
+        {"bitbank", {"10", "0", "https://bitbank.cc/guide/fee", "2026-12-09"}},
+        {"gmocoin", {"5", "-0.01", "https://support.coin.z.com/hc/ja/articles/360001782187", "2026-12-09"}},
+        {"btcmarkets", {"85", "85", "https://www.btcmarkets.net/fees", "2026-12-09"}},
     };
     return table;
 }
