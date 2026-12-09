@@ -50,11 +50,11 @@ enum class Mode { summary, detail, decision, stats, replay, project };
 struct Options {
     Mode mode = Mode::summary;
     string file, event, venue, pointer, hash;
-    string size = "1", fee_bps;
+    string size = "1", fee_bps, maker_fee_bps;
     string budget, report_quote = "USD", asset, format = "csv", local_quote = "KRW", reference_quote = "USDT";
     std::vector<string> sweep;
-    bool route = false, mixed = false, premium = false;
-    std::map<string, string> venue_fees;
+    bool route = false, mixed = false, premium = false, maker = false;
+    std::map<string, string> venue_fees, venue_maker_fees;
     std::uint64_t max_age_ms = 15000, max_skew_ms = 2000;
     std::optional<Millis> as_of;
     std::size_t rows = 16, bytes = 8192, start = 0;
@@ -107,9 +107,13 @@ Options options(const std::vector<string> &args) {
             o.premium = true;
             continue;
         }
+        if (key == "--maker") {
+            o.maker = true;
+            continue;
+        }
         if (i == args.size() || args[i].starts_with("--"))
             throw std::invalid_argument("missing value for " + key);
-        if (key != "--venue-fee" && !seen.insert(key).second)
+        if (key != "--venue-fee" && key != "--venue-maker-fee" && !seen.insert(key).second)
             throw std::invalid_argument("duplicate option " + key);
         const auto &value = args[i++];
         if (key == "--max-rows" && o.mode != Mode::decision)
@@ -152,16 +156,27 @@ Options options(const std::vector<string> &args) {
                 throw std::invalid_argument("--size must be positive");
             o.size = value;
         } else if (o.mode == Mode::replay && key == "--fee-bps") {
-            if (parse_decimal(value) < 0)
-                throw std::invalid_argument("--fee-bps must be nonnegative");
+            if (parse_decimal(value) <= -10000)
+                throw std::invalid_argument("--fee-bps must be above -10000");
             o.fee_bps = value;
+        } else if (o.mode == Mode::replay && key == "--maker-fee-bps") {
+            if (parse_decimal(value) <= -10000)
+                throw std::invalid_argument("--maker-fee-bps must be above -10000");
+            o.maker_fee_bps = value;
         } else if (o.mode == Mode::replay && key == "--venue-fee") {
             const auto separator = value.find('=');
             if (separator == 0 || separator == string::npos || separator + 1 == value.size())
                 throw std::invalid_argument("expected --venue-fee ID=BPS");
-            if (parse_decimal(value.substr(separator + 1)) < 0)
-                throw std::invalid_argument("--venue-fee must be nonnegative");
+            if (parse_decimal(value.substr(separator + 1)) <= -10000)
+                throw std::invalid_argument("--venue-fee must be above -10000");
             o.venue_fees[value.substr(0, separator)] = value.substr(separator + 1);
+        } else if (o.mode == Mode::replay && key == "--venue-maker-fee") {
+            const auto separator = value.find('=');
+            if (separator == 0 || separator == string::npos || separator + 1 == value.size())
+                throw std::invalid_argument("expected --venue-maker-fee ID=BPS");
+            if (parse_decimal(value.substr(separator + 1)) <= -10000)
+                throw std::invalid_argument("--venue-maker-fee must be above -10000");
+            o.venue_maker_fees[value.substr(0, separator)] = value.substr(separator + 1);
         } else if (o.mode == Mode::replay && key == "--as-of-ms")
             o.as_of = static_cast<Millis>(number(key, value, 1, 1ull << 62));
         else if (o.mode == Mode::replay && key == "--budget") {
@@ -1633,6 +1648,10 @@ Json replay(const Options &o, Source &source, const std::filesystem::path &path)
     if (!o.fee_bps.empty())
         pricing.fee_bps = o.fee_bps;
     pricing.venue_fee_bps = o.venue_fees;
+    pricing.maker = o.maker;
+    if (!o.maker_fee_bps.empty())
+        pricing.maker_fee_bps = o.maker_fee_bps;
+    pricing.venue_maker_fee_bps = o.venue_maker_fees;
     pricing.max_age_ms = static_cast<Millis>(o.max_age_ms);
     pricing.max_skew_ms = static_cast<Millis>(o.max_skew_ms);
     pricing.as_of = as_of;
@@ -1926,7 +1945,8 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
                            "[--venue ID] [--max-bytes N]\n"
                            "Project summary rows as a tidy table for desk reports.\n"},
                 {"replay", "Usage: arb-check evidence replay FILE [--size DECIMAL] [--fee-bps DECIMAL] "
-                           "[--venue-fee ID=BPS] [--max-age-ms N] [--max-skew-ms N] [--as-of-ms N] "
+                           "[--venue-fee ID=BPS] [--maker [--maker-fee-bps DECIMAL] "
+                           "[--venue-maker-fee ID=BPS]] [--max-age-ms N] [--max-skew-ms N] [--as-of-ms N] "
                            "[--sweep S1,S2,...] [--route [--budget DECIMAL] [--report-quote QUOTE] "
                            "[--asset ASSET] [--mixed]] [--premium [--local-quote QUOTE] "
                            "[--reference-quote QUOTE]]\n"

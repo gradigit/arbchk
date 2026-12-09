@@ -16,6 +16,9 @@ struct PricingOptions {
     string size = "1";
     std::optional<string> fee_bps;
     std::map<string, string> venue_fee_bps;
+    bool maker = false;
+    std::optional<string> maker_fee_bps;
+    std::map<string, string> venue_maker_fee_bps;
     Millis max_age_ms = 15000, max_skew_ms = 2000, as_of = 0;
     bool require_verified_identity = false;
 };

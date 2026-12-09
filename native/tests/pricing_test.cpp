@@ -211,7 +211,7 @@ void decimal_input_contract() {
         }
         check(rejected, "malformed decimal accepted: " + bad);
     }
-    for (const string bad_fee : {"-1", "10001", "nan"}) {
+    for (const string bad_fee : {"-10000", "10001", "nan"}) {
         auto opts = options();
         opts.fee_bps = bad_fee;
         bool rejected = false;

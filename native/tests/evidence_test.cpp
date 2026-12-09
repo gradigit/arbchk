@@ -396,6 +396,10 @@ void capture_replay(const Scratch &scratch) {
                 routed["route_research"]["asset"] == "BTC",
             "offline route replay changed");
     fails({"replay", path, "--budget", "0"}, 2, "--budget");
+    const auto maker = run({"replay", path, "--maker", "--maker-fee-bps", "-1"});
+    require(maker["pricing"]["spot_spreads"][0]["buy_fee_bps"] == "-1" &&
+                maker["pricing"]["spot_spreads"][0]["sell_fee_bps"] == "-1",
+            "maker rebate was not applied");
     const auto swept = run({"replay", path, "--fee-bps", "10", "--sweep", "0.5,1,2"});
     require(swept["sweep"].size() == 3 && swept["sweep"][0]["size"] == "0.5" &&
                 swept["sweep"][1]["best_net"] == "3.794" && swept["sweep"][2]["evaluated"] == 0,

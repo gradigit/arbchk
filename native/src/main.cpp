@@ -58,6 +58,9 @@ Scan options
   --allowlist FILE          JSON array of permitted adapter IDs
   --size DECIMAL            Base quantity, default 1
   --fee-bps DECIMAL         Assumed quote-denominated taker fee per leg
+  --maker                   Assume resting (maker) fills and use maker rates
+  --maker-fee-bps DECIMAL   Maker fee per leg; negative is a rebate
+  --venue-maker-fee ID=BPS Per-adapter maker override; repeatable
   --venue-fee ID=BPS        Per-adapter override; repeatable
   --fee-profile FILE        Spot taker rates, default from the arbchk/fees.json config file
   --identity-file FILE      Venue -> native market ID -> base_identity, quote_identity
@@ -128,13 +131,15 @@ s for the watchlist screener, r for routes, b for capacity, j/k to focus and q t
 using Values = std::map<string, std::vector<string>>;
 Values parse(int argc, char **argv, int begin, const std::set<string> &options) {
     const std::set<string> flags = {"--json", "--no-transfers", "--require-identity", "--korea-overseas",
-                                    "--decision", "--positive-only", "--full-only", "--summary-only"};
+                                    "--decision", "--positive-only", "--full-only", "--summary-only",
+                                    "--maker"};
     Values out;
     for (int i = begin; i < argc; i++) {
         const string key = argv[i];
         if (!options.contains(key))
             throw std::invalid_argument("unexpected option: " + key);
-        if (out.contains(key) && key != "--venue-fee" && key != "--venue-quote")
+        if (out.contains(key) && key != "--venue-fee" && key != "--venue-quote" &&
+            key != "--venue-maker-fee")
             throw std::invalid_argument("duplicate option: " + key);
         if (flags.contains(key))
             out[key].push_back("true");
@@ -243,8 +248,8 @@ Json pins(const string &file) {
 }
 void fee_check(const string &fee) {
     const auto f = parse_decimal(fee);
-    if (f < 0 || f >= 10000)
-        throw std::invalid_argument("fee must be >= 0 and < 10000 bps");
+    if (f <= -10000 || f >= 10000)
+        throw std::invalid_argument("fee must be between -10000 and 10000 bps");
 }
 
 std::vector<Adapter> select_live_adapters(const std::vector<Adapter> &adapters, const string &preset,
@@ -482,6 +487,7 @@ int run(int argc, char **argv) {
     }
     std::set<string> options = {"--json",     "--preset",      "--venues",        "--allowlist",
                                 "--size",     "--fee-bps",     "--venue-fee",     "--max-age",
+                                "--maker",    "--maker-fee-bps", "--venue-maker-fee",
                                 "--max-skew", "--max-markets", "--tape",          "--no-transfers",
                                 "--timeout",  "--jobs",        "--identity-file", "--require-identity"};
     if (cmd == "premium") {
@@ -721,6 +727,24 @@ int run(int argc, char **argv) {
             fee_check(fee);
             if (!opts.pricing.venue_fee_bps.emplace(id, fee).second)
                 throw std::invalid_argument("duplicate fee override: " + id);
+        }
+    opts.pricing.maker = v.contains("--maker");
+    if (v.contains("--maker-fee-bps")) {
+        const auto maker = value(v, "--maker-fee-bps", "");
+        fee_check(maker);
+        opts.pricing.maker_fee_bps = maker;
+    }
+    if (v.contains("--venue-maker-fee"))
+        for (const auto &entry : v.at("--venue-maker-fee")) {
+            const auto pos = entry.find('=');
+            if (pos == string::npos)
+                throw std::invalid_argument("expected --venue-maker-fee ID=BPS");
+            const auto id = entry.substr(0, pos), fee = entry.substr(pos + 1);
+            if (std::none_of(selected.begin(), selected.end(), [&](const Adapter &a) { return a.id == id; }))
+                throw std::invalid_argument("maker fee override references unselected adapter: " + id);
+            fee_check(fee);
+            if (!opts.pricing.venue_maker_fee_bps.emplace(id, fee).second)
+                throw std::invalid_argument("duplicate maker fee override: " + id);
         }
     if (live)
         set_live_quotes(v, opts, selected, session);

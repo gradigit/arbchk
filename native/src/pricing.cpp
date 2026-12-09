@@ -181,8 +181,9 @@ std::optional<mpq_class> bound(const Json &details, const char *name) {
 
 mpq_class fee_rate(const string &bps) {
     const auto value = parse_decimal(bps);
-    if (value < 0 || value > 10000)
-        throw std::invalid_argument("fee bps must be in [0,10000]");
+    // Negative rates are maker rebates; -100% would be nonsensical.
+    if (value <= -10000 || value > 10000)
+        throw std::invalid_argument("fee bps must be in (-10000,10000]");
     return value / 10000;
 }
 
@@ -221,6 +222,13 @@ bool notional_allowed(const Json &details, const mpq_class &amount) {
 }
 
 std::optional<mpq_class> resolve_fee(const PricingOptions &opts, const string &venue) {
+    if (opts.maker) {
+        const auto maker = opts.venue_maker_fee_bps.find(venue);
+        if (maker != opts.venue_maker_fee_bps.end())
+            return fee_rate(maker->second);
+        if (opts.maker_fee_bps)
+            return fee_rate(*opts.maker_fee_bps);
+    }
     const auto found = opts.venue_fee_bps.find(venue);
     if (found != opts.venue_fee_bps.end())
         return fee_rate(found->second);
@@ -311,6 +319,13 @@ detail::SpreadPricing::SpreadPricing(const PricingOptions &opts)
         default_fee_ = fee_rate(*opts.fee_bps);
     for (const auto &[venue, value] : opts.venue_fee_bps)
         rates_.emplace(venue, fee_rate(value));
+    // Maker assumptions layer on top: they override the taker rate when known.
+    if (opts.maker) {
+        if (opts.maker_fee_bps)
+            default_fee_ = fee_rate(*opts.maker_fee_bps);
+        for (const auto &[venue, value] : opts.venue_maker_fee_bps)
+            rates_[venue] = fee_rate(value);
+    }
 }
 
 detail::PreparedSpotBook detail::SpreadPricing::prepare(const string &venue, const string &operator_id,
