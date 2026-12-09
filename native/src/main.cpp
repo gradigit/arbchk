@@ -4,6 +4,7 @@
 #include "arb/evidence.hpp"
 #include "arb/fee_defaults.hpp"
 #include "arb/fee_profile.hpp"
+#include "arb/keys.hpp"
 #include "arb/account_limits.hpp"
 #include "arb/mixed_capacity.hpp"
 #include "arb/observe.hpp"
@@ -51,6 +52,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check gaps [--asset ASSET] [--limit N] [--state-dir DIR] [--json]
   arb-check schema [NAME] [--list]
   arb-check fees [--volume N] [--fee-profile FILE] [--fee-group ID=GROUP] [--json]
+  arb-check keys [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
   arb-check live ASSET [live options]
   arb-check observe ASSET [live options]
@@ -447,6 +449,21 @@ int run(int argc, char **argv) {
         else
             for (const auto &row : rows)
                 std::cout << row.at("id").get<string>() << "\t" << row.at("operator").get<string>() << "\n";
+        return 0;
+    }
+    if (cmd == "keys") {
+        auto v = parse(argc, argv, 2, {"--json"});
+        const auto report = describe_api_keys();
+        if (v.contains("--json")) {
+            std::cout << report.dump() << "\n";
+        } else {
+            std::cout << "Key file: " << report.at("path").get<string>() << "\n";
+            if (report.at("venues").empty())
+                std::cout << "No API keys configured.\n";
+            for (const auto &[venue, entry] : report.at("venues").items())
+                std::cout << venue << "\t****" << entry.at("api_key_last4").get<string>() << "\tpassphrase "
+                          << (entry.at("passphrase").get<bool>() ? "set" : "-") << "\n";
+        }
         return 0;
     }
     if (cmd == "schema") {

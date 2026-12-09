@@ -51,6 +51,17 @@ For `live`, record the selected `start.feeds`, omitted venues and final `summary
 
 Within an epoch, a `book` replaces its published ladder up to `depth_limit`. An upstream gap or new epoch invalidates that feed until it supplies fresh data. A `local_gap` invalidates cached books and active spreads across the session. Its scope, missing range and count describe queue loss. A replacement book can restore the current ladder, and a pricing-bearing book or status can restore the active route view. These records leave interrupted history incomplete. For the optional `--events` limit, the acquisition budget counts processed books and individual trades together. Counters describe the consumed prefix. Read through the final complete line and keep stderr and producer exit status separately. An incomplete or unavailable live session commonly exits 1, while graceful cancellation can exit 0 with partial coverage.
 
+## API keys for network status
+
+Some venues expose deposit/withdrawal chain status only through authenticated endpoints. Put read-only keys in `$XDG_CONFIG_HOME/arbchk/keys.json` or `~/.config/arbchk/keys.json` with mode 0600:
+
+```json
+{"bybit": {"api_key": "...", "api_secret": "..."},
+ "okx": {"api_key": "...", "api_secret": "...", "passphrase": "..."}}
+```
+
+The reader refuses a file that is not owned by you or that grants any group/other access, never follows a symlink, caps it at 64 KiB, and `arb-check keys` shows only the last four characters of each key. Create keys with read-only (information) permissions, never trading or withdrawal. Delete the file when done. Missing keys leave that venue's network status unknown, which is the default.
+
 ## Read route and transfer evidence
 
 `routes` writes a durable local archive and prints a bounded JSON result. Use the reported `archive.path` for the full snapshot, `archive.routes_path` for fixed-size route rows and `archive.missing_path` for missing evidence. Use `gaps --asset ASSET --limit N` to find missing-evidence archives from prior route runs. The reporting quote defaults to USDT. A native `--quote` filter limits asset markets to that quote. Record fee assumptions and original units.

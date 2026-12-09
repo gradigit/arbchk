@@ -59,7 +59,7 @@ include(native/cmake/ixwebsocket.cmake)
 set(ARB_MODULES transport pricing conversion western asian korean global_a global_b global_c extra_a extra_b extra_c
   funding universe stream scanner display watch kraken_l2 coinbase_l2 quotes regional carry live live_pricing live_output tui_view
   evidence archive_parts transfer route_research capacity mixed_capacity size_closure account_limits fee_profile research_store desk_decision tui_catalog tui_chat tui_routes observe
-  opportunity tui_opportunities tui_screener schema fee_defaults
+  opportunity tui_opportunities tui_screener schema fee_defaults keys
   wire wire_korea_ab wire_korea_cd wire_binance wire_okx_bybit wire_bitget_gate wire_kucoin_htx wire_mexc
   wire_cryptocom_bitfinex wire_bingx_xt wire_regionals wire_lbank_bitstamp)
 set(ARB_SOURCES ${ARB_MODULES})
