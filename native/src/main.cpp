@@ -30,7 +30,7 @@ namespace {
 using namespace arb;
 constexpr auto usage = R"(arb-check — public cross-exchange market data
 
-  arb-check venues [--preset default|live|korea|all] [--json]
+  arb-check venues [--preset default|live|korea|japan|ranked|all] [--json]
   arb-check coverage [--json]
   arb-check scan ASSET [--quote QUOTE] [scan options]
   arb-check screen BTC,ETH,SOL --budget DECIMAL [--sort trade|depth|cycle] [--positive-only]
@@ -52,7 +52,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
 
 Scan options
   --venues id,id            Select exact adapter IDs (see venues)
-  --preset NAME             default, live, korea, all
+  --preset NAME             default, live, korea, japan, ranked, all
   --allowlist FILE          JSON array of permitted adapter IDs
   --size DECIMAL            Base quantity, default 1
   --budget DECIMAL          Fee-inclusive buy budget in reporting currency (routes, screen and tui)
@@ -97,7 +97,7 @@ Network commands require ARBCHK_MARKET_DATA=1 after checking venue permissions.
 
 Live options
   --venues ID,ID            Select exact native spot adapter IDs (see venues --json)
-  --preset NAME             default, korea, live, all. Mutually exclusive with --venues
+  --preset NAME             default, korea, ranked, live, all. Mutually exclusive with --venues
   --allowlist FILE          JSON array of permitted adapter IDs
   --quote QUOTE             Set the common quote for selected venues
   --venue-quote ID=QUOTE    Override a selected venue's quote. Repeatable
@@ -245,8 +245,8 @@ void fee_check(const string &fee) {
 std::vector<Adapter> select_live_adapters(const std::vector<Adapter> &adapters, const string &preset,
                                           const std::vector<string> &requested,
                                           const std::vector<string> &allowlist, LiveOptions &session) {
-    if (preset != "default" && preset != "korea" && preset != "live" && preset != "all")
-        throw std::invalid_argument("unknown live preset: " + preset + " (choose default, korea, live or all)");
+    if (preset != "default" && preset != "korea" && preset != "ranked" && preset != "live" && preset != "all")
+        throw std::invalid_argument("unknown live preset: " + preset + " (choose default, korea, ranked, live or all)");
     if (std::set<string>(requested.begin(), requested.end()).size() != requested.size())
         throw std::invalid_argument("duplicate live venue");
 
@@ -344,7 +344,7 @@ void set_live_quotes(const Values &v, const ScanOptions &scan, std::vector<Adapt
         if (session.venue_quotes.contains(a.id) || (a.id == "upbit" && !session.upbit_quote.empty()))
             return false;
         string quote = scan.quote;
-        if (v.contains("--venues") || preset == "live" || preset == "all") {
+        if (v.contains("--venues") || preset == "live" || preset == "ranked" || preset == "all") {
             quote = default_live_quote(a.id);
         }
         string reason;

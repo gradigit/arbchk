@@ -6,10 +6,12 @@ from io import StringIO
 from unittest.mock import Mock, patch
 
 import requests
+import ccxt
 
+from arbitrage_checker.catalog import ALL, KOREA, RANKED
 from arbitrage_checker.cli import main
 from arbitrage_checker.spreads import compare, filled_quote
-from arbitrage_checker.venues import PublicSession, book_levels, funding, snapshot, transport_time
+from arbitrage_checker.venues import PublicSession, book_levels, collect_tape, funding, snapshot, transport_time
 
 
 def venue(name, *, quote="USD", kind="spot", timestamp=9999, received=9999, bids=None, asks=None):
@@ -131,6 +133,14 @@ class SpreadsTest(unittest.TestCase):
                 self.assertEqual(rows, [])
                 self.assertEqual(coverage["restricted_spot_books"], 1)
 
+    def test_related_feeds_are_not_paired(self):
+        buy = venue("bybit", asks=[(100, 2)])
+        sell = venue("bybiteu", bids=[(110, 2)])
+        buy["comparison_group"] = sell["comparison_group"] = "bybit"
+        rows, coverage = compare([buy, sell], Decimal(1), None, 100, 20, 10000)
+        self.assertEqual(rows, [])
+        self.assertEqual(coverage["pairs_tested"], 0)
+
 
 class TapeTest(unittest.TestCase):
     def test_invalid_trade_isolated_from_good_book(self):
@@ -140,13 +150,36 @@ class TapeTest(unittest.TestCase):
         for invalid in ({"price": "NaN"}, {"amount": 0}, {"amount": False}, {"side": "bad"}):
             with self.subTest(invalid=invalid):
                 exchange.fetch_trades.return_value = [{"price": "10", "amount": "1", "side": "buy"} | invalid]
-                result = snapshot(exchange, market, 1)
+                result = snapshot(exchange, market, book_supported=True)
+                collect_tape(exchange, result, 1)
                 self.assertIsNotNone(result["book"])
                 self.assertEqual(result["tape"], [])
                 self.assertEqual(result["errors"][0]["step"], "tape")
 
 
 class FundingTest(unittest.TestCase):
+    def test_ranked_networks_preserve_direction_and_native_chain_ids(self):
+        cases = (
+            ("bitget", {"code": "00000", "data": [{"coin": "BTC", "chains": [{
+                "chain": "LIGHTNING", "rechargeable": "false", "withdrawable": "true",
+            }]}]}, "LIGHTNING"),
+            ("kucoin", {"code": "200000", "data": {"currency": "BTC", "chains": [{
+                "chainId": "btcln", "isDepositEnabled": False, "isWithdrawEnabled": True,
+            }]}}, "btcln"),
+        )
+        for venue, payload, chain in cases:
+            with self.subTest(venue=venue):
+                exchange = Mock(id=venue, timeout=1000, currencies={"BTC": {"id": "BTC"}})
+                response = exchange.session.get.return_value
+                response.headers = {}
+                response.json.return_value = payload
+                result = funding(exchange, "BTC")
+                network, = result["networks"]
+                self.assertEqual(network["network"], chain)
+                self.assertIs(network["deposit"], False)
+                self.assertIs(network["withdrawal"], True)
+                self.assertIsNone(result["deposit"])
+
     def test_kraken_unsuffixed_component_has_no_inferred_network(self):
         exchange = Mock(id="kraken", timeout=1000)
         response = exchange.session.get.return_value
@@ -194,12 +227,13 @@ class CliTest(unittest.TestCase):
         network = {"network": None, "component_name": "네트워크" + controls,
                    "component_status": "operational" + controls, "deposit": True, "withdrawal": True}
         scan.return_value = {
-            "asset": "BTC", "as_of": "sample", "size": "1",
+            "asset": "BTC", "as_of": "sample", "size": "1", "discovery_only": False,
             "venues": [{"venue": "kraken", "listed": True, "listings": [market], "errors": [],
                         "markets": [market | {"book": {"bids": [["1", "1"]], "asks": [["2", "1"]],
                                                        "quality": "usable", "age_ms": 0},
                                                "tape": [], "errors": []}],
-                        "funding": {"networks": [network]}}],
+                        "funding": {"networks": [network], "deposit": None, "withdrawal": None},
+                        "capabilities": {}}],
             "spot_spreads": [], "spot_comparison_coverage": {"evaluated": 0},
         }
         text = StringIO()
@@ -229,14 +263,42 @@ class CliTest(unittest.TestCase):
                 self.assertTrue(message.endswith("?????\n"))
                 self.assertTrue(all(char.isprintable() for char in message[:-1]))
 
-    @patch("arbitrage_checker.cli.scan_venue")
-    def test_all_venue_failures_keep_json_and_unknown_listing_state(self, scan_venue):
-        scan_venue.return_value = {"venue": "kraken", "listed": None, "markets": []}
+    @patch("arbitrage_checker.venues.funding", return_value=None)
+    @patch("arbitrage_checker.venues.ccxt.kraken")
+    def test_all_venue_failures_keep_json_and_unknown_listing_state(self, kraken, funding_mock):
+        kraken.return_value.load_markets.side_effect = ccxt.NetworkError()
         output = StringIO()
         with redirect_stdout(output):
             status = main(["scan", "btc", "--venues", "kraken", "--json"])
         self.assertEqual(status, 1)
         self.assertIsNone(json.loads(output.getvalue())["venues"][0]["listed"])
+        funding_mock.assert_called_once()
+
+    @patch("arbitrage_checker.venues.funding")
+    @patch("arbitrage_checker.venues.ccxt.upbit")
+    def test_discovery_only_skips_all_sampling(self, upbit, funding_mock):
+        upbit.return_value.markets = {
+            "BTC/KRW": {"id": "KRW-BTC", "symbol": "BTC/KRW", "base": "BTC", "quote": "KRW", "type": "spot"}
+        }
+        output = StringIO()
+        with redirect_stdout(output):
+            status = main(["scan", "btc", "--venues", "upbit", "--discovery-only", "--json"])
+        self.assertEqual(status, 0)
+        result, = json.loads(output.getvalue())["venues"]
+        self.assertEqual(result["listings"][0]["id"], "KRW-BTC")
+        self.assertFalse(result["markets"])
+        funding_mock.assert_not_called()
+        upbit.return_value.fetch_order_book.assert_not_called()
+
+    def test_catalog_presets_are_deduplicated_and_korean_alias_resolves(self):
+        output = StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(["venues", "--json"]), 0)
+        catalog = json.loads(output.getvalue())
+        self.assertEqual(tuple(catalog["presets"]["ranked"]), RANKED)
+        self.assertEqual(tuple(catalog["presets"]["korea"]), KOREA)
+        self.assertEqual(len(ALL), len(set(ALL)))
+        self.assertEqual(catalog["aliases"]["digitalx"], "korbit")
 
     @patch("arbitrage_checker.venues.funding", return_value=None)
     @patch("arbitrage_checker.venues.ccxt.bitstamp")
@@ -262,6 +324,22 @@ class CliTest(unittest.TestCase):
         self.assertIsNone(healthy["markets"][0]["contractSize"])
         self.assertEqual(funding_mock.call_count, 2)
 
+    @patch("arbitrage_checker.venues.ccxt.upbit")
+    @patch("arbitrage_checker.venues.ccxt.bitflyer")
+    def test_adapter_parse_error_preserves_healthy_venue(self, bitflyer, upbit):
+        bitflyer.return_value.load_markets.side_effect = AttributeError("malformed upstream market")
+        upbit.return_value.markets = {
+            "BTC/KRW": {"id": "KRW-BTC", "symbol": "BTC/KRW", "base": "BTC", "quote": "KRW", "type": "spot"},
+        }
+        output = StringIO()
+        with redirect_stdout(output):
+            status = main(["scan", "BTC", "--venues", "bitflyer,upbit", "--discovery-only", "--json"])
+        self.assertEqual(status, 0)
+        broken, healthy = json.loads(output.getvalue())["venues"]
+        self.assertIsNone(broken["listed"])
+        self.assertEqual(broken["errors"][0]["kind"], "AttributeError")
+        self.assertIs(healthy["listed"], True)
+
 
 class TransportTest(unittest.TestCase):
     @patch.dict("os.environ", {}, clear=True)
@@ -277,6 +355,21 @@ class TransportTest(unittest.TestCase):
 
     def test_age_without_a_valid_date(self):
         self.assertEqual(transport_time({"Date": "invalid", "Age": "120"}, 180000), 60000)
+
+    @patch.dict("os.environ", {"ARBCHK_MARKET_DATA": "1"})
+    @patch("requests.Session.send")
+    def test_only_reviewed_read_post_routes_are_permitted(self, send):
+        with PublicSession([("market-data.example", "/info")]) as session:
+            session.post("https://market-data.example/info", json={"type": "book"})
+            for method, url in (
+                ("POST", "https://market-data.example/order"),
+                ("POST", "https://different.example/info"),
+                ("POST", "http://market-data.example/info"),
+                ("DELETE", "https://market-data.example/info"),
+            ):
+                with self.subTest(method=method, url=url), self.assertRaises(ccxt.NotSupported):
+                    session.request(method, url)
+        send.assert_called_once()
 
     @patch("requests.sessions.get_netrc_auth")
     def test_disables_ambient_origin_credentials_initially_and_on_redirect(self, netrc):

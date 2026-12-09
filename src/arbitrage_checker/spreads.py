@@ -5,7 +5,7 @@ from decimal import Decimal, localcontext
 from fractions import Fraction
 from itertools import permutations
 
-from .venues import book_levels, market_decimal, utc
+from .venues import book_levels, market_decimal, restricted_orders, utc
 
 # HTTP Date is normally rounded to whole seconds. Allow modest clock drift.
 CLOCK_TOLERANCE_MS = 2000
@@ -106,22 +106,19 @@ def compare(results, size, fee_bps, max_age_ms, max_skew_ms, as_of):
             mark_quality(book, as_of, max_age_ms)
             if market["type"] != "spot" or book["quality"] != "usable":
                 continue
-            flags = market.get("order_flags", {})
-            if market.get("active") is False or any(flags.get(flag) for flag in (
-                "post_only", "cancel_only", "auction_mode", "view_only", "market_orders_disabled",
-                "limit_only", "trading_disabled", "is_disabled",
-            )):
+            if market.get("active") is False or restricted_orders(market.get("order_flags", {})):
                 coverage["restricted_spot_books"] += 1
                 continue
+            group = result.get("comparison_group", result["venue"])
             by_pair[(market["base"], market["quote"])].append((
-                result["venue"], market, _fill(book["asks"], size), _fill(book["bids"], size),
+                result["venue"], group, market, _fill(book["asks"], size), _fill(book["bids"], size),
             ))
             coverage["usable_spot_books"] += 1
 
     spreads = []
     for (base, quote), markets in by_pair.items():
-        for (buy_venue, buy, buy_cost, _), (sell_venue, sell, _, sell_value) in permutations(markets, 2):
-            if buy_venue == sell_venue:
+        for (buy_venue, buy_group, buy, buy_cost, _), (sell_venue, sell_group, sell, _, sell_value) in permutations(markets, 2):
+            if buy_group == sell_group:
                 continue
             coverage["pairs_tested"] += 1
             buy_book, sell_book = buy["book"], sell["book"]

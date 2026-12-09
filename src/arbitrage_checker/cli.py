@@ -3,11 +3,16 @@
 import argparse
 import json
 import re
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from decimal import Decimal, InvalidOperation
 
+from .catalog import ALIASES, ALL, PRESETS, venue_metadata
 from .spreads import compare
-from .venues import ALL, DEFAULT, now_ms, scan_venue, utc
+from .venues import (
+    discovery, market_order_flags, now_ms, open_exchange, restricted_orders, sample_books, supplemental, utc,
+)
 
 
 def terminal_text(text):
@@ -27,7 +32,8 @@ def currency(value):
 
 
 def venue_list(value):
-    venues = tuple(dict.fromkeys(item.strip().lower() for item in value.split(",")))
+    names = (item.strip().lower() for item in value.split(","))
+    venues = tuple(dict.fromkeys(ALIASES.get(name, name) for name in names))
     unknown = set(venues).difference(ALL)
     if unknown:
         raise argparse.ArgumentTypeError(f"unknown venue(s): {', '.join(sorted(unknown))}")
@@ -59,23 +65,38 @@ def decimal_value(low, high):
 
 
 def scan(args):
-    venues = args.venues or (ALL if args.preset == "all" else DEFAULT)
+    venues = args.venues or PRESETS[args.preset]
     started = now_ms()
-    with ThreadPoolExecutor(max_workers=len(venues)) as pool:
-        jobs = [
-            pool.submit(scan_venue, venue, args.asset, args.quote, args.tape, args.max_markets, args.timeout)
-            for venue in venues
-        ]
-        results = [job.result() for job in jobs]
+    with ExitStack() as stack, ThreadPoolExecutor(max_workers=min(args.workers, len(venues))) as pool:
+        exchanges = [open_exchange(stack, venue, args.timeout) for venue in venues]
+        catalogs = list(pool.map(lambda item: discovery(*item, args.asset), zip(exchanges, venues)))
+        results = [result for result, _ in catalogs]
 
-    as_of = now_ms()
-    spreads, coverage = compare(
-        results, args.size, args.fee_bps, args.max_age * 1000, args.max_skew * 1000, as_of
-    )
+        if not args.discovery_only:
+            quote_groups = {
+                (result["comparison_group"], market["quote"])
+                for result, markets in catalogs for market in markets
+                if result["capabilities"]["book"] and market["type"] == "spot"
+                and market.get("active") is not False
+                and not restricted_orders(market_order_flags(result["venue"], market))
+            }
+            overlap = Counter(quote for _, quote in quote_groups)
+            list(pool.map(
+                lambda item: sample_books(item[0], *item[1], args.quote, args.max_markets, overlap),
+                zip(exchanges, catalogs),
+            ))
+
+        book_as_of = now_ms()
+        spreads, coverage = compare(
+            results, args.size, args.fee_bps, args.max_age * 1000, args.max_skew * 1000, book_as_of
+        )
+        if not args.discovery_only:
+            list(pool.map(lambda item: supplemental(*item, args.asset, args.tape), zip(exchanges, results)))
     return {
         "schema_version": "legacy-1.1", "asset": args.asset, "quote_filter": args.quote,
         "market_number_encoding": "decimal strings from CCXT normalized inputs; upstream floats may have lost wire precision",
-        "started_at": utc(started), "as_of": utc(as_of), "size": str(args.size),
+        "started_at": utc(started), "as_of": utc(book_as_of), "completed_at": utc(now_ms()),
+        "discovery_only": args.discovery_only, "size": str(args.size),
         "fee_bps_per_leg": str(args.fee_bps) if args.fee_bps is not None else None,
         "max_age_seconds": args.max_age, "max_skew_seconds": args.max_skew,
         "venues": results, "spot_spreads": spreads, "spot_comparison_coverage": coverage,
@@ -86,7 +107,8 @@ def show(report):
     def line(text):
         print(terminal_text(text))
 
-    line(f"{report['asset']} market snapshot | {report['as_of']}")
+    phase = "market listings" if report["discovery_only"] else "market snapshot"
+    line(f"{report['asset']} {phase} | {report['as_of']}")
     for venue in report["venues"]:
         print()
         line(venue["venue"])
@@ -100,13 +122,17 @@ def show(report):
             ))
         if venue.get("markets_omitted"):
             line(f"  {venue['markets_omitted']} books omitted by --max-markets")
+        if not report["discovery_only"]:
+            for feature, supported in venue["capabilities"].items():
+                if not supported:
+                    line(f"  Public {feature} coverage unavailable")
         for market in venue["markets"]:
             book = market["book"]
             if book:
                 bid = book["bids"][0][0] if book["bids"] else None
                 ask = book["asks"][0][0] if book["asks"] else None
                 stamp = (
-                    f"{book['age_ms'] / 1000:.1f}s old" if book["quality"] == "usable"
+                    f"{book['age_ms'] / 1000:.1f}s old at snapshot" if book["quality"] == "usable"
                     else book["quality"].replace("_", " ")
                 )
                 line(f"  {market['symbol']}  bid {bid} / ask {ask}  ({stamp})")
@@ -119,6 +145,8 @@ def show(report):
                 line(f"  {market['symbol']} {item['step']}: {item['kind']}")
         funding = venue["funding"]
         if funding:
+            if funding["deposit"] is not None or funding["withdrawal"] is not None:
+                line(f"  Asset-level funding  deposit={funding['deposit']} withdrawal={funding['withdrawal']}")
             for row in funding["networks"]:
                 directions = f"deposit={row['deposit']} withdrawal={row['withdrawal']}"
                 label = row["network"] or row.get("component_name") or "Unspecified network"
@@ -126,6 +154,8 @@ def show(report):
             if not funding["networks"]:
                 print("  Transfer networks unknown")
 
+    if report["discovery_only"]:
+        return
     print()
     line(f"Indicative spot spreads at size {report['size']} (matched by ticker)")
     for row in report["spot_spreads"]:
@@ -146,13 +176,18 @@ def show(report):
 def main(argv=None):
     parser = ArgumentParser(prog="arb-check", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("venues", help="show supported venue IDs and presets")
+    venues_parser = commands.add_parser("venues", help="show venue IDs and presets")
+    venues_parser.add_argument("--json", action="store_true", help="include aliases and validation status")
     args_parser = commands.add_parser("scan", help="fetch a live snapshot for one asset")
     args_parser.add_argument("asset", type=currency)
     args_parser.add_argument("--quote", type=currency, help="limit books and tape to this quote")
     selection = args_parser.add_mutually_exclusive_group()
-    selection.add_argument("--preset", choices=("default", "all"), default="default")
+    selection.add_argument("--preset", choices=tuple(PRESETS), default="default")
     selection.add_argument("--venues", type=venue_list, help="comma-separated venue IDs")
+    args_parser.add_argument("--discovery-only", action="store_true",
+                             help="list venues and markets without depth, tape or funding requests")
+    args_parser.add_argument("--workers", type=bounded_int(1, 24), default=12,
+                             help="maximum concurrent venues per phase (default: 12)")
     args_parser.add_argument("--size", type=decimal_value("0.00000001", "1000000000000"),
                              default=Decimal(1), help="base units per leg (default: 1)")
     args_parser.add_argument("--fee-bps", type=decimal_value("0", "10000"),
@@ -171,8 +206,14 @@ def main(argv=None):
 
     args = parser.parse_args(argv)
     if args.command == "venues":
-        print("default: " + ", ".join(DEFAULT))
-        print("all: " + ", ".join(ALL))
+        if args.json:
+            print(json.dumps({
+                "presets": dict(PRESETS), "aliases": ALIASES,
+                "venues": [venue_metadata(venue) for venue in ALL],
+            }, indent=2))
+        else:
+            for preset, venues in PRESETS.items():
+                print(f"{preset}: " + ", ".join(venues))
         return 0
     report = scan(args)
     if args.json:

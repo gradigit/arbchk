@@ -396,7 +396,11 @@ std::vector<Adapter> select_adapters(const std::vector<Adapter> &adapters, const
                                      const std::vector<string> &selection,
                                      const std::vector<string> &allowlist) {
     const std::set<string> defaults = {"kraken", "krakenfutures", "coinbase", "bitflyer", "bitstamp"};
-    if (preset != "default" && preset != "live" && preset != "korea" && preset != "all")
+    const std::set<string> ranked = {"binance", "coinbase", "upbit", "okx", "bybit", "bitget",
+                                    "gate", "kucoin", "mexc", "htx", "bingx", "xt"};
+    const std::set<string> japan = {"bitflyer", "bitbank", "coincheck", "gmocoin", "okj", "zaif"};
+    if (preset != "default" && preset != "live" && preset != "korea" && preset != "ranked" &&
+        preset != "japan" && preset != "all")
         throw std::invalid_argument("unknown preset: " + preset);
     auto contains = [](const auto &set, const string &id) {
         return std::find(set.begin(), set.end(), id) != set.end();
@@ -415,6 +419,8 @@ std::vector<Adapter> select_adapters(const std::vector<Adapter> &adapters, const
                                            : (preset == "all" ||
                                               (preset == "live" && live_book_supported(a.id) && live_trade_supported(a.id)) ||
                                               (preset == "korea" && is_korean_spot_venue(a.id)) ||
+                                              (preset == "ranked" && ranked.contains(a.operator_id)) ||
+                                              (preset == "japan" && japan.contains(a.id)) ||
                                               (preset == "default" && defaults.contains(a.id)));
         if (selected && !allowlist.empty() && !contains(allowlist, a.id)) {
             if (!selection.empty())
