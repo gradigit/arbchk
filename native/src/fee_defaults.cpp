@@ -38,6 +38,9 @@ const std::map<string, FeeDefault> &table() {
         {"gate", {"10", "10", "https://www.gate.io/en/fee", "2026-12-09", {}}},
         {"valr", {"35", "18", "https://support.valr.com/hc/en-us/articles/360015777451", "2026-12-09", {}}},
         {"independentreserve", {"50", "50", "https://www.independentreserve.com/fees", "2026-12-09", {}}},
+        {"bitvavo", {"25", "15", "https://bitvavo.com/en/fees", "2026-12-09", {}}},
+        {"poloniex", {"10", "10", "https://www.poloniex.com/app/fee/spot", "2026-12-09", {}}},
+        {"lbank", {"10", "10", "https://www.lbank.com/academy/article/lbank-pay-fees-hidden", "2026-12-09", {}}},
     };
     return values;
 }
