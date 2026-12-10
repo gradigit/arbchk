@@ -408,7 +408,8 @@ Json carry_offline(const Json &report, const Json &position) {
                         {"interval_minutes", funding.value("interval_minutes", Json(nullptr))}};
             const auto interval = funding.value("interval_minutes", Json(nullptr));
             if (interval.is_number_integer() && interval.get<Millis>() > 0) {
-                const mpq_class annualized = value * 525600 / interval.get<Millis>();
+                mpq_class annualized = value * 525600;
+                annualized /= interval.get<Millis>();
                 row["annualized_fraction"] = decimal_text(annualized);
             }
             rows.push_back(std::move(row));
@@ -465,7 +466,8 @@ Json carry_offline(const Json &report, const Json &position) {
             !funding.at(0).at("interval_minutes").is_number_integer())
             throw std::invalid_argument("hedging needs a funding interval in the saved report");
         const mpq_class value = parse_decimal(scalar(funding.at(0).at("value")));
-        const mpq_class periods = hold_hours * 60 / funding.at(0).at("interval_minutes").get<Millis>();
+        mpq_class periods = hold_hours * 60;
+        periods /= funding.at(0).at("interval_minutes").get<Millis>();
         const mpq_class basis_fraction = parse_decimal(basis.get<string>()) / 10000;
         const mpq_class funding_fraction = value * periods;
         const bool short_perp = spot_side == "long";

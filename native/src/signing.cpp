@@ -81,7 +81,7 @@ std::vector<string> mexc_headers(const ApiKey &key) {
 
 std::vector<string> upbit_headers(const ApiKey &key, const string &nonce, const string &query_hash) {
     const auto encoded = [](const string &raw) {
-        std::array<unsigned char, 4 * ((EVP_MAX_MD_SIZE + 2) / 3) + 1> buffer{};
+        std::vector<unsigned char> buffer(4 * ((raw.size() + 2) / 3) + 1);
         const int written = EVP_EncodeBlock(buffer.data(), reinterpret_cast<const unsigned char *>(raw.data()),
                                            static_cast<int>(raw.size()));
         string text(reinterpret_cast<const char *>(buffer.data()), static_cast<std::size_t>(written));
