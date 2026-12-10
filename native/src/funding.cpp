@@ -313,6 +313,8 @@ string endpoint(const string &venue, const string &asset) {
         return "https://api.upbit.com/v1/status/wallet";
     if (venue == "cryptocom")
         return "https://api.crypto.com/exchange/v1/private/get-currency-networks";
+    if (venue == "phemex")
+        return "https://api.phemex.com/exchange/public/cfg/chain-settings";
     if (venue == "binance")
         return "https://www.binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll";
     return extra_public_funding_url(venue, asset);
@@ -561,6 +563,27 @@ void read_flags(Json &result, const string &venue, const string &asset, const Js
                 entry["contract_address"] = address;
             fixed_fee(entry, field(network, "withdrawFee"));
             entry["withdrawal_minimum"] = minimum(field(network, "withdrawMin"));
+            result["networks"].push_back(std::move(entry));
+        }
+    } else if (venue == "phemex") {
+        require(field(body, "code") == 0, "Phemex chain request failed");
+        const auto &data = field(body, "data");
+        const auto chains = data.find(asset);
+        if (chains == data.end())
+            return;
+        require(chains->is_array(), "invalid Phemex chain list");
+        result["status"] = "reported";
+        for (const auto &chain : *chains) {
+            const auto closed = field(chain, "permanentlyClosed");
+            const bool blocked = closed.is_number() && closed.get<int>() != 0;
+            const auto active = field(chain, "inUse") != false;
+            Json entry{{"network", text(field(chain, "displayNetwork"))},
+                       {"deposit", blocked ? Json(false) : Json(nullptr)},
+                       {"withdrawal", blocked ? Json(false) : Json(nullptr)},
+                       {"component_status", blocked ? Json("permanently_closed")
+                                                     : active ? Json("listed") : Json("not_in_use")}};
+            if (entry["network"].is_null())
+                entry["network"] = text(field(chain, "chainName"));
             result["networks"].push_back(std::move(entry));
         }
     } else if (venue == "cryptocom") {
