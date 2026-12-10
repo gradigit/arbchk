@@ -47,6 +47,10 @@ const std::map<string, FeeDefault> &table() {
         {"foxbit", {"50", "25", "https://foxbit.com.br/taxas-e-limites/", "2026-12-11", {}}},
         {"binanceus", {"2", "0", "https://www.binance.us/fees", "2026-12-11", {}}},
         {"whitebit", {"10", "10", "https://docs.whitebit.com/products/spot/overview", "2026-12-11", {}}},
+        {"hyperliquidspot", {"7", "4", "https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees", "2026-12-11",
+                              {{"0", "4", "7"}, {"5000000", "3", "6"}, {"25000000", "2", "5"},
+                               {"100000000", "1", "4"}, {"500000000", "0", "3.5"},
+                               {"2000000000", "0", "3"}, {"7000000000", "0", "2.5"}}}},
     };
     return values;
 }
