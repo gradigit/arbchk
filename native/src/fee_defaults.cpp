@@ -45,6 +45,8 @@ const std::map<string, FeeDefault> &table() {
         {"binancetr", {"20", "10", "https://www.binance.tr/en/fees/schedule", "2026-12-11", {}}},
         {"bitso", {"78", "60", "https://bitso.com/fees", "2026-12-11", {}}},
         {"foxbit", {"50", "25", "https://foxbit.com.br/taxas-e-limites/", "2026-12-11", {}}},
+        {"binanceus", {"2", "0", "https://www.binance.us/fees", "2026-12-11", {}}},
+        {"whitebit", {"10", "10", "https://docs.whitebit.com/products/spot/overview", "2026-12-11", {}}},
     };
     return values;
 }
