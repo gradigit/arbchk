@@ -41,6 +41,10 @@ const std::map<string, FeeDefault> &table() {
         {"bitvavo", {"25", "15", "https://bitvavo.com/en/fees", "2026-12-09", {}}},
         {"poloniex", {"10", "10", "https://www.poloniex.com/app/fee/spot", "2026-12-09", {}}},
         {"lbank", {"10", "10", "https://www.lbank.com/academy/article/lbank-pay-fees-hidden", "2026-12-09", {}}},
+        {"tokocrypto", {"20", "10", "https://support.tokocrypto.com/hc/en-us/articles/360004044591", "2026-12-11", {}}},
+        {"binancetr", {"20", "10", "https://www.binance.tr/en/fees/schedule", "2026-12-11", {}}},
+        {"bitso", {"78", "60", "https://bitso.com/fees", "2026-12-11", {}}},
+        {"foxbit", {"50", "25", "https://foxbit.com.br/taxas-e-limites/", "2026-12-11", {}}},
     };
     return values;
 }
