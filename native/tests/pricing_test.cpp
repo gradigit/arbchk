@@ -202,7 +202,7 @@ void decimal_input_contract() {
     check(decimal_text(mpq_class(-1, 8)) == "-0.125", "exact terminating decimal");
     check(decimal_text(mpq_class(2, 3)) == "0." + string(24, '6'),
           "nonterminating ratios use the documented 24 significant digits");
-    for (const string &bad : {"", "NaN", "1e100000", "-inf", "1e", "1/7", "1..0"}) {
+    for (const string bad : {"", "NaN", "1e100000", "-inf", "1e", "1/7", "1..0"}) {
         bool rejected = false;
         try {
             (void)parse_decimal(bad);
@@ -211,7 +211,7 @@ void decimal_input_contract() {
         }
         check(rejected, "malformed decimal accepted: " + bad);
     }
-    for (const string &bad_fee : {"-1", "10001", "nan"}) {
+    for (const string bad_fee : {"-1", "10001", "nan"}) {
         auto opts = options();
         opts.fee_bps = bad_fee;
         bool rejected = false;

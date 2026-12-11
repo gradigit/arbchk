@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from decimal import Decimal
@@ -261,6 +263,48 @@ class CliTest(unittest.TestCase):
         self.assertEqual(healthy["markets"][0]["book"]["quality"], "usable")
         self.assertIsNone(healthy["markets"][0]["contractSize"])
         self.assertEqual(funding_mock.call_count, 2)
+
+
+class LegacyDependencyTest(unittest.TestCase):
+    @staticmethod
+    def run_without(missing, body):
+        script = (
+            "import builtins\n"
+            "real = builtins.__import__\n"
+            f"missing = {tuple(missing)!r}\n"
+            "def fake(name, *args, **kwargs):\n"
+            "    if name in missing:\n"
+            "        raise ModuleNotFoundError(f\"No module named {name!r}\", name=name)\n"
+            "    return real(name, *args, **kwargs)\n"
+            "builtins.__import__ = fake\n" + body
+        )
+        return subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+
+    def test_cli_explains_the_missing_legacy_extra(self):
+        result = self.run_without(
+            ("ccxt", "requests"),
+            "import runpy\nrunpy.run_module('arbitrage_checker.cli', run_name='__main__')\n",
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("arbitrage-checker[legacy]", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_cli_does_not_mask_unrelated_import_errors(self):
+        result = self.run_without(
+            ("math",), "import runpy\nrunpy.run_module('arbitrage_checker.cli', run_name='__main__')\n"
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("ModuleNotFoundError", result.stderr)
+        self.assertNotIn("arbitrage-checker[legacy]", result.stderr)
+
+    def test_importing_the_module_stays_an_import_error(self):
+        result = self.run_without(
+            ("ccxt", "requests"),
+            "try:\n    import arbitrage_checker.cli\nexcept ImportError:\n    print('caught')\n",
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip(), "caught")
+        self.assertNotIn("arbitrage-checker[legacy]", result.stderr)
 
 
 class TransportTest(unittest.TestCase):

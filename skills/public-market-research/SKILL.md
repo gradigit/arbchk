@@ -3,7 +3,7 @@ name: public-market-research
 description: Investigates market listings, price differences, derivatives funding, and crypto transfer routes using public exchange and protocol sources. Use for websites-only research or an independent source-based cross-check. For arb-check acquisitions or saved CLI evidence, use arbitrage-checker.
 license: Apache-2.0
 metadata:
-  version: "1.10.1"
+  version: "1.10.2"
 ---
 
 # Public market research

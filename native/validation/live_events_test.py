@@ -14,6 +14,22 @@ NOW = 1796472000000
 KRAKEN, COINBASE = MARKETS[:2]
 
 
+def make_test_directory(path):
+    """Create a directory tree that the live-test installation check accepts.
+
+    mkdir() applies the caller's umask, and a permissive umask can make the
+    intermediate directories group-writable. The check correctly rejects those,
+    so the fixtures set explicit modes instead of inheriting one.
+    """
+    missing = []
+    while not path.exists():
+        missing.append(path)
+        path = path.parent
+    for directory in reversed(missing):
+        directory.mkdir()
+        directory.chmod(0o755)
+
+
 def descriptor(market):
     return {
         "venue": market.venue,
@@ -228,6 +244,14 @@ class VerifierTest(unittest.TestCase):
 
 
 class LiveTestBinaryTest(unittest.TestCase):
+    def setUp(self):
+        # Exercise the fixture modes under a permissive umask as well: GitHub
+        # runners use 022, where the old mkdir(parents=True) happened to work.
+        self.previous_umask = os.umask(0o002)
+
+    def tearDown(self):
+        os.umask(self.previous_umask)
+
     @patch.dict("os.environ", {}, clear=True)
     def test_missing_permission_stops_before_binary_selection(self):
         with self.assertRaisesRegex(SystemExit, "ARBCHK_MARKET_DATA"):
@@ -238,10 +262,10 @@ class LiveTestBinaryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             installed = home / ".local/bin/arb-check"
-            installed.parent.mkdir(parents=True)
+            make_test_directory(installed.parent)
             installed.touch(mode=0o700)
             config = home / ".config/arbchk/live-test-binary"
-            config.parent.mkdir(parents=True)
+            make_test_directory(config.parent)
             config.write_text(f"{installed}\n")
             alias = home / "project-cli"
             alias.symlink_to(installed)
@@ -261,7 +285,7 @@ class LiveTestBinaryTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
             installed = home / ".local/bin/arb-check"
-            installed.parent.mkdir(parents=True)
+            make_test_directory(installed.parent)
             installed.touch(mode=0o700)
             other = home / "arb-check"
             other.touch(mode=0o700)
@@ -272,7 +296,7 @@ class LiveTestBinaryTest(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "Local live tests require"):
                     live_test_binary(other)
                 config = home / ".config/arbchk/live-test-binary"
-                config.parent.mkdir(parents=True)
+                make_test_directory(config.parent)
                 config.write_text(f"{other}\n")
                 with self.assertRaisesRegex(SystemExit, "Local live tests require"):
                     live_test_binary()

@@ -611,7 +611,7 @@ void Summary::report(const Json &record, const Locator &loc) {
                     child(child(base, "markets"), std::to_string(j)), std::move(fields));
             }
         }
-    for (const auto [key, label, rank] :
+    for (const auto &[key, label, rank] :
          {std::tuple{"book_quality", "book_quality", 3u}, std::tuple{"observations", "carry_observation", 2u}}) {
         const auto &entries = field(record, key);
         if (!entries.is_array())

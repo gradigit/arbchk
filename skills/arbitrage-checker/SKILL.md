@@ -2,9 +2,9 @@
 name: arbitrage-checker
 description: Uses arb-check to screen a spot watchlist, capture public books and trades, price routes at a specified size or budget, and replay saved evidence. Use for CLI-based research on market spreads, regional premiums, funding, inventory return, or acquisition gaps. For a websites-only investigation, use public-market-research.
 license: Apache-2.0
-compatibility: Requires arb-check 1.10.1 for the documented CLI. Acquisition uses public exchange endpoints. Evidence replay runs locally.
+compatibility: Tested with arb-check 1.10.2; requires 1.10.1 or later for the documented CLI. Acquisition uses public exchange endpoints. Evidence replay runs locally.
 metadata:
-  version: "1.10.1"
+  version: "1.10.2"
 ---
 
 # Arbitrage checker

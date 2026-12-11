@@ -36,12 +36,14 @@ if(UNIX)
     target_include_directories(arb-ix-address-test PRIVATE
       "${ix_patched_root}/ixwebsocket" "${ixwebsocket_SOURCE_DIR}/ixwebsocket")
     target_link_libraries(arb-ix-address-test PRIVATE ixwebsocket Threads::Threads)
+    arb_test_warnings(arb-ix-address-test)
     add_test(NAME ix-address-fallback COMMAND arb-ix-address-test)
     set_tests_properties(ix-address-fallback PROPERTIES TIMEOUT 10)
 
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_executable(arb-ix-redirect-test "${CMAKE_CURRENT_LIST_DIR}/ixwebsocket-redirect-test.cpp")
     target_link_libraries(arb-ix-redirect-test PRIVATE ixwebsocket Threads::Threads)
+    arb_test_warnings(arb-ix-redirect-test)
     add_test(NAME ix-redirect-rejection COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_LIST_DIR}/../validation/ixwebsocket_redirect.py" --offline
       WORKING_DIRECTORY "$<TARGET_FILE_DIR:arb-ix-redirect-test>")
