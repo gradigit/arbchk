@@ -129,9 +129,8 @@ if(BUILD_TESTING)
     add_test(NAME tui-pty COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/tui_pty.py" --offline
              WORKING_DIRECTORY "$<TARGET_FILE_DIR:arb-tui-fixture>")
     set_tests_properties(tui-pty PROPERTIES TIMEOUT ${ARB_TUI_PTY_TIMEOUT})
-    add_test(NAME bench-gate COMMAND "${Python3_EXECUTABLE}"
-             "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/bench_gate.py"
-             --binary "$<TARGET_FILE:arb-bench>" --max-p50-us 50000)
+    add_test(NAME bench-gate COMMAND sh -c
+             "\"$<TARGET_FILE:arb-bench>\" | \"${Python3_EXECUTABLE}\" \"${CMAKE_CURRENT_SOURCE_DIR}/native/validation/bench_gate.py\" --max-p50-us 50000")
     set_tests_properties(bench-gate PROPERTIES TIMEOUT 180)
   endif()
   add_executable(arb-bench native/tests/bench.cpp)
