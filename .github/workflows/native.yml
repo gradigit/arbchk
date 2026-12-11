@@ -30,7 +30,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libgmp-dev libssl-dev openssl zlib1g-dev
       - name: Install macOS development libraries
         if: runner.os == 'macOS'
-        run: brew install gmp
+        run: |
+          brew install gmp openssl
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl)" >> "$GITHUB_ENV"
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Compile

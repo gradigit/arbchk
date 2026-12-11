@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <stdexcept>
 #include <sys/stat.h>
 
@@ -31,9 +32,10 @@ struct Env {
 struct Scratch {
     fs::path path;
     Scratch() {
-        auto pattern = (fs::temp_directory_path() / "arb-keys-XXXXXX").string();
-        require(::mkdtemp(pattern.data()) != nullptr, "could not create key fixture directory");
-        path = pattern;
+        std::random_device device;
+        path = fs::temp_directory_path() / ("arb-keys-" + std::to_string(device()));
+        fs::create_directories(path);
+        require(fs::is_directory(path), "could not create key fixture directory");
     }
     ~Scratch() {
         std::error_code ignored;

@@ -9,7 +9,7 @@ A positive spread can disappear after depth, taker fees or quote conversion. A p
 From the checkout root on macOS, install Xcode or its command line tools and Homebrew. Run in fish.
 
 ```fish
-brew install cmake gmp
+brew install cmake gmp openssl
 if test -d /Applications/Xcode.app/Contents/Developer
     set -lx DEVELOPER_DIR /Applications/Xcode.app/Contents/Developer
     set -lx SDKROOT (xcrun --sdk macosx --show-sdk-path)
