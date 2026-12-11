@@ -408,7 +408,7 @@ Json carry_offline(const Json &report, const Json &position) {
                         {"interval_minutes", funding.value("interval_minutes", Json(nullptr))}};
             const auto interval = funding.value("interval_minutes", Json(nullptr));
             if (interval.is_number_integer() && interval.get<Millis>() > 0) {
-                const mpq_class divisor = interval.get<Millis>();
+                const mpq_class divisor = parse_decimal(std::to_string(interval.get<Millis>()));
                 row["annualized_fraction"] = decimal_text(mpq_class(value * 525600) / divisor);
             }
             rows.push_back(std::move(row));
@@ -465,7 +465,7 @@ Json carry_offline(const Json &report, const Json &position) {
             !funding.at(0).at("interval_minutes").is_number_integer())
             throw std::invalid_argument("hedging needs a funding interval in the saved report");
         const mpq_class value = parse_decimal(scalar(funding.at(0).at("value")));
-        const mpq_class divisor = funding.at(0).at("interval_minutes").get<Millis>();
+        const mpq_class divisor = parse_decimal(std::to_string(funding.at(0).at("interval_minutes").get<Millis>()));
         const mpq_class periods = mpq_class(hold_hours * 60) / divisor;
         const mpq_class basis_fraction = parse_decimal(basis.get<string>()) / 10000;
         const mpq_class funding_fraction = value * periods;
