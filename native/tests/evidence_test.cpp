@@ -46,8 +46,7 @@ struct Scratch {
     std::filesystem::path path;
 };
 
-Json run(std::vector<string> arguments, std::size_t max_bytes = 8192) {
-    arguments.insert(arguments.end(), {"--max-bytes", std::to_string(max_bytes)});
+Json run(std::vector<string> arguments, std::size_t max_bytes = 8192) {    arguments.insert(arguments.end(), {"--max-bytes", std::to_string(max_bytes)});
     std::ostringstream out, err;
     const auto rc = arb::run_evidence(arguments, out, err);
     if (rc)
@@ -55,6 +54,12 @@ Json run(std::vector<string> arguments, std::size_t max_bytes = 8192) {
     require(err.str().empty(), "evidence wrote unexpected diagnostics");
     require(out.str().size() <= max_bytes && out.str().ends_with('\n'), "evidence exceeded its output budget");
     return Json::parse(out.str());
+}
+
+std::pair<int, string> raw(std::vector<string> arguments) {
+    std::ostringstream out, err;
+    const auto code = arb::run_evidence(arguments, out, err);
+    return {code, out.str()};
 }
 
 const Json &row(const Json &result, const string &kind) {
@@ -97,6 +102,8 @@ void archived_snapshot(const Scratch &scratch) {
     const auto detail = run({"detail", path, "--line", "1", "--offset", "0", "--hash", hash,
                              "--pointer", "/an~1object/~0value"});
     require(detail["value"] == "0.0000100", "JSON pointer escaped path or decimal fidelity changed");
+    const auto inferred = run({"detail", path, "--pointer", "/an~1object/~0value"});
+    require(inferred["value"] == "0.0000100", "a pointer without --line did not default to line 1");
     const auto base_pointer = locator["pointer"].get<string>() + "/book/bids";
     const auto first = run({"detail", path, "--line", "1", "--pointer", base_pointer, "--max-rows", "3"});
     require(first["value"] == Json::array({book["bids"][0]}) && first["next_start"] == 1 &&
@@ -147,8 +154,9 @@ void archived_live(const Scratch &scratch) {
     const auto hash = locator.at("hash").get<string>();
     const auto retrieved = run({"detail", path, "--line", "8", "--offset", offset, "--hash", hash,
                                 "--pointer", "/venue"});
-    require(retrieved["value"] == "kucoin" && retrieved["line_verified"] == false,
-            "direct locator hit a different record or claimed to recount archive lines");
+    require(retrieved["value"] == "kucoin" && retrieved["line_verified"].is_null() &&
+                retrieved["offset_verified"] == true && retrieved["hash_verified"] == true,
+            "direct locator hit a different record or misreported its verification fields");
     fails({"detail", path, "--line", "9"}, 1, "terminating newline");
     fails({"detail", path, "--line", "8", "--offset", std::to_string(locator.at("offset").get<std::uint64_t>() + 1),
            "--hash", hash}, 1, "start of an evidence record");
@@ -364,6 +372,96 @@ void archived_decision(const Scratch &scratch) {
     std::filesystem::resize_file(unindexed, 512 * 1024 * 1024 + 1);
     fails({"decision", unindexed}, 1, "snapshot exceeds the decision input limit");
 }
+void capture_replay(const Scratch &scratch) {
+    const auto path = scratch.input("replay.ndjson", R"({"event":"start","seq":1}
+{"event":"book","seq":2,"venue":"a","operator":"a","base":"BTC","quote":"USD","native_market_id":"A","product":"BTC/USD","bids":[["100","1"]],"asks":[["200","1"]],"exchange_ms":1000,"received_ms":1100,"requested_ms":1000,"epoch":1}
+{"event":"book","seq":3,"venue":"b","operator":"b","base":"BTC","quote":"USD","native_market_id":"B","product":"BTC/USD","bids":[["105","1"]],"asks":[["106","1"]],"exchange_ms":1000,"received_ms":1100,"requested_ms":1000,"epoch":1}
+{"event":"book","seq":4,"venue":"a","operator":"a","base":"BTC","quote":"USD","native_market_id":"A","product":"BTC/USD","bids":[["100","1"]],"asks":[["101","1"]],"exchange_ms":1000,"received_ms":1100,"requested_ms":1000,"epoch":1})");
+    const auto plain = run({"replay", path});
+    require(plain["as_of_ms"] == 1100 && plain["markets"] == 2 && plain["books_read"] == 3,
+            "replay did not select the latest book per market");
+    const auto &coverage = plain["pricing"]["spot_comparison_coverage"];
+    require(coverage["usable_spot_books"] == 2 && coverage["evaluated"] == 2 && coverage["positive_gross"] == 1 &&
+                coverage["positive_gross_unknown_fees"] == 1,
+            "replay pricing coverage changed");
+    const auto priced = run({"replay", path, "--fee-bps", "10", "--size", "1", "--venue-fee", "a=5",
+                             "--venue-fee", "b=7", "--max-age-ms", "60000"});
+    require(priced["options"]["fee_bps"] == "10" && priced["options"]["venue_fees"]["a"] == "5" &&
+                priced["options"]["venue_fees"]["b"] == "7",
+            "replay options were not echoed");
+    const auto routed = run({"replay", path, "--size", "1", "--fee-bps", "10", "--route", "--budget", "50",
+                             "--report-quote", "USD"}, 32768);
+    require(routed["route_research"]["routes"].is_array() &&
+                routed["route_research"]["capacity"].is_object() &&
+                routed["route_research"]["asset"] == "BTC",
+            "offline route replay changed");
+    fails({"replay", path, "--budget", "0"}, 2, "--budget");
+    const auto maker = run({"replay", path, "--maker", "--maker-fee-bps", "-1"});
+    require(maker["pricing"]["spot_spreads"][0]["buy_fee_bps"] == "-1" &&
+                maker["pricing"]["spot_spreads"][0]["sell_fee_bps"] == "-1",
+            "maker rebate was not applied");
+    const auto swept = run({"replay", path, "--fee-bps", "10", "--sweep", "0.5,1,2"});
+    require(swept["sweep"].size() == 3 && swept["sweep"][0]["size"] == "0.5" &&
+                swept["sweep"][1]["best_net"] == "3.794" && swept["sweep"][2]["evaluated"] == 0,
+            "size sweep curve changed");
+    fails({"replay", path, "--sweep", "0"}, 2, "--sweep");
+    const auto [csv_code, csv] = raw({"export", path, "--format", "csv"});
+    require(csv_code == 0 && csv.starts_with("line,offset,hash,pointer,kind,field,value\n") &&
+                csv.find(",book,") != string::npos,
+            "CSV export changed");
+    const auto [tsv_code, tsv] = raw({"export", path, "--format", "tsv", "--event", "book"});
+    require(tsv_code == 0 && tsv.starts_with("line\toffset\thash\tpointer\tkind\tfield\tvalue\n") &&
+                tsv.find("book\tevent") != string::npos,
+            "TSV export changed");
+    fails({"export", path, "--format", "xml"}, 2, "--format");
+    const auto &fee_coverage = priced["pricing"]["spot_comparison_coverage"];
+    require(fee_coverage["evaluated_with_assumed_fees"] == 2 && fee_coverage["positive_after_assumed_fees"] == 1,
+            "replay did not apply fee assumptions");
+    const auto late = run({"replay", path, "--as-of-ms", "10000000"});
+    require(late["pricing"]["spot_comparison_coverage"]["usable_spot_books"] == 0,
+            "replay ignored the age budget at a later as-of time");
+    fails({"replay", scratch.input("replay-empty.ndjson", R"({"event":"start"})")}, 2, "no usable book records");
+}
+
+void capture_statistics(const Scratch &scratch) {
+    const auto path = scratch.input("stats.ndjson", R"({"event":"start","seq":1}
+{"event":"book","seq":2,"venue":"a","product":"BTC/USD","exchange_ms":1000,"received_ms":1150,"bids":[[1,2]],"asks":[[2,3]]}
+{"event":"book","seq":3,"venue":"a","product":"BTC/USD","exchange_ms":2000,"received_ms":2250,"bids":[[1,2]],"asks":[[2,3]]}
+{"event":"book","seq":4,"venue":"a","product":"BTC/USD","received_ms":2300,"bids":[[5,1]],"asks":[[4,1]]}
+{"event":"trade","seq":5,"side":"buy","amount":"0.5","price":"10"}
+{"event":"trade","seq":6,"side":"sell","amount":"0.25","price":"12"}
+{"event":"opportunity","seq":7,"state":"open","opened_ms":100,"as_of_ms":100,"gross_bps":"2","fee_adjusted_quote":"-1","snapshot_skew_ms":10}
+{"event":"opportunity","seq":8,"state":"closed","opened_ms":100,"as_of_ms":150,"gross_bps":"4","fee_adjusted_quote":"0.5","snapshot_skew_ms":20}
+{"event":"opportunity","seq":9,"state":"open","opened_ms":200,"as_of_ms":200,"gross_bps":"3","fee_adjusted_quote":"-0.5","snapshot_skew_ms":30})");
+    const auto stats = run({"stats", path, "--json"});
+    require(stats["scope"]["lines"] == 9 && stats["scope"]["records"] == 9 && stats["scope"]["malformed"] == 0,
+            "stats scope changed");
+    require(stats["books"]["count"] == 3 && stats["books"]["venues"]["a"] == 3 &&
+                stats["books"]["exchange_to_receive_ms"]["p50"] == "150" &&
+                stats["books"]["exchange_to_receive_ms"]["max"] == "250" &&
+                stats["books"]["missing_exchange_time"] == 1 && stats["books"]["crossed_books"] == 1,
+            "book aggregates changed");
+    require(stats["trades"]["count"] == 2 && stats["trades"]["buy"] == 1 && stats["trades"]["sell"] == 1 &&
+                stats["trades"]["base_volume"] == "0.75" && stats["trades"]["quote_notional"] == "8",
+            "trade aggregates lost precision or side");
+    const auto &opportunities = stats.at("opportunities");
+    require(opportunities["opened"] == 2 && opportunities["closed"] == 1 && opportunities["still_open"] == 1 &&
+                opportunities["positive_after_fees"] == 1 && opportunities["gross_bps"]["count"] == 3 &&
+                opportunities["gross_bps"]["max"] == "4" && opportunities["open_to_close_ms"]["max"] == "50" &&
+                opportunities["max_gross_bps"]["evidence"]["line"] == 8,
+            "opportunity aggregates or evidence locator changed");
+    require(stats["volatility"]["venues"]["a BTC/USD"]["updates"] == 3 &&
+                stats["volatility"]["venues"]["a BTC/USD"]["mid_volatility_bps"] == "20000.000000" &&
+                stats["volatility"]["venues"]["a BTC/USD"]["return_persistence"] == "0.000000",
+            "mid volatility aggregates changed");
+    const auto snapshot = scratch.input(
+        "stats-snapshot.json",
+        R"({"asset":"BTC","as_of_ms":1,"spot_spreads":[{"gross_bps":"2"},{"gross_bps":"5"}]})");
+    const auto document = run({"stats", snapshot});
+    require(document["format"] == "json" && document["document"]["spot_spreads"] == 2 &&
+                document["document"]["gross_bps"]["max"] == "5",
+            "JSON snapshot profile changed");
+}
 } // namespace
 
 void test_evidence() {
@@ -373,4 +471,6 @@ void test_evidence() {
     route_archive(scratch);
     indexed_snapshot(scratch);
     archived_decision(scratch);
+    capture_statistics(scratch);
+    capture_replay(scratch);
 }

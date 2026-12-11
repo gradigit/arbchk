@@ -20,6 +20,8 @@ struct Response {
 struct Get : std::function<Response(const string &)> {
     using std::function<Response(const string &)>::function;
     std::function<Response(const string &, const Json &)> post;
+    // Optional extra request headers, as "Name: value" lines.
+    std::function<Response(const string &, const std::vector<string> &)> headers;
 };
 struct Market {
     string id, base, quote, type;  // spot, swap, future

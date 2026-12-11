@@ -1,0 +1,27 @@
+#include "arb/schema.hpp"
+
+#include <stdexcept>
+
+namespace {
+using namespace arb;
+void require(bool condition, const char *reason) {
+    if (!condition)
+        throw std::runtime_error(reason);
+}
+} // namespace
+
+void test_schema() {
+    const auto names = output_schema("", true);
+    require(names.is_array() && names.size() == 5, "schema list changed");
+    const auto venues = output_schema("venues", false);
+    require(venues.at("$schema") == "https://json-schema.org/draft/2020-12/schema" &&
+                venues.at("type") == "object" && venues.at("properties").contains("venues"),
+            "venues schema changed");
+    bool rejected = false;
+    try {
+        (void)output_schema("nope", false);
+    } catch (const std::invalid_argument &) {
+        rejected = true;
+    }
+    require(rejected, "an unknown schema was accepted");
+}

@@ -129,8 +129,46 @@ void test_fee_profile() {
                 !resolve_fee(partial, "upbit"),
             "explicit partial profile inherited or imposed a default fee");
 
-    const std::pair<std::string_view, std::string_view> invalid[] = {
-        {"", "malformed JSON"},
+    write_profile(explicit_path,
+                  R"({"venue_fee_bps":{"okx":{"taker_bps":"2","maker_bps":-0.5,"fee_currency":"base"}}})");
+    const auto tiered = load_fee_profile(explicit_path, adapters);
+    PricingOptions tiered_pricing;
+    apply_fee_profile(tiered_pricing, tiered);
+    require(tiered && tiered->venue_fee_bps.at("okx") == "2" &&
+                tiered->venue_maker_fee_bps.at("okx") == "-0.5" &&
+                tiered->venue_fee_currency.at("okx") == "base" &&
+                tiered_pricing.venue_fee_currency.at("okx") == "base",
+            "venue fee object form was lost");
+    write_profile(explicit_path, R"({"venue_fee_bps":{"okx":{"fee_currency":"ether"}}})");
+    rejected([&] { load_fee_profile(explicit_path, adapters); }, "must be base or quote");
+
+    write_profile(
+        explicit_path,
+        R"({"venue_fee_bps":{"okx":{"taker_bps":"2","groups":{"A":{"taker_bps":"4","maker_bps":"1"},"B":{"taker_bps":"8","fee_currency":"base"}}}}})");
+    const auto grouped = load_fee_profile(explicit_path, adapters);
+    PricingOptions group_a;
+    const auto group_a_report = apply_fee_profile(group_a, grouped, {{"okx", "A"}});
+    require(group_a.venue_fee_bps.at("okx") == "4" && group_a.venue_maker_fee_bps.at("okx") == "1" &&
+                group_a_report.at("venue_sources").at("okx") == "profile:group:A",
+            "fee group A was not applied");
+    PricingOptions group_b;
+    apply_fee_profile(group_b, grouped, {{"okx", "B"}});
+    require(group_b.venue_fee_bps.at("okx") == "8" && group_b.venue_fee_currency.at("okx") == "base",
+            "fee group B was not applied");
+    PricingOptions group_cli;
+    group_cli.venue_fee_bps["okx"] = "9";
+    apply_fee_profile(group_cli, grouped, {{"okx", "A"}});
+    require(group_cli.venue_fee_bps.at("okx") == "9", "a group overrode a CLI fee");
+    bool unknown_group = false;
+    try {
+        PricingOptions bad_group;
+        apply_fee_profile(bad_group, grouped, {{"okx", "C"}});
+    } catch (const std::runtime_error &) {
+        unknown_group = true;
+    }
+    require(unknown_group, "an unknown fee group was accepted");
+
+    const std::pair<std::string_view, std::string_view> invalid[] = {        {"", "malformed JSON"},
         {"[15]", "expected a JSON object"},
         {R"({"default_fee_bps":3,"default_fee_bps":5})", "duplicate JSON key"},
         {R"({"venue_fee_bps":{"okx":0,"okx":1}})", "duplicate JSON key"},

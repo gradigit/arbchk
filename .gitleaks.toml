@@ -11,3 +11,7 @@ regexes = [
   '''^0x256ea35422b2f36b24ac1d66159fe69e75918c37$''',
   '''^TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t$''',
 ]
+
+[[allowlists]]
+description = "Synthetic key material in the signing unit tests; not functional credentials"
+paths = ['''native/tests/signing_test\.cpp''']

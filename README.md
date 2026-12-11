@@ -9,7 +9,7 @@ A positive spread can disappear after depth, taker fees or quote conversion. A p
 From the checkout root on macOS, install Xcode or its command line tools and Homebrew. Run in fish.
 
 ```fish
-brew install cmake gmp
+brew install cmake gmp openssl
 if test -d /Applications/Xcode.app/Contents/Developer
     set -lx DEVELOPER_DIR /Applications/Xcode.app/Contents/Developer
     set -lx SDKROOT (xcrun --sdk macosx --show-sdk-path)
@@ -55,13 +55,15 @@ env ARBCHK_MARKET_DATA=1 ./build/arb-check screen BTC,ETH --venues kraken,coinba
 | In the terminal | Key |
 | --- | --- |
 | Search symbols and change focus | **/** and **j/k** |
-| Edit and save venue, watchlist, size and fee settings | **w**, then **Ctrl+S** |
+| Edit and save venue, watchlist, size, fee settings and read-only API keys | **w**, then **Ctrl+S** |
 | Compare the watchlist and inspect a decision | **s**, then **Enter** |
 | Filter positive or full-size results | **p** or **f** in the screener |
 | Inspect routes and capacity | **r**, then **b** |
 | Leave a panel or quit | **Esc** or **q** |
 
 For an initial screen, compare the trade and return-cycle results at the same budget. Check the evidence timestamps, depth consumed, FX direction, fee assumptions, native token identity, compatible transfer networks and account limits. A missing input remains unknown. Modelled cash flows assume pre-positioned inventory and may change before any trade or settlement. Each asset uses a separate hypothetical budget. Do not add those rows together.
+
+`evidence stats FILE` aggregates a capture into spread and fee-adjusted quantiles, open-to-close durations, trade volume by side, per-venue book counts and exchange-to-receive latency, with a locator for the largest gross spread. `evidence replay FILE` re-prices the saved books under new size, fee, age or skew assumptions, and `--route` runs the route planner and capacity offline on them. Commands exit 0 on success, 1 when no listing was established or an evidence read failed, and 2 for a usage error or a refused network command.
 
 ## For automation
 

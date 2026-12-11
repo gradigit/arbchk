@@ -1,7 +1,9 @@
 #pragma once
 
+#include "arb/keys.hpp"
 #include "arb/tui.hpp"
 #include "tui_catalog.hpp"
+#include <array>
 #include <string_view>
 
 namespace arb::detail {
@@ -76,7 +78,7 @@ class WorkspaceEditor {
     }
 
   private:
-    enum class Page { watchlist, symbols, venues, quotes, size };
+    enum class Page { watchlist, symbols, venues, quotes, size, keys };
     enum SizeRow : size_t { base_size, route_target, capacity_scope, size_rows };
     struct VenueChoice {
         const Adapter *adapter;
@@ -92,6 +94,10 @@ class WorkspaceEditor {
     bool search_dirty_ = true, requested_ = false, moved_ = false;
     std::uint64_t generation_ = 0;
     CatalogSearchResults results_;
+    std::map<string, ApiKey> keys_;
+    std::array<string, 4> key_entry_{};
+    string key_status_;
+    bool keys_loaded_ = false;
 
     string effective_quote(const string &venue) const;
     std::vector<VenueChoice> venue_matches() const;

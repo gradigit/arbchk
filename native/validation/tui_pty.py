@@ -584,13 +584,34 @@ def exercise_workspace(binary):
             t.finish(0)
             assert t.output.count(b"\x1b[?2004l")
         with Terminal(binary, fixture_mode="workspace", env=env) as t:
+            t.until(lambda s: "ETH/USD" in s, "market before key entry")
+            t.keys(b"w")
+            t.until(lambda s: "WORKSPACE" in s, "workspace for key entry")
+            t.keys(b"\t" * 5)
+            t.until(lambda s: "Read-only keys" in s and "Venue" in s and "Save key" in s, "keys page")
+            t.keys(b"testvenue")
+            t.keys(b"\x1b[B")
+            t.keys(b"abcd1234secret")
+            t.keys(b"\x1b[B")
+            t.keys(b"shhsecret")
+            t.keys(b"\x1b[B\x1b[B")
+            t.keys(b"\r")
+            t.until(lambda s: "Saved testvenue" in s, "key saved from the TUI")
+            keys_file = config / "arbchk/keys.json"
+            assert keys_file.is_file() and (keys_file.stat().st_mode & 0o777) == 0o600, keys_file
+            assert "abcd1234secret" not in t.screen and "shhsecret" not in t.screen, "the key was displayed"
+            assert json.loads(keys_file.read_text())["testvenue"]["api_key"] == "abcd1234secret"
+            t.keys(b"\x1b")
+            t.keys(b"q")
+            t.finish(0)
+        with Terminal(binary, fixture_mode="workspace", env=env) as t:
             t.until(lambda s: "ETH/USD" in s and "KRW-ETH" in s, "restored selected markets")
             t.send("fixture_feed_ended")
             t.until(lambda s: "Live feeds ended" in s, "workspace remains open after unavailable feeds end")
             t.keys(b"w")
             t.until(lambda s: "WORKSPACE / Watchlist" in s and re.search(r"ETH\s+Active\b", s),
                     "restored saved symbol")
-            t.keys(b"\x1b[Z")
+            t.keys(b"\x1b[Z\x1b[Z")
             t.until(lambda s: re.search(r"Base size \(ETH\)\s+0\.25\b", s)
                     and re.search(r"Target \(USD\)\s+5007\.8028\b", s),
                     "restored independent base size and report-currency target")
@@ -600,13 +621,13 @@ def exercise_workspace(binary):
                     "all digits in a long budget remain visible at narrow widths")
             t.keys(b"\x155007.8028\x1b[A")
             t.resize(38, 132)
-            t.keys(b"\t\t\tbitflyer")
+            t.keys(b"\t\t\t\tbitflyer")
             t.until(lambda s: re.search(r"\[x\] bitflyer\s+JPY · snapshot only\b", s),
                     "restored snapshot-only venue")
             t.keys(b"\r\x1b")
             t.until(lambda s: "ETH/USD" in s and "WORKSPACE" not in s, "escape discards unsaved edit")
             assert json.loads(workspace_file.read_text()) == saved
-            t.keys(b"w\x1b[Z\x1b[B\x1b[B\r")
+            t.keys(b"w\x1b[Z\x1b[Z\x1b[B\x1b[B\r")
             t.until(lambda s: re.search(r"Capacity scope\s+Korea ↔ overseas", s), "regional capacity scope control")
             t.keys(b"\x13")
             t.until(lambda s: ("Workspace saved" in s or "Live feeds ended" in s) and "WORKSPACE" not in s,
@@ -622,7 +643,7 @@ def exercise_workspace(binary):
             t.keys(b"r")
             book(t, 77881, asset="ETH")
             t.until(lambda s: "77881" in s, "book before clearing the target")
-            t.keys(b"w\x1b[Z\x1b[B\x15\x13")
+            t.keys(b"w\x1b[Z\x1b[Z\x1b[B\x15\x13")
             t.until(lambda s: "Workspace saved" in s and "77881" in s and "WORKSPACE / Size" not in s,
                     "clearing only the target preserves the live market")
             assert "budget" not in json.loads(workspace_file.read_text())

@@ -8,6 +8,7 @@ include(CTest)
 find_package(Threads REQUIRED)
 find_package(CURL REQUIRED)
 find_package(ZLIB REQUIRED)
+find_package(OpenSSL REQUIRED)
 if(UNIX AND NOT APPLE)
   find_package(PkgConfig QUIET)
   if(PkgConfig_FOUND)
@@ -59,7 +60,7 @@ include(native/cmake/ixwebsocket.cmake)
 set(ARB_MODULES transport pricing conversion western asian korean global_a global_b global_c extra_a extra_b extra_c
   funding universe stream scanner display watch kraken_l2 coinbase_l2 quotes regional carry live live_pricing live_output tui_view
   evidence archive_parts transfer route_research capacity mixed_capacity size_closure account_limits fee_profile research_store desk_decision tui_catalog tui_chat tui_routes observe
-  opportunity tui_opportunities tui_screener
+  opportunity tui_opportunities tui_screener schema fee_defaults keys signing
   wire wire_korea_ab wire_korea_cd wire_binance wire_okx_bybit wire_bitget_gate wire_kucoin_htx wire_mexc
   wire_cryptocom_bitfinex wire_bingx_xt wire_regionals wire_lbank_bitstamp)
 set(ARB_SOURCES ${ARB_MODULES})
@@ -70,7 +71,7 @@ add_library(arbcore STATIC ${ARB_SOURCES} native/src/tui.cpp native/src/tui_dash
 arb_warnings(arbcore)
 target_compile_definitions(arbcore PUBLIC ARB_LOCAL_ONLY=1)
 target_include_directories(arbcore PUBLIC native/include ${GMP_INCLUDE_DIR})
-target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json ${GMPXX_LIBRARY} ${GMP_LIBRARY} Threads::Threads PRIVATE CURL::libcurl ixwebsocket ZLIB::ZLIB)
+target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json ${GMPXX_LIBRARY} ${GMP_LIBRARY} Threads::Threads PRIVATE CURL::libcurl ixwebsocket ZLIB::ZLIB OpenSSL::Crypto)
 if(TARGET PkgConfig::CURL_DEPS)
   target_link_libraries(arbcore PRIVATE PkgConfig::CURL_DEPS)
 endif()
@@ -128,6 +129,9 @@ if(BUILD_TESTING)
     add_test(NAME tui-pty COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/native/validation/tui_pty.py" --offline
              WORKING_DIRECTORY "$<TARGET_FILE_DIR:arb-tui-fixture>")
     set_tests_properties(tui-pty PROPERTIES TIMEOUT ${ARB_TUI_PTY_TIMEOUT})
+    add_test(NAME bench-gate COMMAND sh -c
+             "\"$<TARGET_FILE:arb-bench>\" | \"${Python3_EXECUTABLE}\" \"${CMAKE_CURRENT_SOURCE_DIR}/native/validation/bench_gate.py\" --max-p50-us 50000")
+    set_tests_properties(bench-gate PROPERTIES TIMEOUT 180)
   endif()
   add_executable(arb-bench native/tests/bench.cpp)
   arb_test_warnings(arb-bench)

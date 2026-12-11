@@ -181,8 +181,9 @@ std::optional<mpq_class> bound(const Json &details, const char *name) {
 
 mpq_class fee_rate(const string &bps) {
     const auto value = parse_decimal(bps);
-    if (value < 0 || value > 10000)
-        throw std::invalid_argument("fee bps must be in [0,10000]");
+    // Negative rates are maker rebates; -100% would be nonsensical.
+    if (value <= -10000 || value > 10000)
+        throw std::invalid_argument("fee bps must be in (-10000,10000]");
     return value / 10000;
 }
 
@@ -221,6 +222,13 @@ bool notional_allowed(const Json &details, const mpq_class &amount) {
 }
 
 std::optional<mpq_class> resolve_fee(const PricingOptions &opts, const string &venue) {
+    if (opts.maker) {
+        const auto maker = opts.venue_maker_fee_bps.find(venue);
+        if (maker != opts.venue_maker_fee_bps.end())
+            return fee_rate(maker->second);
+        if (opts.maker_fee_bps)
+            return fee_rate(*opts.maker_fee_bps);
+    }
     const auto found = opts.venue_fee_bps.find(venue);
     if (found != opts.venue_fee_bps.end())
         return fee_rate(found->second);
@@ -311,6 +319,13 @@ detail::SpreadPricing::SpreadPricing(const PricingOptions &opts)
         default_fee_ = fee_rate(*opts.fee_bps);
     for (const auto &[venue, value] : opts.venue_fee_bps)
         rates_.emplace(venue, fee_rate(value));
+    // Maker assumptions layer on top: they override the taker rate when known.
+    if (opts.maker) {
+        if (opts.maker_fee_bps)
+            default_fee_ = fee_rate(*opts.maker_fee_bps);
+        for (const auto &[venue, value] : opts.venue_maker_fee_bps)
+            rates_[venue] = fee_rate(value);
+    }
 }
 
 detail::PreparedSpotBook detail::SpreadPricing::prepare(const string &venue, const string &operator_id,
@@ -329,6 +344,9 @@ detail::PreparedSpotBook detail::SpreadPricing::prepare(const string &venue, con
     if (p.quality == "usable") {
         const auto found = rates_.find(venue);
         p.fee = found == rates_.end() ? default_fee_ : std::optional<mpq_class>(found->second);
+        const auto currency = options_.venue_fee_currency.find(venue);
+        p.base_fee = (currency == options_.venue_fee_currency.end() ? options_.fee_currency
+                                                                   : currency->second) == "base";
     }
     return p;
 }
@@ -388,7 +406,15 @@ Json detail::SpreadPricing::report(std::span<const PreparedSpotBook *const> inpu
                 mpq_class gross_bps = gross * 10000 / cost;
                 Json net = nullptr;
                 if (buy.fee && sell.fee) {
-                    const mpq_class value = gross - cost * *buy.fee - proceeds * *sell.fee;
+                    // A quote fee is paid on top of the cash flow; a base fee is
+                    // deducted from the received asset (buy) or the delivered one.
+                    mpq_class buy_cost;
+                    if (buy.base_fee)
+                        buy_cost = cost / (1 - *buy.fee);
+                    else
+                        buy_cost = cost * (1 + *buy.fee);
+                    const mpq_class sell_value = proceeds * (1 - *sell.fee);
+                    const mpq_class value = sell_value - buy_cost;
                     net = decimal_text(value);
                     if (value > 0)
                         ++count.positive_net;

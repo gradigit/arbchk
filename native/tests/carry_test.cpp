@@ -159,9 +159,63 @@ void bybit_fixtures() {
     for (const auto *control : {"\x1b", "\r", "\x7f", "\xc2\x9b", "\xe2\x80\xae"})
         require(displayed.find(control) == string::npos, "carry wrote a terminal control character");
 }
+void offline_analysis() {
+    const Json saved = {{"observations",
+                         {{{"venue", "okxswap"},
+                           {"market", "BTC-USDT-SWAP"},
+                           {"mark_index_basis_bps", "21.5"},
+                           {"funding", {{{"kind", "indicative_next"}, {"value", "0.0001"}, {"interval_minutes", 480}},
+                                        {{"kind", "settled"}, {"value", "0.0001"}, {"interval_minutes", 60}}}}}}},
+                        {"usable_observations", 1}};
+    const auto report = carry_offline(saved);
+    require(report.at("offline") == true, "offline marker missing");
+    require(report.at("derived").at(0).at("funding").at(0).at("annualized_fraction") == "0.1095",
+            "eight-hour funding annualization changed");
+    require(report.at("derived").at(0).at("funding").at(1).at("annualized_fraction") == "0.876",
+            "hourly funding annualization changed");
+    require(report.at("derived").at(0).at("mark_index_basis_bps") == "21.5", "basis was not preserved");
+    bool rejected = false;
+    try {
+        (void)carry_offline(Json{{"asset", "BTC"}});
+    } catch (const std::invalid_argument &) {
+        rejected = true;
+    }
+    require(rejected, "a document without observations was accepted");
+}
+void margin_model() {
+    const Json saved = {{"observations", Json::array()}};
+    const auto long_position = carry_offline(
+        saved, {{"side", "long"}, {"entry", "46000"}, {"leverage", "10"}, {"maintenance_margin_bps", "50"}});
+    require(long_position.at("position").at("liquidation_price") == "41630", "long liquidation price changed");
+    require(long_position.at("position").at("initial_margin_fraction") == "0.1", "initial margin changed");
+    const auto short_position = carry_offline(
+        saved, {{"side", "short"}, {"entry", "46000"}, {"leverage", "10"}, {"maintenance_margin_bps", "50"}});
+    require(short_position.at("position").at("liquidation_price") == "50370", "short liquidation price changed");
+    bool rejected = false;
+    try {
+        (void)carry_offline(saved, {{"side", "long"}});
+    } catch (const std::invalid_argument &) {
+        rejected = true;
+    }
+    require(rejected, "an incomplete position was accepted");
+}
+void hedge_model() {
+    const Json saved = {{"observations",
+                         {{{"venue", "v"},
+                           {"market", "M"},
+                           {"mark_index_basis_bps", "20"},
+                           {"funding", {{{"value", "0.0001"}, {"interval_minutes", 480}}}}}}}};
+    const auto hedge = carry_offline(saved, {{"hedge", {{"spot_side", "long"}, {"hold_hours", "24"}}}});
+    require(hedge.at("hedge").at("perp_side") == "short", "hedge side changed");
+    require(hedge.at("hedge").at("expected_capture_fraction") == "0.0023", "hedge capture changed");
+    require(hedge.at("hedge").at("funding_periods") == "3", "hedge funding periods changed");
+}
 } // namespace
 void test_carry() {
     binance_fixtures();
     bybit_fixtures();
     kraken_okx_fixtures();
+    offline_analysis();
+    margin_model();
+    hedge_model();
 }

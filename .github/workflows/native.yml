@@ -30,7 +30,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev libgmp-dev libssl-dev openssl zlib1g-dev
       - name: Install macOS development libraries
         if: runner.os == 'macOS'
-        run: brew install gmp
+        run: |
+          brew install gmp openssl
+          echo "OPENSSL_ROOT_DIR=$(brew --prefix openssl)" >> "$GITHUB_ENV"
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Compile
@@ -60,8 +62,8 @@ jobs:
           wheel=("$RUNNER_TEMP"/wheels/*.whl)
           python3 -m pip install "${wheel[0]}[legacy]"
           arb-check --version
-          arb-check venues --preset korea --json | jq -e 'length == 5'
-          arb-check venues --json | jq -e '[.[] | select(.live_book and .live_tape)] | length >= 22'
+          arb-check venues --preset korea --json | jq -e '.venues | length == 5'
+          arb-check venues --json | jq -e '[.venues[] | select(.live_book and .live_tape)] | length >= 22'
           for notice in LICENSE NOTICE NOTICES.txt GPL-3.0.txt LGPL-3.0.txt; do
             test -s "$VIRTUAL_ENV/share/arbchk/$notice"
           done
@@ -91,4 +93,4 @@ jobs:
         # Keep this job on ephemeral runners: the sysctl would persist on self-hosted machines.
         run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Run deterministic suites under sanitizers
-        run: ctest --test-dir build --output-on-failure --parallel 2
+        run: ctest --test-dir build --output-on-failure --parallel 2 -E bench-gate

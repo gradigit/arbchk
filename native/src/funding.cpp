@@ -1,4 +1,6 @@
 #include "arb/transfer.hpp"
+#include "arb/keys.hpp"
+#include "arb/signing.hpp"
 
 #include <algorithm>
 #include <array>
@@ -299,6 +301,22 @@ string endpoint(const string &venue, const string &asset) {
         return "https://api.poloniex.com/v2/currencies/" + id;
     if (venue == "whitebit")
         return "https://whitebit.com/api/v4/public/assets";
+    if (venue == "coinbase")
+        return "https://api.exchange.coinbase.com/currencies";
+    if (venue == "bybit")
+        return "https://api.bybit.com/v5/asset/coin-info";
+    if (venue == "okx")
+        return "https://www.okx.com/api/v5/asset/currencies";
+    if (venue == "mexc")
+        return "https://api.mexc.com/api/v3/capital/config/getall";
+    if (venue == "upbit")
+        return "https://api.upbit.com/v1/status/wallet";
+    if (venue == "cryptocom")
+        return "https://api.crypto.com/exchange/v1/private/get-currency-networks";
+    if (venue == "phemex")
+        return "https://api.phemex.com/exchange/public/cfg/chain-settings";
+    if (venue == "binance")
+        return "https://www.binance.com/bapi/capital/v1/public/capital/getNetworkCoinAll";
     return extra_public_funding_url(venue, asset);
 }
 
@@ -472,6 +490,147 @@ void read_flags(Json &result, const string &venue, const string &asset, const Js
             else
                 entry["withdrawal_fee_type"] = "rate_or_unverified";
         }
+    } else if (venue == "binance") {
+        require(field(body, "code") == "000000", "Binance currency request failed");
+        const auto &rows = body.at("data");
+        require(rows.is_array(), "invalid Binance coin list");
+        row = matching(rows, "coin", asset);
+        if (!row)
+            return;
+        result["status"] = "reported";
+        result["deposit"] = field(*row, "depositAllEnable");
+        result["withdrawal"] = field(*row, "withdrawAllEnable");
+        for (const auto &network : field(*row, "networkList")) {
+            Json entry{{"network", text(field(network, "network"))},
+                       {"deposit", field(network, "depositEnable")},
+                       {"withdrawal", field(network, "withdrawEnable")}};
+            const auto &address = field(network, "contractAddress");
+            if (address.is_string() && !address.get_ref<const string &>().empty())
+                entry["contract_address"] = address;
+            fixed_fee(entry, field(network, "withdrawFee"));
+            entry["withdrawal_minimum"] = minimum(field(network, "minWithdrawAmount"));
+            result["networks"].push_back(std::move(entry));
+        }
+    } else if (venue == "bybit") {
+        require(field(body, "retCode") == 0, "Bybit currency request failed");
+        const auto &rows = body.at("result").at("rows");
+        require(rows.is_array(), "invalid Bybit currency list");
+        row = matching(rows, "coin", asset);
+        if (!row)
+            return;
+        result["status"] = "reported";
+        for (const auto &network : field(*row, "chains")) {
+            Json entry{{"network", text(field(network, "chain"))},
+                       {"deposit", enum_flag(field(network, "chainDeposit"), "1", "0")},
+                       {"withdrawal", enum_flag(field(network, "chainWithdraw"), "1", "0")}};
+            const auto &address = field(network, "contractAddress");
+            if (address.is_string() && !address.get_ref<const string &>().empty())
+                entry["contract_address"] = address;
+            fixed_fee(entry, field(network, "withdrawFee"));
+            result["networks"].push_back(std::move(entry));
+        }
+    } else if (venue == "okx") {
+        require(field(body, "code") == "0", "OKX currency request failed");
+        const auto &rows = body.at("data");
+        require(rows.is_array(), "invalid OKX currency list");
+        result["status"] = "reported";
+        for (const auto &network : rows) {
+            if (field(network, "ccy") != asset)
+                continue;
+            Json entry{{"network", text(field(network, "chain"))},
+                       {"deposit", field(network, "canDep")},
+                       {"withdrawal", field(network, "canWd")},
+                       {"memo_required", field(network, "needTag")}};
+            const auto &address = field(network, "contractAddr");
+            if (address.is_string() && !address.get_ref<const string &>().empty())
+                entry["contract_address"] = address;
+            fixed_fee(entry, field(network, "wdFee"));
+            entry["withdrawal_minimum"] = minimum(field(network, "minWd"));
+            result["networks"].push_back(std::move(entry));
+        }
+    } else if (venue == "mexc") {
+        require(field(body, "code") == 0, "MEXC currency request failed");
+        row = matching(body.at("data"), "coin", asset);
+        if (!row)
+            return;
+        result["status"] = "reported";
+        for (const auto &network : field(*row, "networkList")) {
+            Json entry{{"network", text(field(network, "network"))},
+                       {"deposit", field(network, "depositEnable")},
+                       {"withdrawal", field(network, "withdrawEnable")}};
+            const auto &address = field(network, "contractAddress");
+            if (address.is_string() && !address.get_ref<const string &>().empty())
+                entry["contract_address"] = address;
+            fixed_fee(entry, field(network, "withdrawFee"));
+            entry["withdrawal_minimum"] = minimum(field(network, "withdrawMin"));
+            result["networks"].push_back(std::move(entry));
+        }
+    } else if (venue == "phemex") {
+        require(field(body, "code") == 0, "Phemex chain request failed");
+        const auto &data = field(body, "data");
+        const auto chains = data.find(asset);
+        if (chains == data.end())
+            return;
+        require(chains->is_array(), "invalid Phemex chain list");
+        result["status"] = "reported";
+        for (const auto &chain : *chains) {
+            const auto closed = field(chain, "permanentlyClosed");
+            const bool blocked = closed.is_number() && closed.get<int>() != 0;
+            const auto active = field(chain, "inUse") != false;
+            Json entry{{"network", text(field(chain, "displayNetwork"))},
+                       {"deposit", blocked ? Json(false) : Json(nullptr)},
+                       {"withdrawal", blocked ? Json(false) : Json(nullptr)},
+                       {"component_status", blocked ? Json("permanently_closed")
+                                                     : active ? Json("listed") : Json("not_in_use")}};
+            if (entry["network"].is_null())
+                entry["network"] = text(field(chain, "chainName"));
+            result["networks"].push_back(std::move(entry));
+        }
+    } else if (venue == "cryptocom") {
+        require(field(body, "code") == 0, "Crypto.com currency request failed");
+        const auto &map = field(body, "result").at("currency_map");
+        const auto found = map.find(asset);
+        if (found == map.end())
+            return;
+        result["status"] = "reported";
+        for (const auto &network : field(*found, "network_list")) {
+            Json entry{{"network", text(field(network, "network_id"))},
+                       {"deposit", field(network, "deposit_enabled")},
+                       {"withdrawal", field(network, "withdraw_enabled")},
+                       {"confirmations", field(network, "confirmation_required")}};
+            fixed_fee(entry, field(network, "withdrawal_fee"));
+            entry["withdrawal_minimum"] = minimum(field(network, "min_withdrawal_amount"));
+            result["networks"].push_back(std::move(entry));
+        }
+    } else if (venue == "upbit") {
+        require(body.is_array(), "invalid Upbit wallet status list");
+        row = matching(body, "currency", asset);
+        if (!row)
+            return;
+        result["status"] = "reported";
+        result["component_status"] = text(field(*row, "wallet_state"));
+        result["blockchain_status"] = text(field(*row, "block_state"));
+    } else if (venue == "coinbase") {
+        require(body.is_array(), "invalid Coinbase currency list");
+        row = matching(body, "id", asset);
+        if (!row)
+            return;
+        result["status"] = "reported";
+        const auto &networks = field(*row, "supported_networks");
+        require(networks.is_array(), "invalid Coinbase network list");
+        for (const auto &network : networks) {
+            result["networks"].push_back(
+                {{"network", text(field(network, "name"))},
+                 {"network_id", text(field(network, "id"))},
+                 {"component_status", text(field(network, "status"))},
+                 {"deposit", nullptr},
+                 {"withdrawal", nullptr},
+                 {"withdrawal_minimum", minimum(field(network, "min_withdrawal_amount"))},
+                 {"withdrawal_maximum", minimum(field(network, "max_withdrawal_amount"))}});
+            const auto &address = field(network, "contract_address");
+            if (address.is_string() && !address.get_ref<const string &>().empty())
+                result["networks"].back()["contract_address"] = address;
+        }
     } else if (venue == "coinex") {
         require(field(body, "code") == 0, "CoinEx currency request failed");
         row = &body.at("data").at("asset");
@@ -588,7 +747,38 @@ Json funding(const Get &get, const string &venue, const string &asset) {
         }
         return result;
     }
-    const auto response = get(url);
+    Response response;
+    if (venue == "bybit" || venue == "okx" || venue == "mexc" || venue == "upbit" ||
+        venue == "cryptocom") {
+        const auto keys = load_api_keys();
+        const auto found = keys.find(venue);
+        if (found == keys.end()) {
+            result["status"] = "private";
+            const auto doc = private_docs().find(venue);
+            if (doc != private_docs().end())
+                result["documentation"] = doc->second;
+            return result;
+        }
+        if (!get.headers)
+            throw std::runtime_error("transport cannot send signed headers");
+        if (venue == "bybit") {
+            response = get.headers(url, bybit_headers(found->second, "", now_ms()));
+        } else if (venue == "okx") {
+            response = get.headers(url, okx_headers(found->second, now_ms(), "/api/v5/asset/currencies"));
+        } else if (venue == "mexc") {
+            response = get.headers(url + "?" + mexc_signed_query(found->second, "", now_ms()),
+                                   mexc_headers(found->second));
+        } else if (venue == "upbit") {
+            response = get.headers(url, upbit_headers(found->second, uuid()));
+        } else {
+            if (!get.post)
+                throw std::runtime_error("transport cannot send a signed request body");
+            response = get.post(url, cryptocom_request(found->second, "private/get-currency-networks", 1,
+                                                       Json::object(), now_ms()));
+        }
+    } else {
+        response = get(url);
+    }
     result["source"] = url;
     const auto doc = public_docs().find(venue);
     result["documentation"] = doc == public_docs().end() ? extra_public_funding_docs(venue) : doc->second;

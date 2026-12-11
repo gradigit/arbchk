@@ -25,7 +25,7 @@ def exercise(root):
     allowlist.write_text(json.dumps(["kraken", "coinex-futures"]), encoding="utf-8")
     result = run(*allow_args)
     assert result.returncode == 0 and not result.stderr, result
-    assert {row["id"] for row in json.loads(result.stdout)} == {"kraken", "coinex-futures"}
+    assert {row["id"] for row in json.loads(result.stdout)["venues"]} == {"kraken", "coinex-futures"}
 
     allowlist.write_text("[]", encoding="utf-8")
     reject(b"allowlist must be a nonempty JSON array", *allow_args)
@@ -48,6 +48,19 @@ def exercise(root):
            root / ("missing-" + controls + os.fsdecode(b"\x9d") + ".json"))
     reject(b"unexpected option --option" + escaped, "evidence", "summary", root / "unused",
            "--option" + controls, "value")
+
+    summary = run("coverage", "--summary-only", "--json")
+    assert summary.returncode == 0 and "venues" not in json.loads(summary.stdout), summary
+    text = run("coverage", "--summary-only")
+    assert text.returncode == 0 and b"Operator\tAdapter" not in text.stdout, text
+
+    empty = run("gaps", "--state-dir", root / "missing-state", "--json")
+    assert empty.returncode == 0 and json.loads(empty.stdout)["runs"] == [], empty
+    run_dir = root / "state" / "arbchk" / "research" / "run-1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(json.dumps({"asset": "BTC", "as_of_ms": 1, "missing_records": 2}))
+    found = run("gaps", "--state-dir", root / "state", "--json")
+    assert found.returncode == 0 and json.loads(found.stdout)["runs"][0]["missing_records"] == 2, found
 
 
 if __name__ == "__main__":

@@ -15,8 +15,15 @@ namespace arb {
 namespace {
 namespace fs = std::filesystem;
 fs::path store_root(fs::path path) {
-    if (!path.empty())
-        return fs::absolute(path);
+    if (!path.empty()) {
+        path = fs::absolute(path);
+        // Accept a state home, the app directory, or the research root.
+        if (fs::is_directory(path / "arbchk" / "research"))
+            return path / "arbchk" / "research";
+        if (fs::is_directory(path / "research"))
+            return path / "research";
+        return path;
+    }
     const char *xdg = std::getenv("XDG_STATE_HOME");
     if (xdg && fs::path(xdg).is_absolute())
         return fs::path(xdg) / "arbchk" / "research";
@@ -847,6 +854,6 @@ Json recent_research_gaps(const string &asset, int limit, fs::path root) {
         m["snapshot_path"] = (path / "snapshot.json").string();
         runs.push_back(std::move(m));
     }
-    return {{"schema_version", 1}, {"runs", std::move(runs)}};
+    return {{"schema_version", 1}, {"root", root.string()}, {"runs", std::move(runs)}};
 }
 } // namespace arb

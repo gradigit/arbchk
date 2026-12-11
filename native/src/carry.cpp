@@ -343,8 +343,7 @@ Json evaluated(const string &venue, Sample &sample, Millis as_of, const ScanOpti
 }
 } // namespace
 
-Json carry(const std::vector<Adapter> &venues, const ScanOptions &opts, const ClientFactory &client) {
-    if (venues.empty() || opts.asset.empty() || opts.timeout < 1 || opts.jobs < 1 || opts.max_markets < 1 ||
+Json carry(const std::vector<Adapter> &venues, const ScanOptions &opts, const ClientFactory &client) {    if (venues.empty() || opts.asset.empty() || opts.timeout < 1 || opts.jobs < 1 || opts.max_markets < 1 ||
         opts.pricing.max_age_ms < 0 || opts.pricing.max_skew_ms < 0)
         throw std::invalid_argument("invalid carry options");
     const std::set<string> supported = {"binanceusdm", "bybitlinear", "okxswap", "krakenfutures"};
@@ -390,6 +389,103 @@ Json carry(const std::vector<Adapter> &venues, const ScanOptions &opts, const Cl
             {"observations", std::move(rows)},
             {"usable_observations", usable},
             {"venues", std::move(status)}};
+}
+Json carry_offline(const Json &report, const Json &position) {
+    if (!report.is_object() || !report.contains("observations") || !report.at("observations").is_array())
+        throw std::invalid_argument("carry input must be a saved carry report with observations");
+    Json result = report;
+    Json derived = Json::array();
+    for (const auto &observation : result.at("observations")) {
+        if (!observation.is_object())
+            throw std::invalid_argument("invalid carry observation");
+        Json rows = Json::array();
+        for (const auto &funding : observation.value("funding", Json::array())) {
+            if (!funding.is_object() || !funding.contains("value"))
+                continue;
+            const mpq_class value = parse_decimal(scalar(funding.at("value")));
+            Json row = {{"kind", funding.value("kind", Json(nullptr))},
+                        {"value", funding.at("value")},
+                        {"interval_minutes", funding.value("interval_minutes", Json(nullptr))}};
+            const auto interval = funding.value("interval_minutes", Json(nullptr));
+            if (interval.is_number_integer() && interval.get<Millis>() > 0) {
+                const mpq_class divisor = parse_decimal(std::to_string(interval.get<Millis>()));
+                row["annualized_fraction"] = decimal_text(mpq_class(value * 525600) / divisor);
+            }
+            rows.push_back(std::move(row));
+        }
+        derived.push_back({{"venue", observation.value("venue", Json(nullptr))},
+                           {"market", observation.value("market", Json(nullptr))},
+                           {"mark_index_basis_bps", observation.value("mark_index_basis_bps", Json(nullptr))},
+                           {"funding", std::move(rows)}});
+    }
+    result["derived"] = std::move(derived);
+    result["offline"] = true;
+    if (position.is_object() && position.contains("side")) {
+        for (const auto *key : {"side", "entry", "leverage", "maintenance_margin_bps"})
+            if (!position.contains(key))
+                throw std::invalid_argument("position needs side, entry, leverage and maintenance_margin_bps");
+        if (position.at("side") != "long" && position.at("side") != "short")
+            throw std::invalid_argument("position side must be long or short");
+        const mpq_class entry = parse_decimal(scalar(position.at("entry")));
+        const mpq_class leverage = parse_decimal(scalar(position.at("leverage")));
+        const mpq_class maintenance = parse_decimal(scalar(position.at("maintenance_margin_bps"))) / 10000;
+        const mpq_class one = 1;
+        if (entry <= 0 || leverage <= 0 || maintenance < 0 || maintenance >= one / leverage)
+            throw std::invalid_argument("invalid position margin inputs");
+        const bool long_side = position.at("side") == "long";
+        mpq_class liquidation;
+        if (long_side)
+            liquidation = entry * (one - one / leverage + maintenance);
+        else
+            liquidation = entry * (one + one / leverage - maintenance);
+        result["position"] = {{"side", position.at("side")},
+                              {"entry", decimal_text(entry)},
+                              {"leverage", decimal_text(leverage)},
+                              {"maintenance_margin_bps", position.at("maintenance_margin_bps")},
+                              {"initial_margin_fraction", decimal_text(one / leverage)},
+                              {"liquidation_price", decimal_text(liquidation)}};
+    }
+    if (position.is_object() && position.contains("hedge")) {
+        const auto &hedge = position.at("hedge");
+        const auto &observations = result.at("observations");
+        if (observations.empty())
+            throw std::invalid_argument("hedging needs at least one perp observation");
+        const string spot_side = scalar(hedge.at("spot_side"));
+        if (spot_side != "long" && spot_side != "short")
+            throw std::invalid_argument("hedge spot side must be long or short");
+        const mpq_class hold_hours = parse_decimal(scalar(hedge.at("hold_hours")));
+        if (hold_hours <= 0)
+            throw std::invalid_argument("hedge holding period must be positive");
+        const auto &observation = observations.at(0);
+        const auto &basis = observation.at("mark_index_basis_bps");
+        if (!basis.is_string())
+            throw std::invalid_argument("hedging needs a mark/index basis in the saved report");
+        const auto &funding = result.at("derived").at(0).at("funding");
+        if (funding.empty() || !funding.at(0).contains("interval_minutes") ||
+            !funding.at(0).at("interval_minutes").is_number_integer())
+            throw std::invalid_argument("hedging needs a funding interval in the saved report");
+        const mpq_class value = parse_decimal(scalar(funding.at(0).at("value")));
+        const mpq_class divisor = parse_decimal(std::to_string(funding.at(0).at("interval_minutes").get<Millis>()));
+        const mpq_class periods = mpq_class(hold_hours * 60) / divisor;
+        const mpq_class basis_fraction = parse_decimal(basis.get<string>()) / 10000;
+        const mpq_class funding_fraction = value * periods;
+        const bool short_perp = spot_side == "long";
+        mpq_class capture = basis_fraction + funding_fraction;
+        if (!short_perp)
+            capture = -capture;
+        result["hedge"] = {{"venue", observation.value("venue", Json(nullptr))},
+                           {"market", observation.value("market", Json(nullptr))},
+                           {"spot_side", spot_side},
+                           {"perp_side", short_perp ? "short" : "long"},
+                           {"mark_index_basis_bps", basis},
+                           {"funding_value", funding.at(0).at("value")},
+                           {"interval_minutes", funding.at(0).at("interval_minutes")},
+                           {"hold_hours", decimal_text(hold_hours)},
+                           {"funding_periods", decimal_text(periods)},
+                           {"expected_capture_fraction", decimal_text(capture)},
+                           {"assumption", "basis converges to index over the hold and funding stays constant"}};
+    }
+    return result;
 }
 void show_carry(const Json &report, std::ostream &out) {
     const auto label = [](const Json &value) { return detail::terminal_text(value.get_ref<const string &>()); };

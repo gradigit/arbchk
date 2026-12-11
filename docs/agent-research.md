@@ -28,6 +28,7 @@ With a saved local capture named `capture.ndjson` and a saved budget snapshot na
 
 ```sh
 arb-check evidence summary capture.ndjson --max-rows 12 --max-bytes 8192
+arb-check evidence stats capture.ndjson
 arb-check evidence decision snapshot.json
 ```
 
