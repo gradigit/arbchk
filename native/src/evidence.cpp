@@ -1122,7 +1122,41 @@ Json decision(Source &source, const std::filesystem::path &path) {
     }
 
     const auto &research = field(report, "route_research");
-    if (timeline_record(report) || field(report, "schema_version") != 2 || !research.is_object())
+    if (timeline_record(report))
+        throw std::runtime_error("decision requires a native routes JSON snapshot");
+    if (!research.is_object()) {
+        // A scan snapshot: report its freshness, priced coverage and bounded spreads.
+        const auto &coverage = field(report, "spot_comparison_coverage");
+        const auto &asset = field(report, "asset");
+        const auto &captured = field(report, "as_of_ms");
+        if (!coverage.is_object() || !asset.is_string() || !captured.is_number_integer())
+            throw std::runtime_error("decision requires a native routes JSON snapshot");
+        Json valid_until = nullptr, freshness = "unknown";
+        if (field(report, "max_age_ms").is_number_integer()) {
+            const auto expires = captured.get<Millis>() + field(report, "max_age_ms").get<Millis>();
+            valid_until = expires;
+            freshness = now_ms() > expires ? "expired" : "current";
+        }
+        Json spreads = Json::array();
+        const auto &rows = field(report, "spot_spreads");
+        for (std::size_t i = 0; i < rows.size() && i < 8; ++i) {
+            auto brief = select(rows[i], {"buy_venue", "sell_venue", "quote", "size", "gross_bps", "gross_quote",
+                                          "fee_adjusted_quote", "classification", "identity_basis"});
+            brief["evidence"] = {{"pointer", child("/spot_spreads", std::to_string(i))}};
+            spreads.push_back(std::move(brief));
+        }
+        const Json archive = {{"path", path.string()}, {"line", 1}, {"offset", 0}, {"hash", std::move(hash)}};
+        return {{"schema_version", 1},
+                {"kind", "scan"},
+                {"archive", archive},
+                {"asset", asset},
+                {"as_of_ms", captured},
+                {"valid_until_ms", valid_until},
+                {"freshness", freshness},
+                {"spot_comparison_coverage", coverage},
+                {"spreads", std::move(spreads)}};
+    }
+    if (field(report, "schema_version") != 2)
         throw std::runtime_error("decision requires a native routes JSON snapshot");
     if (!report.contains("budget"))
         throw std::runtime_error("decision requires a routes snapshot captured with --budget");

@@ -98,6 +98,10 @@ void archived_snapshot(const Scratch &scratch) {
     const auto locator = market.at("evidence");
     require(locator["line"] == 1 && locator["offset"] == 0 && locator["pointer"] == "/venues/0/markets/0",
             "snapshot provenance incorrect");
+    const auto scan_decision = run({"decision", path});
+    require(scan_decision["kind"] == "scan" && scan_decision["asset"] == "BTC" &&
+                scan_decision["freshness"] == "expired" && scan_decision.at("spreads").is_array(),
+            "scan decision receipt changed");
     const auto hash = locator.at("hash").get<string>();
     const auto detail = run({"detail", path, "--line", "1", "--offset", "0", "--hash", hash,
                              "--pointer", "/an~1object/~0value"});
