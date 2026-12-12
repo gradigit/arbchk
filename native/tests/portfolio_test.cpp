@@ -1,0 +1,70 @@
+#include "arb/portfolio.hpp"
+
+#include <cmath>
+#include <stdexcept>
+
+namespace {
+using namespace arb;
+void require(bool condition, const char *reason) {
+    if (!condition)
+        throw std::runtime_error(reason);
+}
+bool close(const Json &value, double expected, double tolerance) {
+    return value.is_string() && std::abs(std::stod(value.get<string>()) - expected) <= tolerance;
+}
+} // namespace
+
+void test_portfolio() {
+    const Json positions = Json::array(
+        {Json{{"venue", "bybit"}, {"symbol", "BTCUSDT"}, {"side", "long"}, {"size", "2"}, {"entry", "100"},
+              {"mark", "110"}, {"leverage", "10"}, {"maintenance_margin_bps", "50"}},
+         Json{{"venue", "okx"}, {"symbol", "ETHUSDT"}, {"side", "short"}, {"size", "1"}, {"entry", "50"},
+              {"mark", "45"}, {"leverage", "5"}, {"maintenance_margin_bps", "100"}}});
+    const auto without_equity = assess_portfolio(positions, std::nullopt);
+    const auto &portfolio = without_equity.at("portfolio");
+    require(portfolio.at("gross_notional") == "265" && portfolio.at("net_exposure") == "175",
+            "notional aggregation changed");
+    require(portfolio.at("unrealized_pnl") == "25" && portfolio.at("initial_margin") == "30" &&
+                portfolio.at("maintenance_margin") == "1.55",
+            "margin aggregation changed");
+    require(!portfolio.contains("margin_ratio"), "a ratio was reported without equity");
+    const auto &long_row = without_equity.at("positions").at(0);
+    require(long_row.at("notional") == "220" && long_row.at("unrealized_pnl") == "20" &&
+                long_row.at("initial_margin") == "20" && long_row.at("maintenance_margin") == "1.1" &&
+                long_row.at("liquidation_price") == "90.5",
+            "long position math changed");
+    require(close(long_row.at("liquidation_distance_bps"), 1772.7272727272727, 1e-6),
+            "long liquidation distance changed");
+    const auto &short_row = without_equity.at("positions").at(1);
+    require(short_row.at("liquidation_price") == "59.5", "short liquidation price changed");
+    require(close(short_row.at("liquidation_distance_bps"), 3222.222222222222, 1e-6),
+            "short liquidation distance changed");
+
+    const auto with_equity = assess_portfolio(positions, mpq_class(100));
+    const auto &funded = with_equity.at("portfolio");
+    require(funded.at("margin_balance") == "125" && funded.at("available_margin") == "95" &&
+                funded.at("maintenance_buffer") == "123.45",
+            "cross-margin balances changed");
+    require(funded.at("margin_ratio") == "0.0124" && funded.at("liquidatable") == false,
+            "cross-margin ratio changed");
+
+    const Json underwater = Json::array({Json{{"side", "long"}, {"size", "1"}, {"entry", "100"},
+                                              {"mark", "10"}, {"leverage", "10"},
+                                              {"maintenance_margin_bps", "100"}}});
+    const auto liquidated = assess_portfolio(underwater, mpq_class(0)).at("portfolio");
+    require(liquidated.at("margin_ratio").is_null() && liquidated.at("liquidatable") == true,
+            "an underwater book was not liquidatable");
+
+    for (const auto &bad : {Json{{"side", "flat"}, {"size", "1"}, {"mark", "10"}, {"leverage", "10"}},
+                            Json{{"side", "long"}, {"size", "0"}, {"mark", "10"}, {"leverage", "10"}},
+                            Json{{"side", "long"}, {"size", "1"}, {"mark", "10"}, {"leverage", "10"},
+                                 {"maintenance_margin_bps", "1000"}}}) {
+        bool rejected = false;
+        try {
+            (void)assess_portfolio(Json::array({bad}), std::nullopt);
+        } catch (const std::invalid_argument &) {
+            rejected = true;
+        }
+        require(rejected, "invalid position was accepted");
+    }
+}

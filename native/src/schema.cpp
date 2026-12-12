@@ -48,6 +48,14 @@ Json output_schema(const string &name, bool list) {
                               {"pricing", object_type}, {"route_research", object_type},
                               {"premium", object_type}, {"sweep", array_type}};
 
+    Json portfolio_properties = {
+        {"schema_version", version},
+        {"positions", array_type},
+        {"portfolio",
+         {{"type", "object"},
+          {"required", Json::array({"gross_notional", "net_exposure", "unrealized_pnl", "initial_margin",
+                                    "maintenance_margin"})}}}};
+
     const std::map<string, Json> schemas = {
         {"venues", object("arb-check venues", Json::array({"schema_version", "venues"}),
                           std::move(venues_properties))},
@@ -62,6 +70,9 @@ Json output_schema(const string &name, bool list) {
         {"evidence-replay",
          object("arb-check evidence replay", Json::array({"schema_version", "source", "format", "as_of_ms"}),
                 std::move(replay_properties))},
+        {"positions",
+         object("arb-check positions", Json::array({"schema_version", "positions", "portfolio"}),
+                std::move(portfolio_properties))},
     };
     if (list) {
         Json names = Json::array();

@@ -8,6 +8,7 @@
 #include "arb/account_limits.hpp"
 #include "arb/mixed_capacity.hpp"
 #include "arb/observe.hpp"
+#include "arb/portfolio.hpp"
 #include "arb/research_store.hpp"
 #include "arb/schema.hpp"
 #include "arb/live_output.hpp"
@@ -53,6 +54,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check schema [NAME] [--list]
   arb-check fees [--volume N] [--fee-profile FILE] [--fee-group ID=GROUP] [--json]
   arb-check accounts --limits FILE [--legs FILE] [--opening FILE] [--at MILLIS] [--json]
+  arb-check positions --input FILE [--equity DECIMAL] [--json]
   arb-check keys [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
   arb-check live ASSET [live options]
@@ -601,6 +603,22 @@ int run(int argc, char **argv) {
             result["opening_balances"] = assess_opening_balances(&limits, debits, evaluated);
         }
         std::cout << result.dump(v.contains("--json") ? -1 : 2) << "\n";
+        return 0;
+    }
+    if (cmd == "positions") {
+        auto v = parse(argc, argv, 2, {"--input", "--equity", "--json"});
+        if (!v.contains("--input"))
+            throw std::invalid_argument("positions requires --input FILE");
+        std::optional<mpq_class> equity;
+        if (v.contains("--equity")) {
+            const mpq_class parsed = parse_decimal(value(v, "--equity", ""));
+            if (parsed < 0)
+                throw std::invalid_argument("--equity must be nonnegative");
+            equity = parsed;
+        }
+        std::cout << assess_portfolio(read_config(value(v, "--input", "")), equity)
+                         .dump(v.contains("--json") ? -1 : 2)
+                  << "\n";
         return 0;
     }
     const bool live = cmd == "live" || cmd == "tui" || cmd == "observe";
