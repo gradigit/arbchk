@@ -47,6 +47,18 @@ void test_portfolio() {
             "cross-margin balances changed");
     require(funded.at("margin_ratio") == "0.0124" && funded.at("liquidatable") == false,
             "cross-margin ratio changed");
+    require(!without_equity.contains("stress"), "a stress section was reported unasked");
+
+    const auto stressed = assess_portfolio(positions, mpq_class(100), {-1000, 1000});
+    const auto &down = stressed.at("stress").at(0);
+    require(down.at("shock_bps") == -1000 && down.at("unrealized_pnl") == "7.5" &&
+                down.at("maintenance_margin") == "1.395" && down.at("margin_balance") == "107.5",
+            "downside stress changed");
+    require(close(down.at("margin_ratio"), 1.395 / 107.5, 1e-9), "stress ratio changed");
+    const auto &up = stressed.at("stress").at(1);
+    require(up.at("shock_bps") == 1000 && up.at("unrealized_pnl") == "42.5" &&
+                up.at("margin_balance") == "142.5",
+            "upside stress changed");
 
     const Json underwater = Json::array({Json{{"side", "long"}, {"size", "1"}, {"entry", "100"},
                                               {"mark", "10"}, {"leverage", "10"},

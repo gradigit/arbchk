@@ -51,6 +51,7 @@ Json output_schema(const string &name, bool list) {
     Json portfolio_properties = {
         {"schema_version", version},
         {"positions", array_type},
+        {"stress", array_type},
         {"portfolio",
          {{"type", "object"},
           {"required", Json::array({"gross_notional", "net_exposure", "unrealized_pnl", "initial_margin",

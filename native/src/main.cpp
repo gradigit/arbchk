@@ -54,7 +54,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check schema [NAME] [--list]
   arb-check fees [--volume N] [--fee-profile FILE] [--fee-group ID=GROUP] [--json]
   arb-check accounts --limits FILE [--legs FILE] [--opening FILE] [--at MILLIS] [--json]
-  arb-check positions --input FILE [--equity DECIMAL] [--json]
+  arb-check positions --input FILE [--equity DECIMAL] [--stress BPS]... [--json]
   arb-check keys [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
   arb-check live ASSET [live options]
@@ -151,7 +151,8 @@ Values parse(int argc, char **argv, int begin, const std::set<string> &options) 
         if (!options.contains(key))
             throw std::invalid_argument("unexpected option: " + key);
         if (out.contains(key) && key != "--venue-fee" && key != "--venue-quote" &&
-            key != "--venue-maker-fee" && key != "--fee-currency" && key != "--fee-group")
+            key != "--venue-maker-fee" && key != "--fee-currency" && key != "--fee-group" &&
+            key != "--stress")
             throw std::invalid_argument("duplicate option: " + key);
         if (flags.contains(key))
             out[key].push_back("true");
@@ -606,7 +607,7 @@ int run(int argc, char **argv) {
         return 0;
     }
     if (cmd == "positions") {
-        auto v = parse(argc, argv, 2, {"--input", "--equity", "--json"});
+        auto v = parse(argc, argv, 2, {"--input", "--equity", "--stress", "--json"});
         if (!v.contains("--input"))
             throw std::invalid_argument("positions requires --input FILE");
         std::optional<mpq_class> equity;
@@ -616,7 +617,16 @@ int run(int argc, char **argv) {
                 throw std::invalid_argument("--equity must be nonnegative");
             equity = parsed;
         }
-        std::cout << assess_portfolio(read_config(value(v, "--input", "")), equity)
+        std::vector<int> stress;
+        if (v.contains("--stress"))
+            for (const auto &text : v.at("--stress")) {
+                int shock = 0;
+                const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), shock);
+                if (error != std::errc{} || end != text.data() + text.size() || shock <= -10000)
+                    throw std::invalid_argument("--stress must be a basis-point shock above -10000");
+                stress.push_back(shock);
+            }
+        std::cout << assess_portfolio(read_config(value(v, "--input", "")), equity, stress)
                          .dump(v.contains("--json") ? -1 : 2)
                   << "\n";
         return 0;

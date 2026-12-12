@@ -10,94 +10,142 @@ mpq_class positive(const Json &entry, const char *key) {
         throw std::invalid_argument(string("position ") + key + " must be positive");
     return value;
 }
-} // namespace
 
-Json assess_portfolio(const Json &positions, const std::optional<mpq_class> &equity) {
-    const Json document = positions.is_object() && positions.contains("positions") ? positions.at("positions")
-                                                                                   : positions;
+struct Position {
+    bool long_side{};
+    Json venue, symbol;
+    string side;
+    mpq_class size, entry, mark, leverage, maintenance_fraction;
+};
+
+std::vector<Position> parse_positions(const Json &input) {
+    const Json document =
+        input.is_object() && input.contains("positions") ? input.at("positions") : input;
     if (!document.is_array() || document.empty())
         throw std::invalid_argument("positions must be a nonempty JSON array");
-    if (equity && *equity < 0)
-        throw std::invalid_argument("equity must be nonnegative");
-    const mpq_class one = 1;
-    const mpq_class bps = 10000;
-    mpq_class gross_notional = 0, net_exposure = 0, unrealized = 0, initial_margin = 0, maintenance_margin = 0;
-    Json rows = Json::array();
+    const mpq_class one = 1, bps = 10000;
+    std::vector<Position> positions;
     for (const auto &entry : document) {
         if (!entry.is_object() || !entry.contains("side") ||
             (entry.at("side") != "long" && entry.at("side") != "short"))
             throw std::invalid_argument("position side must be long or short");
-        const bool long_side = entry.at("side") == "long";
-        const mpq_class size = positive(entry, "size");
-        const mpq_class mark = positive(entry, "mark");
-        const mpq_class entry_price = entry.contains("entry") ? positive(entry, "entry") : mark;
-        const mpq_class leverage = positive(entry, "leverage");
-        mpq_class maintenance_fraction = 0;
+        Position position;
+        position.long_side = entry.at("side") == "long";
+        position.side = entry.at("side").get<string>();
+        position.venue = entry.value("venue", Json(nullptr));
+        position.symbol = entry.value("symbol", Json(nullptr));
+        position.size = positive(entry, "size");
+        position.mark = positive(entry, "mark");
+        position.entry = entry.contains("entry") ? positive(entry, "entry") : position.mark;
+        position.leverage = positive(entry, "leverage");
         if (entry.contains("maintenance_margin_bps")) {
-            maintenance_fraction = parse_decimal(scalar(entry.at("maintenance_margin_bps"))) / bps;
-            if (maintenance_fraction < 0 || maintenance_fraction >= one / leverage)
+            position.maintenance_fraction =
+                parse_decimal(scalar(entry.at("maintenance_margin_bps"))) / bps;
+            if (position.maintenance_fraction < 0 || position.maintenance_fraction >= one / position.leverage)
                 throw std::invalid_argument("invalid maintenance margin");
         }
-        const mpq_class notional = size * mark;
+        positions.push_back(std::move(position));
+    }
+    return positions;
+}
+
+struct Aggregate {
+    mpq_class gross_notional = 0, net_exposure = 0, unrealized = 0, initial_margin = 0,
+               maintenance_margin = 0;
+    Json rows = Json::array();
+};
+
+Aggregate aggregate(const std::vector<Position> &positions, int shock_bps) {
+    const mpq_class one = 1, bps = 10000;
+    const mpq_class factor = one + mpq_class(shock_bps) / bps;
+    Aggregate total;
+    for (const auto &position : positions) {
+        const mpq_class mark = position.mark * factor;
+        const mpq_class notional = position.size * mark;
         mpq_class pnl;
-        if (long_side)
-            pnl = size * (mark - entry_price);
+        if (position.long_side)
+            pnl = position.size * (mark - position.entry);
         else
-            pnl = size * (entry_price - mark);
-        const mpq_class initial = size * entry_price / leverage;
-        const mpq_class maintenance = notional * maintenance_fraction;
+            pnl = position.size * (position.entry - mark);
+        const mpq_class initial = position.size * position.entry / position.leverage;
+        const mpq_class maintenance = notional * position.maintenance_fraction;
+        total.gross_notional += notional;
+        if (position.long_side)
+            total.net_exposure += notional;
+        else
+            total.net_exposure -= notional;
+        total.unrealized += pnl;
+        total.initial_margin += initial;
+        total.maintenance_margin += maintenance;
+        if (shock_bps != 0)
+            continue;
         mpq_class liquidation;
-        if (long_side)
-            liquidation = entry_price * (one - one / leverage + maintenance_fraction);
+        if (position.long_side)
+            liquidation = position.entry * (one - one / position.leverage + position.maintenance_fraction);
         else
-            liquidation = entry_price * (one + one / leverage - maintenance_fraction);
+            liquidation = position.entry * (one + one / position.leverage - position.maintenance_fraction);
         mpq_class gap;
-        if (long_side)
+        if (position.long_side)
             gap = mark - liquidation;
         else
             gap = liquidation - mark;
         const mpq_class distance = gap / mark * bps;
-        Json row = {{"venue", entry.value("venue", Json(nullptr))},
-                    {"symbol", entry.value("symbol", Json(nullptr))},
-                    {"side", entry.at("side")},
-                    {"size", decimal_text(size)},
-                    {"entry", decimal_text(entry_price)},
-                    {"mark", decimal_text(mark)},
-                    {"leverage", decimal_text(leverage)},
-                    {"notional", decimal_text(notional)},
-                    {"unrealized_pnl", decimal_text(pnl)},
-                    {"initial_margin", decimal_text(initial)},
-                    {"maintenance_margin", decimal_text(maintenance)},
-                    {"liquidation_price", decimal_text(liquidation)},
-                    {"liquidation_distance_bps", decimal_text(distance)}};
-        rows.push_back(std::move(row));
-        gross_notional += notional;
-        if (long_side)
-            net_exposure += notional;
-        else
-            net_exposure -= notional;
-        unrealized += pnl;
-        initial_margin += initial;
-        maintenance_margin += maintenance;
+        total.rows.push_back(Json{{"venue", position.venue},
+                                  {"symbol", position.symbol},
+                                  {"side", position.side},
+                                  {"size", decimal_text(position.size)},
+                                  {"entry", decimal_text(position.entry)},
+                                  {"mark", decimal_text(mark)},
+                                  {"leverage", decimal_text(position.leverage)},
+                                  {"notional", decimal_text(notional)},
+                                  {"unrealized_pnl", decimal_text(pnl)},
+                                  {"initial_margin", decimal_text(initial)},
+                                  {"maintenance_margin", decimal_text(maintenance)},
+                                  {"liquidation_price", decimal_text(liquidation)},
+                                  {"liquidation_distance_bps", decimal_text(distance)}});
     }
-    Json portfolio = {{"gross_notional", decimal_text(gross_notional)},
-                      {"net_exposure", decimal_text(net_exposure)},
-                      {"unrealized_pnl", decimal_text(unrealized)},
-                      {"initial_margin", decimal_text(initial_margin)},
-                      {"maintenance_margin", decimal_text(maintenance_margin)}};
-    if (equity) {
-        const mpq_class margin_balance = *equity + unrealized;
-        portfolio["equity"] = decimal_text(*equity);
-        portfolio["margin_balance"] = decimal_text(margin_balance);
-        portfolio["available_margin"] = decimal_text(margin_balance - initial_margin);
-        portfolio["maintenance_buffer"] = decimal_text(margin_balance - maintenance_margin);
-        portfolio["liquidatable"] = margin_balance <= maintenance_margin;
-        if (margin_balance > 0)
-            portfolio["margin_ratio"] = decimal_text(maintenance_margin / margin_balance);
-        else
-            portfolio["margin_ratio"] = nullptr;
+    return total;
+}
+
+void add_margin(Json &report, const Aggregate &aggregate, const std::optional<mpq_class> &equity) {
+    report["gross_notional"] = decimal_text(aggregate.gross_notional);
+    report["net_exposure"] = decimal_text(aggregate.net_exposure);
+    report["unrealized_pnl"] = decimal_text(aggregate.unrealized);
+    report["initial_margin"] = decimal_text(aggregate.initial_margin);
+    report["maintenance_margin"] = decimal_text(aggregate.maintenance_margin);
+    if (!equity)
+        return;
+    const mpq_class margin_balance = *equity + aggregate.unrealized;
+    report["equity"] = decimal_text(*equity);
+    report["margin_balance"] = decimal_text(margin_balance);
+    report["available_margin"] = decimal_text(margin_balance - aggregate.initial_margin);
+    report["maintenance_buffer"] = decimal_text(margin_balance - aggregate.maintenance_margin);
+    report["liquidatable"] = margin_balance <= aggregate.maintenance_margin;
+    if (margin_balance > 0)
+        report["margin_ratio"] = decimal_text(aggregate.maintenance_margin / margin_balance);
+    else
+        report["margin_ratio"] = nullptr;
+}
+} // namespace
+
+Json assess_portfolio(const Json &positions, const std::optional<mpq_class> &equity,
+                      const std::vector<int> &stress) {
+    if (equity && *equity < 0)
+        throw std::invalid_argument("equity must be nonnegative");
+    const auto parsed = parse_positions(positions);
+    const Aggregate base = aggregate(parsed, 0);
+    Json report = {{"schema_version", 1}, {"positions", base.rows}, {"portfolio", Json::object()}};
+    add_margin(report["portfolio"], base, equity);
+    if (!stress.empty()) {
+        Json scenarios = Json::array();
+        for (const int shock : stress) {
+            Json scenario = {{"shock_bps", shock}};
+            add_margin(scenario, aggregate(parsed, shock), equity);
+            scenarios.push_back(std::move(scenario));
+        }
+        report["stress"] = std::move(scenarios);
     }
-    return {{"schema_version", 1}, {"positions", std::move(rows)}, {"portfolio", std::move(portfolio)}};
+    return report;
 }
 
 } // namespace arb
