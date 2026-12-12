@@ -854,6 +854,9 @@ Json recent_research_gaps(const string &asset, int limit, fs::path root) {
         m["snapshot_path"] = (path / "snapshot.json").string();
         runs.push_back(std::move(m));
     }
-    return {{"schema_version", 1}, {"root", root.string()}, {"runs", std::move(runs)}};
+    Json result = {{"schema_version", 1}, {"root", root.string()}, {"runs", std::move(runs)}};
+    if (result.at("runs").empty())
+        result["hint"] = "no run archives under this root";
+    return result;
 }
 } // namespace arb

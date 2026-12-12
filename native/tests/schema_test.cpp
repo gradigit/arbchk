@@ -12,11 +12,15 @@ void require(bool condition, const char *reason) {
 
 void test_schema() {
     const auto names = output_schema("", true);
-    require(names.is_array() && names.size() == 5, "schema list changed");
+    require(names.is_array() && names.size() == 6, "schema list changed");
     const auto venues = output_schema("venues", false);
     require(venues.at("$schema") == "https://json-schema.org/draft/2020-12/schema" &&
                 venues.at("type") == "object" && venues.at("properties").contains("venues"),
             "venues schema changed");
+    const auto options = output_schema("options", false);
+    require(options.at("properties").contains("contracts") &&
+                options.at("properties").at("contracts").contains("items"),
+            "options schema changed");
     bool rejected = false;
     try {
         (void)output_schema("nope", false);
