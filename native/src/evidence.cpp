@@ -501,8 +501,8 @@ struct Summary {
          data_after_summary = false, multiple_summaries = false, indexed_projection = false;
     std::uint64_t start_line = 0, summary_line = 0;
     string producer_status, producer_reason;
-    Json scope = Json::object(), event_counts = Json::object(), pricing = Json::object(), peak_pricing,
-         first_open, first_positive_open, last_local_gap;
+    Json scope = Json::object(), event_counts = Json::object(), matched_event_counts = Json::object(),
+         pricing = Json::object(), peak_pricing, first_open, first_positive_open, last_local_gap;
     std::map<string, Candidate> groups;
     std::map<string, Json> current_books;
 
@@ -892,6 +892,14 @@ void Summary::event(const Json &record, const Locator &loc) {
 
 void Summary::consume(const Json &record, const Locator &loc) {
     ++records;
+    // Event counts stay archive-wide; a filtered read also reports what matched.
+    if (!o.event.empty() || !o.venue.empty()) {
+        const auto kind = word(record, "event");
+        if ((o.event.empty() || kind == o.event) && (o.venue.empty() || embedded_venue(record, o.venue))) {
+            const auto key = kind.empty() ? string("other") : string(kind);
+            matched_event_counts[key] = natural(matched_event_counts, key) + 1;
+        }
+    }
     const auto prior_candidates = candidates;
     context(record);
     comparison(record, loc);
@@ -993,6 +1001,8 @@ Json Summary::output(const std::filesystem::path &path) const {
         optional("spot_comparison_coverage", pricing);
     if (!event_counts.empty())
         optional("event_counts", event_counts);
+    if (!matched_event_counts.empty())
+        optional("matched_event_counts", matched_event_counts);
     if (group_limit)
         optional("group_limit_omissions", group_limit);
     if (research_records)
@@ -1405,7 +1415,8 @@ Json statistics(Source &source, const std::filesystem::path &path) {
     std::map<string, MidTrack> mids;
     Measure gross, net, durations, transit, skew;
     std::size_t opened = 0, updated = 0, closed = 0, positive = 0;
-    std::size_t trades = 0, buys = 0, sells = 0, books = 0, crossed = 0, missing_exchange = 0;
+    std::size_t trades = 0, buys = 0, sells = 0, books = 0, crossed = 0, missing_exchange = 0, duplicate_trades = 0;
+    std::set<string> trade_ids;
     mpq_class volume = 0, notional = 0;
     bool has_maximum = false;
     mpq_class maximum;
@@ -1470,6 +1481,9 @@ Json statistics(Source &source, const std::filesystem::path &path) {
                 skew.add(*value);
         } else if (event == "trade") {
             ++trades;
+            if (record.contains("id") && record.at("id").is_string() &&
+                !trade_ids.insert(record.at("id").get<string>()).second)
+                ++duplicate_trades;
             const auto side = record.contains("side") && record.at("side").is_string()
                                   ? record.at("side").get<string>()
                                   : string{};
@@ -1548,7 +1562,7 @@ Json statistics(Source &source, const std::filesystem::path &path) {
                            {"positive_after_fees", positive}, {"gross_bps", gross.report()},
                            {"fee_adjusted_quote", net.report()}, {"open_to_close_ms", durations.report()},
                            {"snapshot_skew_ms", skew.report()}, {"max_gross_bps", std::move(maximum_evidence)}}},
-        {"trades", {{"count", trades}, {"buy", buys}, {"sell", sells},
+        {"trades", {{"count", trades}, {"buy", buys}, {"sell", sells}, {"duplicate_ids", duplicate_trades},
                     {"base_volume", decimal_text(volume)}, {"quote_notional", decimal_text(notional)}}},
         {"books", {{"count", books}, {"venues", std::move(venue_counts)},
                    {"exchange_to_receive_ms", transit.report()}, {"missing_exchange_time", missing_exchange},
