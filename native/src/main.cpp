@@ -33,7 +33,7 @@ namespace {
 using namespace arb;
 constexpr auto usage = R"(arb-check — public cross-exchange market data
 
-  arb-check venues [--preset default|live|korea|all] [--limit N] [--json]
+  arb-check venues [--preset default|live|korea|all] [--venue ID] [--limit N] [--json]
   arb-check coverage [--summary-only] [--json]
   arb-check scan ASSET [--quote QUOTE] [scan options]
   arb-check screen BTC,ETH,SOL --budget DECIMAL [--sort trade|depth|cycle] [--positive-only]
@@ -435,10 +435,13 @@ int run(int argc, char **argv) {
     }
     auto adapters = all_adapters();
     if (cmd == "venues") {
-        auto v = parse(argc, argv, 2, {"--json", "--preset", "--allowlist", "--limit"});
+        auto v = parse(argc, argv, 2, {"--json", "--preset", "--allowlist", "--limit", "--venue"});
         const auto limit = static_cast<std::size_t>(number(v, "--limit", 1000, 1, 1000));
         Json rows = Json::array();
+        const auto only = v.contains("--venue") ? lower(value(v, "--venue", "")) : string{};
         for (const auto &a : select_adapters(adapters, value(v, "--preset", "all"), {}, allowed(v))) {
+            if (!only.empty() && a.id != only)
+                continue;
             if (rows.size() >= limit)
                 break;
             Json row{{"id", a.id}, {"operator", a.operator_id}, {"docs", a.docs}};
