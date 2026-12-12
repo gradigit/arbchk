@@ -53,6 +53,7 @@ struct Options {
     string size = "1", fee_bps, maker_fee_bps;
     string budget, report_quote = "USD", asset, format = "csv", local_quote = "KRW", reference_quote = "USDT";
     std::vector<string> sweep;
+    std::vector<double> quantiles{0.5, 0.9, 0.99};
     bool route = false, mixed = false, premium = false, maker = false;
     std::map<string, string> venue_fees, venue_maker_fees, fee_currency;
     std::uint64_t max_age_ms = 15000, max_skew_ms = 2000;
@@ -198,7 +199,18 @@ Options options(const std::vector<string> &args) {
             o.local_quote = value;
         else if (o.mode == Mode::replay && key == "--reference-quote")
             o.reference_quote = value;
-        else if (o.mode == Mode::replay && key == "--sweep") {
+        else if (o.mode == Mode::stats && key == "--quantiles") {
+            std::istringstream values(value);
+            o.quantiles.clear();
+            for (string item; std::getline(values, item, ',');) {
+                const double quantile = std::stod(item);
+                if (!(quantile > 0 && quantile < 1))
+                    throw std::invalid_argument("--quantiles expects values between 0 and 1");
+                o.quantiles.push_back(quantile);
+            }
+            if (o.quantiles.empty() || o.quantiles.size() > 8)
+                throw std::invalid_argument("--quantiles accepts 1 to 8 values");
+        } else if (o.mode == Mode::replay && key == "--sweep") {
             std::istringstream sizes(value);
             for (string size; std::getline(sizes, size, ',');) {
                 if (size.empty() || parse_decimal(size) <= 0)
@@ -1355,18 +1367,21 @@ void write_export(const Json &summary, const Options &o, std::ostream &out) {
 struct Measure {
     std::vector<mpq_class> values;
     void add(const mpq_class &value) { values.push_back(value); }
-    Json report() const {
+    Json report(const std::vector<double> &quantiles = {0.5, 0.9, 0.99}) const {
         if (values.empty())
             return {{"count", 0}};
         auto sorted = values;
         std::sort(sorted.begin(), sorted.end());
         const auto n = sorted.size();
-        const auto at = [&](double fraction) {
-            const auto rank = static_cast<std::size_t>(std::ceil(fraction * static_cast<double>(n)));
-            return decimal_text(sorted[std::max<std::size_t>(rank, 1) - 1]);
-        };
-        return {{"count", n}, {"p50", at(0.50)}, {"p90", at(0.90)}, {"p99", at(0.99)},
-                {"max", decimal_text(sorted.back())}};
+        Json result = {{"count", n}};
+        for (const double quantile : quantiles) {
+            const auto rank = static_cast<std::size_t>(std::ceil(quantile * static_cast<double>(n)));
+            std::ostringstream name;
+            name << 'p' << quantile * 100;
+            result[name.str()] = decimal_text(sorted[std::max<std::size_t>(rank, 1) - 1]);
+        }
+        result["max"] = decimal_text(sorted.back());
+        return result;
     }
 };
 
@@ -1434,7 +1449,8 @@ Json document_statistics(const Json &node, const std::filesystem::path &path) {
 }
 
 // Aggregates a capture without retaining raw ladders or tape.
-Json statistics(Source &source, const std::filesystem::path &path) {
+Json statistics(Source &source, const std::filesystem::path &path,
+                  const std::vector<double> &quantiles = {0.5, 0.9, 0.99}) {
     // A native JSON snapshot is profiled as a document, not as a timeline.
     if (auto document = snapshot(source))
         return document_statistics(document->node, path);
@@ -1593,13 +1609,13 @@ Json statistics(Source &source, const std::filesystem::path &path) {
         {"event_counts", std::move(event_counts)},
         {"opportunities", {{"opened", opened}, {"updated", updated}, {"closed", closed},
                            {"still_open", opened > closed ? opened - closed : 0},
-                           {"positive_after_fees", positive}, {"gross_bps", gross.report()},
-                           {"fee_adjusted_quote", net.report()}, {"open_to_close_ms", durations.report()},
-                           {"snapshot_skew_ms", skew.report()}, {"max_gross_bps", std::move(maximum_evidence)}}},
+                           {"positive_after_fees", positive}, {"gross_bps", gross.report(quantiles)},
+                           {"fee_adjusted_quote", net.report(quantiles)}, {"open_to_close_ms", durations.report(quantiles)},
+                           {"snapshot_skew_ms", skew.report(quantiles)}, {"max_gross_bps", std::move(maximum_evidence)}}},
         {"trades", {{"count", trades}, {"buy", buys}, {"sell", sells}, {"duplicate_ids", duplicate_trades},
                     {"base_volume", decimal_text(volume)}, {"quote_notional", decimal_text(notional)}}},
         {"books", {{"count", books}, {"venues", std::move(venue_counts)},
-                   {"exchange_to_receive_ms", transit.report()}, {"missing_exchange_time", missing_exchange},
+                   {"exchange_to_receive_ms", transit.report(quantiles)}, {"missing_exchange_time", missing_exchange},
                    {"crossed_books", crossed}}},
         {"volatility", {{"venues", std::move(volatility)}}},
     };
@@ -2030,7 +2046,7 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
             value = decision(source, path);
             break;
         case Mode::stats:
-            value = statistics(source, path);
+            value = statistics(source, path, o.quantiles);
             break;
         case Mode::replay:
             value = replay(o, source, path);
