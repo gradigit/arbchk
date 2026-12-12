@@ -48,6 +48,22 @@ Json output_schema(const string &name, bool list) {
                               {"pricing", object_type}, {"route_research", object_type},
                               {"premium", object_type}, {"sweep", array_type}};
 
+    Json option_properties = {{"contract", text}, {"type", text}, {"strike", text},
+                              {"expiry_ms", integer}, {"mark", text}, {"time_to_expiry_years", text}};
+    for (const auto *key : {"implied_vol", "delta", "gamma", "vega", "theta"})
+        option_properties[key] = {{"type", Json::array({"string", "null"})}};
+    Json options_properties = {
+        {"schema_version", version},
+        {"as_of_ms", integer},
+        {"rate", text},
+        {"contracts",
+         {{"type", "array"},
+          {"items",
+           {{"type", "object"},
+            {"required", Json::array({"contract", "type", "strike", "expiry_ms", "mark", "time_to_expiry_years",
+                                      "implied_vol", "delta", "gamma", "vega", "theta"})},
+            {"properties", option_properties}}}}}};
+
     const std::map<string, Json> schemas = {
         {"venues", object("arb-check venues", Json::array({"schema_version", "venues"}),
                           std::move(venues_properties))},
@@ -62,6 +78,9 @@ Json output_schema(const string &name, bool list) {
         {"evidence-replay",
          object("arb-check evidence replay", Json::array({"schema_version", "source", "format", "as_of_ms"}),
                 std::move(replay_properties))},
+        {"options",
+         object("arb-check options", Json::array({"schema_version", "as_of_ms", "rate", "contracts"}),
+                std::move(options_properties))},
     };
     if (list) {
         Json names = Json::array();

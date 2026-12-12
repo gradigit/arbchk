@@ -8,6 +8,7 @@
 #include "arb/account_limits.hpp"
 #include "arb/mixed_capacity.hpp"
 #include "arb/observe.hpp"
+#include "arb/options.hpp"
 #include "arb/research_store.hpp"
 #include "arb/schema.hpp"
 #include "arb/live_output.hpp"
@@ -53,6 +54,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check schema [NAME] [--list]
   arb-check fees [--volume N] [--fee-profile FILE] [--fee-group ID=GROUP] [--json]
   arb-check accounts --limits FILE [--legs FILE] [--opening FILE] [--at MILLIS] [--json]
+  arb-check options --input FILE [--as-of MILLIS] [--rate N] [--json]
   arb-check keys [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
   arb-check live ASSET [live options]
@@ -598,6 +600,63 @@ int run(int argc, char **argv) {
             result["opening_balances"] = assess_opening_balances(&limits, debits, evaluated);
         }
         std::cout << result.dump(v.contains("--json") ? -1 : 2) << "\n";
+        return 0;
+    }
+    if (cmd == "options") {
+        auto v = parse(argc, argv, 2, {"--input", "--as-of", "--rate", "--json"});
+        if (!v.contains("--input"))
+            throw std::invalid_argument("options requires --input FILE");
+        Millis as_of = now_ms();
+        if (v.contains("--as-of")) {
+            const auto text = value(v, "--as-of", "");
+            std::uint64_t stamp = 0;
+            const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), stamp);
+            if (error != std::errc{} || end != text.data() + text.size() || stamp == 0)
+                throw std::invalid_argument("--as-of must be a positive millisecond timestamp");
+            as_of = static_cast<Millis>(stamp);
+        }
+        double rate = 0;
+        if (v.contains("--rate")) {
+            const auto text = value(v, "--rate", "");
+            try {
+                rate = std::stod(text);
+            } catch (const std::exception &) {
+                throw std::invalid_argument("--rate must be a decimal number");
+            }
+            if (!std::isfinite(rate))
+                throw std::invalid_argument("--rate must be a decimal number");
+        }
+        auto document = read_config(value(v, "--input", ""));
+        if (document.is_object() && document.contains("contracts"))
+            document = document.at("contracts");
+        if (!document.is_array() || document.empty())
+            throw std::invalid_argument("options input must be a nonempty JSON array of contracts");
+        const auto numeric = [](const Json &entry, const char *key) {
+            if (!entry.contains(key) || entry.at(key).is_null())
+                throw std::invalid_argument(string("option needs ") + key);
+            const auto &field = entry.at(key);
+            if (field.is_number())
+                return field.get<double>();
+            if (field.is_string()) {
+                const auto text = field.get<string>();
+                try {
+                    return std::stod(text);
+                } catch (const std::exception &) {
+                    throw std::invalid_argument(string("option ") + key + " is not a number");
+                }
+            }
+            throw std::invalid_argument(string("option ") + key + " is not a number");
+        };
+        std::vector<OptionQuote> quotes;
+        for (const auto &entry : document) {
+            if (!entry.is_object() || !entry.contains("contract") || !entry.at("contract").is_string() ||
+                !entry.contains("type") || !entry.at("type").is_string())
+                throw std::invalid_argument("option needs string contract and type");
+            quotes.push_back({entry.at("contract").get<string>(), entry.at("type").get<string>(),
+                              numeric(entry, "underlying"), numeric(entry, "strike"), numeric(entry, "mark"),
+                              static_cast<Millis>(numeric(entry, "expiry_ms"))});
+        }
+        std::cout << analyze_options(quotes, as_of, rate).dump(v.contains("--json") ? -1 : 2) << "\n";
         return 0;
     }
     const bool live = cmd == "live" || cmd == "tui" || cmd == "observe";
