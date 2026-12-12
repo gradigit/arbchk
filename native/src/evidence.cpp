@@ -120,7 +120,7 @@ Options options(const std::vector<string> &args) {
         if (key == "--max-rows" && o.mode != Mode::decision)
             o.rows = number(key, value, 1, 100);
         else if (key == "--max-bytes")
-            o.bytes = number(key, value, 1024, 32768);
+            o.bytes = number(key, value, 1024, 1048576);
         else if (o.mode == Mode::summary && (key == "--event" || key == "--venue")) {
             if (value.empty() || value.size() > max_scalar)
                 throw std::invalid_argument("invalid value for " + key);
