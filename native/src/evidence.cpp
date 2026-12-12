@@ -1463,7 +1463,9 @@ Json statistics(Source &source, const std::filesystem::path &path,
         bool has_last = false, last_up = false;
     };
     std::map<string, MidTrack> mids;
-    Measure gross, net, durations, transit, skew;
+    Measure gross, net, durations, transit, skew, spread, microprice;
+    mpq_class imbalance_sum = 0;
+    std::size_t imbalance_count = 0;
     std::size_t opened = 0, updated = 0, closed = 0, positive = 0;
     std::size_t trades = 0, buys = 0, sells = 0, books = 0, crossed = 0, missing_exchange = 0, duplicate_trades = 0;
     std::set<string> trade_ids;
@@ -1560,8 +1562,24 @@ Json statistics(Source &source, const std::filesystem::path &path,
             try {
                 const auto &bids = field(record, "bids"), &asks = field(record, "asks");
                 if (bids.is_array() && asks.is_array() && !bids.empty() && !asks.empty()) {
-                    const mpq_class mid = (parse_decimal(scalar(bids.front().at(0))) +
-                                           parse_decimal(scalar(asks.front().at(0)))) / 2;
+                    const mpq_class bid_price = parse_decimal(scalar(bids.front().at(0)));
+                    const mpq_class ask_price = parse_decimal(scalar(asks.front().at(0)));
+                    const mpq_class mid = (bid_price + ask_price) / 2;
+                    if (bid_price > 0 && ask_price > 0 && mid > 0) {
+                        spread.add((ask_price - bid_price) / mid * 10000);
+                        if (bids.front().size() > 1 && asks.front().size() > 1) {
+                            const mpq_class bid_qty = parse_decimal(scalar(bids.front().at(1)));
+                            const mpq_class ask_qty = parse_decimal(scalar(asks.front().at(1)));
+                            if (bid_qty > 0 && ask_qty > 0) {
+                                const mpq_class imbalance = (bid_qty - ask_qty) / (bid_qty + ask_qty);
+                                imbalance_sum += imbalance;
+                                ++imbalance_count;
+                                const mpq_class micro =
+                                    (bid_price * ask_qty + ask_price * bid_qty) / (bid_qty + ask_qty);
+                                microprice.add((micro - mid) / mid * 10000);
+                            }
+                        }
+                    }
                     string market = string(word(record, "product"));
                     if (market.empty())
                         market = string(word(record, "native_market_id"));
@@ -1616,7 +1634,10 @@ Json statistics(Source &source, const std::filesystem::path &path,
                     {"base_volume", decimal_text(volume)}, {"quote_notional", decimal_text(notional)}}},
         {"books", {{"count", books}, {"venues", std::move(venue_counts)},
                    {"exchange_to_receive_ms", transit.report(quantiles)}, {"missing_exchange_time", missing_exchange},
-                   {"crossed_books", crossed}}},
+                   {"crossed_books", crossed}, {"spread_bps", spread.report(quantiles)},
+                   {"microprice_vs_mid_bps", microprice.report(quantiles)},
+                   {"top_imbalance", imbalance_count ? Json(decimal_text(imbalance_sum / imbalance_count))
+                                                     : Json(nullptr)}}},
         {"volatility", {{"venues", std::move(volatility)}}},
     };
 }
