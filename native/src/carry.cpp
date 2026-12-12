@@ -406,11 +406,17 @@ Json carry_offline(const Json &report, const Json &position) {
             Json row = {{"kind", funding.value("kind", Json(nullptr))},
                         {"value", funding.at("value")},
                         {"interval_minutes", funding.value("interval_minutes", Json(nullptr))}};
+            for (const auto *key : {"effective_ms", "valid_until_ms"})
+                if (funding.contains(key))
+                    row[key] = funding.at(key);
             const auto interval = funding.value("interval_minutes", Json(nullptr));
             if (interval.is_number_integer() && interval.get<Millis>() > 0) {
                 const mpq_class divisor = parse_decimal(std::to_string(interval.get<Millis>()));
                 row["annualized_fraction"] = decimal_text(mpq_class(value * 525600) / divisor);
             }
+            if (row.value("kind", Json(nullptr)) == "indicative_next" && row.contains("effective_ms") &&
+                !row["effective_ms"].is_null())
+                row["next_settlement_ms"] = row["effective_ms"];
             rows.push_back(std::move(row));
         }
         derived.push_back({{"venue", observation.value("venue", Json(nullptr))},

@@ -53,6 +53,7 @@ struct Options {
     string size = "1", fee_bps, maker_fee_bps;
     string budget, report_quote = "USD", asset, format = "csv", local_quote = "KRW", reference_quote = "USDT";
     std::vector<string> sweep;
+    std::vector<double> quantiles{0.5, 0.9, 0.99};
     bool route = false, mixed = false, premium = false, maker = false;
     std::map<string, string> venue_fees, venue_maker_fees, fee_currency;
     std::uint64_t max_age_ms = 15000, max_skew_ms = 2000;
@@ -120,7 +121,7 @@ Options options(const std::vector<string> &args) {
         if (key == "--max-rows" && o.mode != Mode::decision)
             o.rows = number(key, value, 1, 100);
         else if (key == "--max-bytes")
-            o.bytes = number(key, value, 1024, 32768);
+            o.bytes = number(key, value, 1024, 1048576);
         else if (o.mode == Mode::summary && (key == "--event" || key == "--venue")) {
             if (value.empty() || value.size() > max_scalar)
                 throw std::invalid_argument("invalid value for " + key);
@@ -198,7 +199,18 @@ Options options(const std::vector<string> &args) {
             o.local_quote = value;
         else if (o.mode == Mode::replay && key == "--reference-quote")
             o.reference_quote = value;
-        else if (o.mode == Mode::replay && key == "--sweep") {
+        else if (o.mode == Mode::stats && key == "--quantiles") {
+            std::istringstream values(value);
+            o.quantiles.clear();
+            for (string item; std::getline(values, item, ',');) {
+                const double quantile = std::stod(item);
+                if (!(quantile > 0 && quantile < 1))
+                    throw std::invalid_argument("--quantiles expects values between 0 and 1");
+                o.quantiles.push_back(quantile);
+            }
+            if (o.quantiles.empty() || o.quantiles.size() > 8)
+                throw std::invalid_argument("--quantiles accepts 1 to 8 values");
+        } else if (o.mode == Mode::replay && key == "--sweep") {
             std::istringstream sizes(value);
             for (string size; std::getline(sizes, size, ',');) {
                 if (size.empty() || parse_decimal(size) <= 0)
@@ -501,8 +513,8 @@ struct Summary {
          data_after_summary = false, multiple_summaries = false, indexed_projection = false;
     std::uint64_t start_line = 0, summary_line = 0;
     string producer_status, producer_reason;
-    Json scope = Json::object(), event_counts = Json::object(), pricing = Json::object(), peak_pricing,
-         first_open, first_positive_open, last_local_gap;
+    Json scope = Json::object(), event_counts = Json::object(), matched_event_counts = Json::object(),
+         pricing = Json::object(), peak_pricing, first_open, first_positive_open, last_local_gap;
     std::map<string, Candidate> groups;
     std::map<string, Json> current_books;
 
@@ -892,6 +904,14 @@ void Summary::event(const Json &record, const Locator &loc) {
 
 void Summary::consume(const Json &record, const Locator &loc) {
     ++records;
+    // Event counts stay archive-wide; a filtered read also reports what matched.
+    if (!o.event.empty() || !o.venue.empty()) {
+        const auto kind = word(record, "event");
+        if ((o.event.empty() || kind == o.event) && (o.venue.empty() || embedded_venue(record, o.venue))) {
+            const auto key = kind.empty() ? string("other") : string(kind);
+            matched_event_counts[key] = natural(matched_event_counts, key) + 1;
+        }
+    }
     const auto prior_candidates = candidates;
     context(record);
     comparison(record, loc);
@@ -993,6 +1013,8 @@ Json Summary::output(const std::filesystem::path &path) const {
         optional("spot_comparison_coverage", pricing);
     if (!event_counts.empty())
         optional("event_counts", event_counts);
+    if (!matched_event_counts.empty())
+        optional("matched_event_counts", matched_event_counts);
     if (group_limit)
         optional("group_limit_omissions", group_limit);
     if (research_records)
@@ -1112,7 +1134,41 @@ Json decision(Source &source, const std::filesystem::path &path) {
     }
 
     const auto &research = field(report, "route_research");
-    if (timeline_record(report) || field(report, "schema_version") != 2 || !research.is_object())
+    if (timeline_record(report))
+        throw std::runtime_error("decision requires a native routes JSON snapshot");
+    if (!research.is_object()) {
+        // A scan snapshot: report its freshness, priced coverage and bounded spreads.
+        const auto &coverage = field(report, "spot_comparison_coverage");
+        const auto &asset = field(report, "asset");
+        const auto &captured = field(report, "as_of_ms");
+        if (!coverage.is_object() || !asset.is_string() || !captured.is_number_integer())
+            throw std::runtime_error("decision requires a native routes JSON snapshot");
+        Json valid_until = nullptr, freshness = "unknown";
+        if (field(report, "max_age_ms").is_number_integer()) {
+            const auto expires = captured.get<Millis>() + field(report, "max_age_ms").get<Millis>();
+            valid_until = expires;
+            freshness = now_ms() > expires ? "expired" : "current";
+        }
+        Json spreads = Json::array();
+        const auto &rows = field(report, "spot_spreads");
+        for (std::size_t i = 0; i < rows.size() && i < 8; ++i) {
+            auto brief = select(rows[i], {"buy_venue", "sell_venue", "quote", "size", "gross_bps", "gross_quote",
+                                          "fee_adjusted_quote", "classification", "identity_basis"});
+            brief["evidence"] = {{"pointer", child("/spot_spreads", std::to_string(i))}};
+            spreads.push_back(std::move(brief));
+        }
+        const Json archive = {{"path", path.string()}, {"line", 1}, {"offset", 0}, {"hash", std::move(hash)}};
+        return {{"schema_version", 1},
+                {"kind", "scan"},
+                {"archive", archive},
+                {"asset", asset},
+                {"as_of_ms", captured},
+                {"valid_until_ms", valid_until},
+                {"freshness", freshness},
+                {"spot_comparison_coverage", coverage},
+                {"spreads", std::move(spreads)}};
+    }
+    if (field(report, "schema_version") != 2)
         throw std::runtime_error("decision requires a native routes JSON snapshot");
     if (!report.contains("budget"))
         throw std::runtime_error("decision requires a routes snapshot captured with --budget");
@@ -1311,18 +1367,21 @@ void write_export(const Json &summary, const Options &o, std::ostream &out) {
 struct Measure {
     std::vector<mpq_class> values;
     void add(const mpq_class &value) { values.push_back(value); }
-    Json report() const {
+    Json report(const std::vector<double> &quantiles = {0.5, 0.9, 0.99}) const {
         if (values.empty())
             return {{"count", 0}};
         auto sorted = values;
         std::sort(sorted.begin(), sorted.end());
         const auto n = sorted.size();
-        const auto at = [&](double fraction) {
-            const auto rank = static_cast<std::size_t>(std::ceil(fraction * static_cast<double>(n)));
-            return decimal_text(sorted[std::max<std::size_t>(rank, 1) - 1]);
-        };
-        return {{"count", n}, {"p50", at(0.50)}, {"p90", at(0.90)}, {"p99", at(0.99)},
-                {"max", decimal_text(sorted.back())}};
+        Json result = {{"count", n}};
+        for (const double quantile : quantiles) {
+            const auto rank = static_cast<std::size_t>(std::ceil(quantile * static_cast<double>(n)));
+            std::ostringstream name;
+            name << 'p' << quantile * 100;
+            result[name.str()] = decimal_text(sorted[std::max<std::size_t>(rank, 1) - 1]);
+        }
+        result["max"] = decimal_text(sorted.back());
+        return result;
     }
 };
 
@@ -1390,7 +1449,8 @@ Json document_statistics(const Json &node, const std::filesystem::path &path) {
 }
 
 // Aggregates a capture without retaining raw ladders or tape.
-Json statistics(Source &source, const std::filesystem::path &path) {
+Json statistics(Source &source, const std::filesystem::path &path,
+                  const std::vector<double> &quantiles = {0.5, 0.9, 0.99}) {
     // A native JSON snapshot is profiled as a document, not as a timeline.
     if (auto document = snapshot(source))
         return document_statistics(document->node, path);
@@ -1405,7 +1465,8 @@ Json statistics(Source &source, const std::filesystem::path &path) {
     std::map<string, MidTrack> mids;
     Measure gross, net, durations, transit, skew;
     std::size_t opened = 0, updated = 0, closed = 0, positive = 0;
-    std::size_t trades = 0, buys = 0, sells = 0, books = 0, crossed = 0, missing_exchange = 0;
+    std::size_t trades = 0, buys = 0, sells = 0, books = 0, crossed = 0, missing_exchange = 0, duplicate_trades = 0;
+    std::set<string> trade_ids;
     mpq_class volume = 0, notional = 0;
     bool has_maximum = false;
     mpq_class maximum;
@@ -1470,6 +1531,9 @@ Json statistics(Source &source, const std::filesystem::path &path) {
                 skew.add(*value);
         } else if (event == "trade") {
             ++trades;
+            if (record.contains("id") && record.at("id").is_string() &&
+                !trade_ids.insert(record.at("id").get<string>()).second)
+                ++duplicate_trades;
             const auto side = record.contains("side") && record.at("side").is_string()
                                   ? record.at("side").get<string>()
                                   : string{};
@@ -1545,13 +1609,13 @@ Json statistics(Source &source, const std::filesystem::path &path) {
         {"event_counts", std::move(event_counts)},
         {"opportunities", {{"opened", opened}, {"updated", updated}, {"closed", closed},
                            {"still_open", opened > closed ? opened - closed : 0},
-                           {"positive_after_fees", positive}, {"gross_bps", gross.report()},
-                           {"fee_adjusted_quote", net.report()}, {"open_to_close_ms", durations.report()},
-                           {"snapshot_skew_ms", skew.report()}, {"max_gross_bps", std::move(maximum_evidence)}}},
-        {"trades", {{"count", trades}, {"buy", buys}, {"sell", sells},
+                           {"positive_after_fees", positive}, {"gross_bps", gross.report(quantiles)},
+                           {"fee_adjusted_quote", net.report(quantiles)}, {"open_to_close_ms", durations.report(quantiles)},
+                           {"snapshot_skew_ms", skew.report(quantiles)}, {"max_gross_bps", std::move(maximum_evidence)}}},
+        {"trades", {{"count", trades}, {"buy", buys}, {"sell", sells}, {"duplicate_ids", duplicate_trades},
                     {"base_volume", decimal_text(volume)}, {"quote_notional", decimal_text(notional)}}},
         {"books", {{"count", books}, {"venues", std::move(venue_counts)},
-                   {"exchange_to_receive_ms", transit.report()}, {"missing_exchange_time", missing_exchange},
+                   {"exchange_to_receive_ms", transit.report(quantiles)}, {"missing_exchange_time", missing_exchange},
                    {"crossed_books", crossed}}},
         {"volatility", {{"venues", std::move(volatility)}}},
     };
@@ -1982,7 +2046,7 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
             value = decision(source, path);
             break;
         case Mode::stats:
-            value = statistics(source, path);
+            value = statistics(source, path, o.quantiles);
             break;
         case Mode::replay:
             value = replay(o, source, path);

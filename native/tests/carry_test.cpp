@@ -164,7 +164,7 @@ void offline_analysis() {
                          {{{"venue", "okxswap"},
                            {"market", "BTC-USDT-SWAP"},
                            {"mark_index_basis_bps", "21.5"},
-                           {"funding", {{{"kind", "indicative_next"}, {"value", "0.0001"}, {"interval_minutes", 480}},
+                           {"funding", {{{"kind", "indicative_next"}, {"value", "0.0001"}, {"interval_minutes", 480}, {"effective_ms", 1764007200000}},
                                         {{"kind", "settled"}, {"value", "0.0001"}, {"interval_minutes", 60}}}}}}},
                         {"usable_observations", 1}};
     const auto report = carry_offline(saved);
@@ -174,6 +174,8 @@ void offline_analysis() {
     require(report.at("derived").at(0).at("funding").at(1).at("annualized_fraction") == "0.876",
             "hourly funding annualization changed");
     require(report.at("derived").at(0).at("mark_index_basis_bps") == "21.5", "basis was not preserved");
+    require(report.at("derived").at(0).at("funding").at(0).at("next_settlement_ms") == 1764007200000,
+            "next settlement was not reported");
     bool rejected = false;
     try {
         (void)carry_offline(Json{{"asset", "BTC"}});
