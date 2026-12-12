@@ -52,6 +52,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check gaps [--asset ASSET] [--limit N] [--state-dir DIR] [--json]
   arb-check schema [NAME] [--list]
   arb-check fees [--volume N] [--fee-profile FILE] [--fee-group ID=GROUP] [--json]
+  arb-check accounts --limits FILE [--legs FILE] [--opening FILE] [--at MILLIS] [--json]
   arb-check keys [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
   arb-check live ASSET [live options]
@@ -546,6 +547,57 @@ int run(int argc, char **argv) {
                           << (row.contains("tier_min_volume") ? row.at("tier_min_volume").get<string>() : "-")
                           << "\n";
         }
+        return 0;
+    }
+    if (cmd == "accounts") {
+        auto v = parse(argc, argv, 2, {"--limits", "--legs", "--opening", "--json", "--at"});
+        if (!v.contains("--limits"))
+            throw std::invalid_argument("accounts requires --limits FILE");
+        if (!v.contains("--legs") && !v.contains("--opening"))
+            throw std::invalid_argument("accounts requires --legs FILE or --opening FILE");
+        Millis evaluated = now_ms();
+        if (v.contains("--at")) {
+            const auto text = value(v, "--at", "");
+            std::uint64_t stamp = 0;
+            const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), stamp);
+            if (error != std::errc{} || end != text.data() + text.size() || stamp == 0)
+                throw std::invalid_argument("--at must be a positive millisecond timestamp");
+            evaluated = static_cast<Millis>(stamp);
+        }
+        const auto limits = load_account_limits(value(v, "--limits", ""), evaluated);
+        Json result = {{"schema_version", 1}};
+        if (v.contains("--legs")) {
+            const auto document = read_config(value(v, "--legs", ""));
+            if (!document.is_array())
+                throw std::invalid_argument("legs file must be a JSON array");
+            std::vector<AccountTransferLeg> legs;
+            for (const auto &entry : document) {
+                for (const auto *key : {"withdraw_venue", "deposit_venue", "asset", "chain_id",
+                                        "asset_identity", "debited_amount"})
+                    if (!entry.contains(key) || !entry.at(key).is_string())
+                        throw std::invalid_argument(string("leg needs a string ") + key);
+                legs.push_back({entry.at("withdraw_venue").get<string>(),
+                                entry.at("deposit_venue").get<string>(), entry.at("asset").get<string>(),
+                                entry.at("chain_id").get<string>(), entry.at("asset_identity").get<string>(),
+                                parse_decimal(entry.at("debited_amount").get<string>())});
+            }
+            result["account_limits"] = assess_account_limits(&limits, legs, evaluated);
+        }
+        if (v.contains("--opening")) {
+            const auto document = read_config(value(v, "--opening", ""));
+            if (!document.is_array())
+                throw std::invalid_argument("opening file must be a JSON array");
+            std::vector<AccountOpeningDebit> debits;
+            for (const auto &entry : document) {
+                for (const auto *key : {"venue", "asset", "amount"})
+                    if (!entry.contains(key) || !entry.at(key).is_string())
+                        throw std::invalid_argument(string("opening debit needs a string ") + key);
+                debits.push_back({entry.at("venue").get<string>(), entry.at("asset").get<string>(),
+                                  parse_decimal(entry.at("amount").get<string>())});
+            }
+            result["opening_balances"] = assess_opening_balances(&limits, debits, evaluated);
+        }
+        std::cout << result.dump(v.contains("--json") ? -1 : 2) << "\n";
         return 0;
     }
     const bool live = cmd == "live" || cmd == "tui" || cmd == "observe";
