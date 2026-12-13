@@ -720,6 +720,29 @@ void workspace_files(const Fixture &f) {
 }
 } // namespace
 
+void workspace_editor_keys() {
+    WorkspaceScratch scratch;
+    WorkspaceEnv config("XDG_CONFIG_HOME", scratch.path);
+    save_api_keys({{"kraken", {"K1234567890", "S1234567890", "P"}}});
+    TuiWorkspaceState state;
+    state.asset = "BTC";
+    state.quote = "USDT";
+    state.size = "0.01";
+    state.venues = {"kraken"};
+    TuiWorkspaceOptions options;
+    detail::TuiCatalog catalog({}, 1);
+    detail::WorkspaceEditor editor(state, options, catalog, false);
+    for (int page = 0; page < 5; ++page)
+        editor.input({detail::TuiKey::tab});
+    for (const char byte : string("kraken"))
+        editor.input({detail::TuiKey::text, byte});
+    string screen;
+    for (const auto &line : editor.render(100, 30, false))
+        screen += line + "\n";
+    require(screen.find("7890") != string::npos, "an existing key was not loaded for editing");
+    require(screen.find("kraken") != string::npos, "the venue field did not echo the typed venue");
+}
+
 void test_tui_view() {
     const Fixture f;
     freshness_and_gap(f);
@@ -732,4 +755,5 @@ void test_tui_view() {
     skipped_venue_pages(f);
     bounded_quoted_edges(f);
     workspace_files(f);
+    workspace_editor_keys();
 }

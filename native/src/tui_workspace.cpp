@@ -726,8 +726,18 @@ bool WorkspaceEditor::input(TuiInput input) {
                 field.clear();
             else
                 tui_append_byte(field, input.byte, cursor_ == 0 ? 64 : 256);
-            if (cursor_ == 0)
+            if (cursor_ == 0) {
                 field = lower(std::move(field));
+                // Editing an existing venue keeps its stored secret unless the
+                // operator types a replacement.
+                const auto known = keys_.find(field);
+                if (known != keys_.end() && key_entry_[1].empty() && key_entry_[2].empty() &&
+                    key_entry_[3].empty()) {
+                    key_entry_[1] = known->second.api_key;
+                    key_entry_[2] = known->second.api_secret;
+                    key_entry_[3] = known->second.passphrase;
+                }
+            }
         }
     } else if (page_ != Page::watchlist && !(page_ == Page::size && cursor_ == capacity_scope) && text_edit) {
         error_.clear();
