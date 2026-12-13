@@ -47,6 +47,8 @@ void test_portfolio() {
             "cross-margin balances changed");
     require(funded.at("margin_ratio") == "0.0124" && funded.at("liquidatable") == false,
             "cross-margin ratio changed");
+    require(close(funded.at("liquidation_shock_bps"), -24690000.0 / 3469, 1e-6),
+            "liquidation shock changed");
     require(!without_equity.contains("stress"), "a stress section was reported unasked");
 
     const auto stressed = assess_portfolio(positions, mpq_class(100), {-1000, 1000});
@@ -74,6 +76,9 @@ void test_portfolio() {
             "an empty account was liquidatable");
     require(accounts.at(2).at("venue") == "okx" && accounts.at(2).at("margin_ratio") == "0.045",
             "okx account changed");
+    require(close(bybit.at("liquidation_shock_bps"), -2890000.0 / 2189, 1e-6), "bybit shock changed");
+    require(close(accounts.at(2).at("liquidation_shock_bps"), 1910000.0 / 909, 1e-6), "okx shock changed");
+    require(accounts.at(1).at("liquidation_shock_bps").is_null(), "an empty account had a liquidation shock");
 
     // Every venue holding a position must be funded.
     bool unfunded_rejected = false;

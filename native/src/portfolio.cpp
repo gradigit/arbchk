@@ -131,6 +131,14 @@ void add_margin(Json &report, const Aggregate &aggregate, const std::optional<mp
         report["margin_ratio"] = decimal_text(aggregate.maintenance_margin / margin_balance);
     else
         report["margin_ratio"] = nullptr;
+    // Solve for the uniform mark shock f where margin balance meets maintenance:
+    // equity + U0 + f*D = M0*(1+f), so f = (M0 - equity - U0) / (D - M0).
+    const mpq_class denominator = aggregate.net_exposure - aggregate.maintenance_margin;
+    if (denominator != 0)
+        report["liquidation_shock_bps"] = decimal_text(
+            (aggregate.maintenance_margin - *equity - aggregate.unrealized) / denominator * 10000);
+    else
+        report["liquidation_shock_bps"] = nullptr;
 }
 } // namespace
 
