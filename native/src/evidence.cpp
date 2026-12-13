@@ -1578,7 +1578,7 @@ Json statistics(Source &source, const std::filesystem::path &path,
         } else if (event == "trade") {
             ++trades;
             if (record.contains("id") && record.at("id").is_string()) {
-                std::uint64_t hash = 1469598103934665603ULL;
+                std::uint64_t hash = 14695981039346656037ULL;
                 for (const unsigned char byte : record.at("id").get<string>()) {
                     hash ^= byte;
                     hash *= 1099511628211ULL;
