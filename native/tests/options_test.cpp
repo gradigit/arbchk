@@ -38,6 +38,25 @@ void test_options() {
     require(close(net.at("delta"), 2 * 0.539827837277029 - 0.460172162722971, 1e-9), "net delta changed");
     require(close(net.at("gamma"), 3 * 0.01984762737385059, 1e-9), "net gamma changed");
     require(close(net.at("vega"), 3 * 0.39695254747701175, 1e-9), "net vega changed");
+    // Re-pricing scenarios: a 10% spot rally, a 10% vol rally and one year of decay.
+    const std::vector<OptionScenario> scenarios{{1000, 0, 0}, {0, 1000, 0}, {0, 0, 365}};
+    const auto shocked = analyze_options(quotes, as_of, 0.0, scenarios);
+    require(shocked.at("scenarios").size() == 3, "scenario count changed");
+    const auto &spot_up = shocked.at("scenarios").at(0);
+    require(close(spot_up.at("contracts").at(0).at("price"), 14.292010941409885, 1e-6),
+            "spot scenario price changed");
+    require(close(spot_up.at("pnl"), 8.97933045801225, 1e-6), "spot scenario pnl changed");
+    require(close(shocked.at("scenarios").at(1).at("pnl"), 2.380485159172686, 1e-6), "vol scenario pnl changed");
+    const auto &expired = shocked.at("scenarios").at(2);
+    require(close(expired.at("contracts").at(0).at("price"), 0.0, 1e-12), "expired option kept time value");
+    require(close(expired.at("pnl"), -23.89670236621741, 1e-6), "expiry pnl changed");
+    bool scenario_rejected = false;
+    try {
+        (void)analyze_options(quotes, as_of, 0.0, {{0, -10000, 0}});
+    } catch (const std::invalid_argument &) {
+        scenario_rejected = true;
+    }
+    require(scenario_rejected, "an impossible vol scenario was accepted");
     // A price at intrinsic value has no implied vol, so no greeks.
     const std::vector<OptionQuote> intrinsic{{"ITM", "call", 100, 50, 50, year}};
     const auto flat = analyze_options(intrinsic, as_of).at("contracts").at(0);
