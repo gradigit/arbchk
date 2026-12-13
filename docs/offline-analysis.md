@@ -13,6 +13,7 @@ for a single line) and never places an order or moves funds.
 | `positions --input FILE` | a JSON position book |
 | `funding --input FILE` | a saved `carry` report |
 | `pnl --input FILE` | a JSON fill ledger |
+| `fees [--venue ID] [--volume N]` | the built-in verified fee table (no input file) |
 
 Write decimal values as JSON strings; integer JSON numbers are also accepted.
 Prices, margins and P&L are computed in exact rational arithmetic and printed
@@ -70,7 +71,8 @@ A book is an array of positions (or `{"positions": [...]}`):
 ```json
 [
   {"venue": "bybit", "symbol": "BTCUSDT", "side": "long", "size": "2",
-   "entry": "100", "mark": "110", "leverage": "10", "maintenance_margin_bps": "50"}
+   "entry": "100", "mark": "110", "leverage": "10", "maintenance_margin_bps": "50",
+   "funding_bps": "1", "interval_minutes": "480"}
 ]
 ```
 
@@ -92,6 +94,11 @@ short: `entry * (1 + 1/leverage - mm)`) and the distance to it in bps.
 `portfolio.net_base` sums the signed size per `symbol`, which is the delta a
 hedge or limit check needs (unlike `net_exposure`, which is quote notional
 and mixes assets).
+
+Optional `funding_bps` (a rate per interval) and `interval_minutes` (default
+480) accrue funding on the marked notional: longs pay a positive rate and
+shorts receive it. Rows then report `funding_quote_per_interval` and
+`funding_quote_per_day`, and the summary sums them.
 
 ## Funding
 
@@ -133,7 +140,10 @@ net P&L without touching inventory.
 
 Each ledger row reports `realized_pnl`, `fees`, `funding`, `net_pnl`,
 `max_drawdown` (deepest peak-to-trough fall of the running realized P&L),
-`open_amount`, `open_cost` and `average_entry`.
+`open_amount`, `open_cost` and `average_entry`. `--by-venue` keeps one ledger
+per venue instead of realizing a cross-venue round trip as one, and
+`--detail` adds every matched lot (`matches`: fill, lot price, amount,
+realized) plus the remaining `open_lots`.
 
 ## Evidence statistics
 
@@ -145,11 +155,13 @@ For a saved NDJSON archive this reports event counts and, per area:
 
 - `trades`: count and sides, duplicate IDs, base volume, quote notional,
   VWAP, fill-size quantiles, the effective spread against the prevailing mid
-  (round-trip cost in bps) and the age of that mid at the trade.
+  (round-trip cost in bps), the age of that mid at the trade, and a per-venue
+  `by_venue` table (count, sides, volume, notional, VWAP).
 - `books`: count per venue, exchange-to-receive latency quantiles (global and
-  per venue), crossed and stale books, top-of-book spread, microprice distance
-  from the mid, mean top imbalance, resting depth within 10, 25 and 50 bps,
-  and sequence gaps, repeats or reordering across the capture stream.
+  per venue), crossed and stale books, a per-venue `by_venue` table (spread
+  quantiles and mean top imbalance), microprice distance from the mid, mean
+  top imbalance, resting depth within 10, 25 and 50 bps, and sequence gaps,
+  repeats or reordering across the capture stream.
 - `volatility`: per venue and market mid volatility in bps and return-sign
   persistence.
 
@@ -171,6 +183,31 @@ fills a requested size level by level.
   receipts best price first (cheapest to buy, richest to sell) under `venues`.
 - `--plan` allocates the size across all books, cheapest level first,
   reporting each venue's fill and the combined `average_price` and `remaining`.
+
+Fees can differ per venue: `--venue-fee ID=BPS` charges one venue its own
+rate, and `--fees` first applies the built-in verified taker defaults. The
+ranking and the plan compare fee-adjusted prices, and every row reports
+`fee_source` (`override`, `default` or `uniform`).
+
+```sh
+arb-check evidence book capture.ndjson --venue binance --market BTC/USDT --levels 5 --json
+```
+
+`evidence book` prints the latest saved ladder for one venue and market -
+best bid and ask, mid, spread and cumulative base depth per level (capped by
+`--levels`, default 10) - so a receipt can be read against its book.
+
+## Fees
+
+```sh
+arb-check fees --venue kraken --volume 25000 --json
+```
+
+`fees` prints the fee table used by default. `--volume N` picks the tier for
+that 30-day volume, and `--venue ID` narrows the table to one venue, adding
+every published tier of its ladder (`tiers`: min volume, maker, taker) to the
+JSON and printing it in the text output. A `--fee-profile FILE` and
+`--fee-group ID=GROUP` override rates the same way they do on live commands.
 
 ## Machine contracts
 
