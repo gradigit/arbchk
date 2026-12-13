@@ -1365,15 +1365,35 @@ void write_export(const Json &summary, const Options &o, std::ostream &out) {
 }
 
 struct Measure {
+    // Keeping every value would make memory grow with the archive; a reservoir
+    // keeps the quantiles exact below the cap and sampled above it.
+    static constexpr std::size_t cap = 10000;
     std::vector<mpq_class> values;
-    void add(const mpq_class &value) { values.push_back(value); }
+    std::uint64_t seen = 0;
+    void add(const mpq_class &value) {
+        ++seen;
+        if (values.size() < cap) {
+            values.push_back(value);
+            return;
+        }
+        std::uint64_t slot = seen;
+        slot += 0x9e3779b97f4a7c15ULL;
+        slot = (slot ^ (slot >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        slot = (slot ^ (slot >> 27)) * 0x94d049bb133111ebULL;
+        slot ^= slot >> 31;
+        slot %= seen;
+        if (slot < cap)
+            values[slot] = value;
+    }
     Json report(const std::vector<double> &quantiles = {0.5, 0.9, 0.99}) const {
         if (values.empty())
             return {{"count", 0}};
         auto sorted = values;
         std::sort(sorted.begin(), sorted.end());
         const auto n = sorted.size();
-        Json result = {{"count", n}};
+        Json result = {{"count", seen}};
+        if (seen > n)
+            result["sampled"] = n;
         for (const double quantile : quantiles) {
             const auto rank = static_cast<std::size_t>(std::ceil(quantile * static_cast<double>(n)));
             std::ostringstream name;
