@@ -505,6 +505,10 @@ void capture_walk(const Scratch &scratch) {
                 buy_plan["plan"][0]["venue"] == "a" && buy_plan["plan"][0]["filled"] == "1" &&
                 buy_plan["plan"][1]["venue"] == "b" && buy_plan["plan"][1]["filled"] == "5",
             "buy plan changed");
+    require(buy_plan["worst_price"] == "101" && buy_plan["net_quote"] == "576", "buy plan cash changed");
+    const auto fee_plan =
+        run({"walk", path, "--market", "BTC/USD", "--size", "6", "--plan", "--fee-bps", "10"});
+    require(fee_plan["fee_quote"] == "0.576" && fee_plan["net_quote"] == "576.576", "plan fee changed");
     const auto sell_plan = run({"walk", path, "--market", "BTC/USD", "--side", "sell", "--size", "6", "--plan"});
     require(sell_plan["notional"] == "560" &&
                 sell_plan["average_price"].get<string>().starts_with("93.3333"),

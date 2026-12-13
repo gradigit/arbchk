@@ -2240,7 +2240,7 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
         std::sort(levels.begin(), levels.end(), [buying](const Level &left, const Level &right) {
             return buying ? left.price < right.price : left.price > right.price;
         });
-        mpq_class remaining = size, total = 0;
+        mpq_class remaining = size, total = 0, worst = 0;
         std::map<string, std::pair<mpq_class, mpq_class>> allocation;
         for (const auto &level : levels) {
             if (remaining == 0)
@@ -2250,6 +2250,7 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
             allocation[level.venue].second += take * level.price;
             total += take * level.price;
             remaining -= take;
+            worst = level.price;
         }
         Json plan = Json::array();
         for (const auto &[venue, leg] : allocation)
@@ -2259,12 +2260,26 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
                                 {"average_price",
                                  leg.first > 0 ? Json(decimal_text(leg.second / leg.first)) : Json(nullptr)}});
         const mpq_class filled = size - remaining;
-        return Json{{"schema_version", 1}, {"source", path.string()}, {"market", o.market},
-                    {"side", buying ? "buy" : "sell"}, {"size", decimal_text(size)},
-                    {"fee_bps", decimal_text(fee_bps)}, {"plan", std::move(plan)},
-                    {"filled", decimal_text(filled)}, {"remaining", decimal_text(remaining)},
+        const mpq_class fee = total * fee_bps / 10000;
+        mpq_class net_quote;
+        if (buying)
+            net_quote = total + fee;
+        else
+            net_quote = total - fee;
+        return Json{{"schema_version", 1},
+                    {"source", path.string()},
+                    {"market", o.market},
+                    {"side", buying ? "buy" : "sell"},
+                    {"size", decimal_text(size)},
+                    {"fee_bps", decimal_text(fee_bps)},
+                    {"plan", std::move(plan)},
+                    {"filled", decimal_text(filled)},
+                    {"remaining", decimal_text(remaining)},
                     {"notional", decimal_text(total)},
-                    {"average_price", filled > 0 ? Json(decimal_text(total / filled)) : Json(nullptr)}};
+                    {"average_price", filled > 0 ? Json(decimal_text(total / filled)) : Json(nullptr)},
+                    {"worst_price", filled > 0 ? Json(decimal_text(worst)) : Json(nullptr)},
+                    {"fee_quote", decimal_text(fee)},
+                    {"net_quote", decimal_text(net_quote)}};
     }
     const auto walk_one = [&](const SavedBook &book) {
         const Json &levels = buying ? book.asks : book.bids;
@@ -2347,6 +2362,7 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
         Json row = walk_one(book);
         row["venue"] = venue;
         const bool priced = !row.at("average_price").is_null();
+        row["complete"] = priced && parse_decimal(row.at("filled").get<string>()) == size;
         ranked.push_back(
             {priced, priced ? parse_decimal(row.at("average_price").get<string>()) : mpq_class(0), std::move(row)});
     }
