@@ -17,6 +17,7 @@ bool close(const Json &value, double expected, double tolerance) {
 void test_funding_basket() {
     const Json document = {
         {"asset", "BTC"},
+        {"as_of_ms", 1764000000000},
         {"observations",
          Json::array(
              {Json{{"venue", "a"},
@@ -26,7 +27,7 @@ void test_funding_basket() {
                                             Json{{"kind", "indicative_next"},
                                                  {"value", "0.0002"},
                                                  {"interval_minutes", 480},
-                                                 {"effective_ms", 123}}})}},
+                                                 {"effective_ms", 1764007200000}}})}},
               Json{{"venue", "b"},
                    {"market", "BTCUSDT"},
                    {"mark", Json{{"price", "99"}}},
@@ -45,7 +46,8 @@ void test_funding_basket() {
             "negative funding was not ranked first");
     require(report.at("venues").at(1).at("venue") == "a" &&
                 report.at("venues").at(1).at("annualized_bps") == "2190" &&
-                report.at("venues").at(1).at("next_settlement_ms") == 123,
+                report.at("venues").at(1).at("next_settlement_ms") == 1764007200000 &&
+                report.at("venues").at(1).at("minutes_to_settlement") == "120",
             "indicative next funding was not preferred");
     require(report.at("venues").at(2).at("venue") == "c" &&
                 report.at("venues").at(2).at("annualized_bps") == "6570",
