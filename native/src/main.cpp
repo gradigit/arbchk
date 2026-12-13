@@ -8,6 +8,7 @@
 #include "arb/account_limits.hpp"
 #include "arb/mixed_capacity.hpp"
 #include "arb/observe.hpp"
+#include "arb/funding_basket.hpp"
 #include "arb/portfolio.hpp"
 #include "arb/options.hpp"
 #include "arb/research_store.hpp"
@@ -57,6 +58,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check accounts --limits FILE [--legs FILE] [--opening FILE] [--at MILLIS] [--json]
   arb-check positions --input FILE [--equity DECIMAL] [--stress BPS]... [--json]
   arb-check options --input FILE [--as-of MILLIS] [--rate N] [--scenario SPOT_BPS[,VOL_BPS[,DAYS]]]... [--hedge DELTA] [--json]
+  arb-check funding --input FILE [--json]
   arb-check keys [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
   arb-check live ASSET [live options]
@@ -714,6 +716,14 @@ int run(int argc, char **argv) {
             report["hedge"] =
                 hedge_delta(quotes, as_of, rate, parse_decimal(value(v, "--hedge", "")).get_d());
         std::cout << report.dump(v.contains("--json") ? -1 : 2) << "\n";
+        return 0;
+    }
+    if (cmd == "funding") {
+        auto v = parse(argc, argv, 2, {"--input", "--json"});
+        if (!v.contains("--input"))
+            throw std::invalid_argument("funding requires --input FILE");
+        std::cout << funding_basket(read_config(value(v, "--input", ""))).dump(v.contains("--json") ? -1 : 2)
+                  << "\n";
         return 0;
     }
     const bool live = cmd == "live" || cmd == "tui" || cmd == "observe";
