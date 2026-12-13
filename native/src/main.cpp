@@ -58,7 +58,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check fees [--volume N] [--fee-profile FILE] [--fee-group ID=GROUP] [--json]
   arb-check accounts --limits FILE [--legs FILE] [--opening FILE] [--at MILLIS] [--json]
   arb-check positions --input FILE [--equity DECIMAL] [--venue-equity ID=AMOUNT]... [--stress BPS]... [--json]
-  arb-check options --input FILE [--as-of MILLIS] [--rate N] [--scenario SPOT_BPS[,VOL_BPS[,DAYS]]]... [--json]
+  arb-check options --input FILE [--as-of MILLIS] [--rate N] [--scenario SPOT_BPS[,VOL_BPS[,DAYS]]]... [--hedge DELTA] [--json]
   arb-check funding --input FILE [--json]
   arb-check keys [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
@@ -648,7 +648,7 @@ int run(int argc, char **argv) {
         return 0;
     }
     if (cmd == "options") {
-        auto v = parse(argc, argv, 2, {"--input", "--as-of", "--rate", "--scenario", "--json"});
+        auto v = parse(argc, argv, 2, {"--input", "--as-of", "--rate", "--scenario", "--hedge", "--json"});
         if (!v.contains("--input"))
             throw std::invalid_argument("options requires --input FILE");
         Millis as_of = now_ms();
@@ -723,7 +723,11 @@ int run(int argc, char **argv) {
                               static_cast<Millis>(numeric(entry, "expiry_ms")),
                               entry.contains("size") ? numeric(entry, "size") : 1.0});
         }
-        std::cout << analyze_options(quotes, as_of, rate, scenarios).dump(v.contains("--json") ? -1 : 2) << "\n";
+        Json report = analyze_options(quotes, as_of, rate, scenarios);
+        if (v.contains("--hedge"))
+            report["hedge"] =
+                hedge_delta(quotes, as_of, rate, parse_decimal(value(v, "--hedge", "")).get_d());
+        std::cout << report.dump(v.contains("--json") ? -1 : 2) << "\n";
         return 0;
     }
     if (cmd == "pnl") {
