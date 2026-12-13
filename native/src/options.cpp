@@ -37,6 +37,12 @@ std::optional<double> implied_vol(double target, bool call, double spot, double 
     if (!(target > lower) || years <= 0)
         return std::nullopt;
     double low = 1e-6, high = 5.0;
+    // Short-dated or deep out-of-the-money marks can imply more than 500% vol;
+    // widen the bracket until it covers the target instead of capping silently.
+    while (high < 100.0 && price(call, spot, strike, rate, high, years) < target)
+        high *= 2;
+    if (price(call, spot, strike, rate, high, years) < target)
+        return std::nullopt;
     for (int i = 0; i < 200; ++i) {
         const double middle = (low + high) / 2;
         if (price(call, spot, strike, rate, middle, years) < target)
