@@ -64,6 +64,9 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
         std::size_t contracts = 0, unpriced = 0;
     };
     std::map<string, Net> nets;
+    // Implied vol smile: expiry -> strike -> (call iv, put iv).
+    std::map<Millis, std::map<double, std::pair<std::optional<double>, std::optional<double>>>> smiles;
+    std::map<Millis, double> smile_underlying;
     std::vector<std::optional<double>> ivs(quotes.size());
     std::vector<double> times(quotes.size());
     Json rows = Json::array();
@@ -101,6 +104,13 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
             const double theta = (-(quote.underlying * normal_pdf(d1) * *iv) / (2 * sqrt_t) -
                                   (call ? 1 : -1) * rate * quote.strike * discount * normal_cdf(call ? d2 : -d2)) /
                                  365;
+            auto &strike_row = smiles[quote.expiry_ms][quote.strike];
+            if (call)
+                strike_row.first = *iv;
+            else
+                strike_row.second = *iv;
+            if (!smile_underlying.contains(quote.expiry_ms))
+                smile_underlying[quote.expiry_ms] = quote.underlying;
             net.delta += quote.size * delta;
             net.gamma += quote.size * gamma;
             net.vega += quote.size * vega;
@@ -153,8 +163,50 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
                    {"max_loss", number_text(*std::min_element(profits.begin(), profits.end()))},
                    {"breakevens", std::move(breakevens)},
                    {"points", std::move(points)}};
-    Json report = {{"schema_version", 1}, {"as_of_ms", as_of_ms}, {"rate", number_text(rate)},
-                   {"contracts", std::move(rows)}, {"net", std::move(net)}, {"payoff", std::move(payoff)}};
+    Json surface = Json::array();
+    for (const auto &[expiry, strikes] : smiles) {
+        const double underlying = smile_underlying.at(expiry);
+        double atm_strike = 0, best_distance = -1;
+        for (const auto &[strike, strike_ivs] : strikes) {
+            const double distance = std::abs(strike - underlying);
+            if (best_distance < 0 || distance < best_distance) {
+                best_distance = distance;
+                atm_strike = strike;
+            }
+        }
+        double atm_sum = 0;
+        int atm_count = 0;
+        Json strike_rows = Json::array();
+        for (const auto &[strike, strike_ivs] : strikes) {
+            strike_rows.push_back(Json{{"strike", number_text(strike)},
+                                       {"call_iv", strike_ivs.first ? Json(number_text(*strike_ivs.first))
+                                                                   : Json(nullptr)},
+                                       {"put_iv", strike_ivs.second ? Json(number_text(*strike_ivs.second))
+                                                                   : Json(nullptr)}});
+            if (strike == atm_strike) {
+                if (strike_ivs.first) {
+                    atm_sum += *strike_ivs.first;
+                    ++atm_count;
+                }
+                if (strike_ivs.second) {
+                    atm_sum += *strike_ivs.second;
+                    ++atm_count;
+                }
+            }
+        }
+        surface.push_back(Json{{"expiry_ms", expiry},
+                               {"underlying", number_text(underlying)},
+                               {"atm_strike", number_text(atm_strike)},
+                               {"atm_iv", atm_count ? Json(number_text(atm_sum / atm_count)) : Json(nullptr)},
+                               {"strikes", std::move(strike_rows)}});
+    }
+    Json report = {{"schema_version", 1},
+                   {"as_of_ms", as_of_ms},
+                   {"rate", number_text(rate)},
+                   {"contracts", std::move(rows)},
+                   {"net", std::move(net)},
+                   {"surface", std::move(surface)},
+                   {"payoff", std::move(payoff)}};
     if (!scenarios.empty()) {
         Json results = Json::array();
         for (const auto &scenario : scenarios) {
