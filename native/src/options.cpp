@@ -78,12 +78,24 @@ Millis option_time(const string &text) {
         throw std::invalid_argument("invalid timestamp: " + text);
     string suffix;
     in >> suffix;
+    int millis = 0;
+    if (!suffix.empty() && suffix.front() == '.') {
+        string digits;
+        std::size_t index = 1;
+        while (index < suffix.size() && std::isdigit(static_cast<unsigned char>(suffix[index])))
+            digits += suffix[index++];
+        if (digits.empty())
+            throw std::invalid_argument("invalid timestamp: " + text);
+        digits.resize(3, '0');
+        millis = std::stoi(digits.substr(0, 3));
+        suffix = suffix.substr(index);
+    }
     if (!suffix.empty() && suffix != "Z")
         throw std::invalid_argument("timestamps must be UTC (end with Z): " + text);
     const std::time_t seconds = timegm(&tm);
     if (seconds <= 0)
         throw std::invalid_argument("invalid timestamp: " + text);
-    return static_cast<Millis>(seconds) * 1000;
+    return static_cast<Millis>(seconds) * 1000 + millis;
 }
 
 Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, double rate,

@@ -100,6 +100,8 @@ void test_options() {
     // ISO-8601 UTC instants are accepted alongside epoch milliseconds.
     require(option_time("1700000000000") == 1700000000000, "millisecond time changed");
     require(option_time("2024-11-13T22:13:20Z") == 1731536000000, "iso time changed");
+    require(option_time("2024-11-13T22:13:20.500Z") == 1731536000500, "iso milliseconds changed");
+    require(option_time("2024-11-13T22:13:20.5Z") == 1731536000500, "short iso fraction changed");
     bool time_rejected = false;
     try {
         (void)option_time("2024-11-13 22:13:20");
