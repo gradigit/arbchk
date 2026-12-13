@@ -75,6 +75,7 @@ Json output_schema(const string &name, bool list) {
                                       "time_to_expiry_years", "implied_vol", "delta", "gamma", "vega", "theta"})},
             {"properties", option_properties}}}}}};
 
+    Json pnl_properties = {{"schema_version", version}, {"method", text}, {"ledger", array_type}};
     Json funding_properties = {{"schema_version", version},
                                {"asset", {{"type", Json::array({"string", "null"})}}},
                                {"venues", array_type},
@@ -94,6 +95,9 @@ Json output_schema(const string &name, bool list) {
         {"evidence-replay",
          object("arb-check evidence replay", Json::array({"schema_version", "source", "format", "as_of_ms"}),
                 std::move(replay_properties))},
+        {"pnl",
+         object("arb-check pnl", Json::array({"schema_version", "method", "ledger"}),
+                std::move(pnl_properties))},
         {"positions",
          object("arb-check positions", Json::array({"schema_version", "positions", "portfolio"}),
                 std::move(portfolio_properties))},
