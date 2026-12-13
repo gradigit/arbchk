@@ -1546,6 +1546,7 @@ Json statistics(Source &source, const std::filesystem::path &path,
     std::map<string, TradeVenue> trade_venues;
     std::map<string, Measure> venue_transit;
     std::map<string, Measure> venue_spread;
+    std::map<string, Measure> venue_cadence;
     std::map<string, mpq_class> venue_imbalance;
     std::map<string, std::size_t> venue_imbalance_count;
     struct Depth {
@@ -1774,6 +1775,8 @@ Json statistics(Source &source, const std::filesystem::path &path,
                     track.has_last = true;
                     const auto received = measure(record, "received_ms");
                     if (received) {
+                        if (track.has_received && *received > track.last_received)
+                            venue_cadence[feed].add(*received - track.last_received);
                         track.last_received = *received;
                         track.has_received = true;
                     }
@@ -1811,8 +1814,10 @@ Json statistics(Source &source, const std::filesystem::path &path,
     Json venue_quality = Json::object();
     for (const auto &[venue, values] : venue_spread) {
         const auto counted = venue_imbalance_count.find(venue);
+        const auto cadence = venue_cadence.find(venue);
         venue_quality[venue] = {
             {"spread_bps", values.report(quantiles)},
+            {"update_interval_ms", cadence == venue_cadence.end() ? Json{{"count", 0}} : cadence->second.report(quantiles)},
             {"mean_top_imbalance",
              counted == venue_imbalance_count.end() || counted->second == 0
                  ? Json(nullptr)

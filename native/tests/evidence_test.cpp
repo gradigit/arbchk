@@ -464,6 +464,9 @@ void capture_statistics(const Scratch &scratch) {
                 stats["volatility"]["venues"]["a BTC/USD"]["mid_volatility_bps"] == "20000.000000" &&
                 stats["volatility"]["venues"]["a BTC/USD"]["return_persistence"] == "0.000000",
             "mid volatility aggregates changed");
+    require(stats["books"]["by_venue"]["a"]["update_interval_ms"]["count"] == 2 &&
+                stats["books"]["by_venue"]["a"]["update_interval_ms"]["p50"] == "50",
+            "per-venue cadence changed");
     require(stats["books"]["by_venue"]["a"]["spread_bps"]["count"] == 3 &&
                 stats["books"]["by_venue"]["a"]["mean_top_imbalance"].get<string>().starts_with("-0.1333"),
             "per-venue quality changed");
