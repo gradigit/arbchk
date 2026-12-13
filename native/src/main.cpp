@@ -8,6 +8,7 @@
 #include "arb/account_limits.hpp"
 #include "arb/mixed_capacity.hpp"
 #include "arb/observe.hpp"
+#include "arb/pnl.hpp"
 #include "arb/funding_basket.hpp"
 #include "arb/portfolio.hpp"
 #include "arb/options.hpp"
@@ -716,6 +717,15 @@ int run(int argc, char **argv) {
             report["hedge"] =
                 hedge_delta(quotes, as_of, rate, parse_decimal(value(v, "--hedge", "")).get_d());
         std::cout << report.dump(v.contains("--json") ? -1 : 2) << "\n";
+        return 0;
+    }
+    if (cmd == "pnl") {
+        auto v = parse(argc, argv, 2, {"--input", "--method", "--json"});
+        if (!v.contains("--input"))
+            throw std::invalid_argument("pnl requires --input FILE");
+        std::cout << pnl_ledger(read_config(value(v, "--input", "")), value(v, "--method", "fifo"))
+                         .dump(v.contains("--json") ? -1 : 2)
+                  << "\n";
         return 0;
     }
     if (cmd == "funding") {
