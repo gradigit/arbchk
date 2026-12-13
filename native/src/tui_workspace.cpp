@@ -1088,8 +1088,21 @@ std::vector<string> WorkspaceEditor::render(int columns, int height, bool color)
                 field(i, "Passphrase", masked(key_entry_[3]), true);
             else if (i == 4)
                 field(i, "Save key", key_status_);
-            else
-                field(i, "Remove key", std::to_string(keys_.size()) + " configured");
+            else {
+                string configured = std::to_string(keys_.size()) + " configured";
+                if (!keys_.empty()) {
+                    configured += ":";
+                    std::size_t shown = 0;
+                    for (const auto &[venue, key] : keys_) {
+                        if (shown++ == 4) {
+                            configured += " +" + std::to_string(keys_.size() - 4);
+                            break;
+                        }
+                        configured += " " + venue;
+                    }
+                }
+                field(i, "Remove key", configured);
+            }
         } else if (page_ == Page::quotes) {
             if (!i)
                 field(i, "Common quote", draft_.quote, true);
