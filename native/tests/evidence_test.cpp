@@ -461,6 +461,9 @@ void capture_statistics(const Scratch &scratch) {
                 stats["volatility"]["venues"]["a BTC/USD"]["mid_volatility_bps"] == "20000.000000" &&
                 stats["volatility"]["venues"]["a BTC/USD"]["return_persistence"] == "0.000000",
             "mid volatility aggregates changed");
+    require(stats["books"]["by_venue"]["a"]["spread_bps"]["count"] == 3 &&
+                stats["books"]["by_venue"]["a"]["mean_top_imbalance"].get<string>().starts_with("-0.1333"),
+            "per-venue quality changed");
     const auto snapshot = scratch.input(
         "stats-snapshot.json",
         R"({"asset":"BTC","as_of_ms":1,"spot_spreads":[{"gross_bps":"2"},{"gross_bps":"5"}]})");
