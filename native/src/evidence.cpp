@@ -54,7 +54,7 @@ struct Options {
     string budget, report_quote = "USD", asset, format = "csv", local_quote = "KRW", reference_quote = "USDT";
     std::vector<string> sweep;
     std::vector<double> quantiles{0.5, 0.9, 0.99};
-    bool route = false, mixed = false, premium = false, maker = false;
+    bool route = false, mixed = false, premium = false, maker = false, plan = false;
     std::map<string, string> venue_fees, venue_maker_fees, fee_currency;
     std::uint64_t max_age_ms = 15000, max_skew_ms = 2000;
     std::optional<Millis> as_of;
@@ -100,6 +100,10 @@ Options options(const std::vector<string> &args) {
             continue;
         if (key == "--route") {
             o.route = true;
+            continue;
+        }
+        if (key == "--plan") {
+            o.plan = true;
             continue;
         }
         if (key == "--mixed") {
@@ -2211,6 +2215,57 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
     if (saved.empty())
         throw std::runtime_error("no book for " + (o.venue.empty() ? string{} : o.venue + " ") + o.market +
                                  " in " + path.string());
+    if (o.plan) {
+        struct Level {
+            mpq_class price, amount;
+            string venue;
+        };
+        std::vector<Level> levels;
+        for (const auto &[venue, book] : saved) {
+            for (const auto &level : buying ? book.asks : book.bids) {
+                if (!level.is_array() || level.size() < 2)
+                    continue;
+                mpq_class price, amount;
+                try {
+                    price = parse_decimal(scalar(level.at(0)));
+                    amount = parse_decimal(scalar(level.at(1)));
+                } catch (const std::exception &) {
+                    continue;
+                }
+                if (price <= 0 || amount <= 0)
+                    continue;
+                levels.push_back({price, amount, venue});
+            }
+        }
+        std::sort(levels.begin(), levels.end(), [buying](const Level &left, const Level &right) {
+            return buying ? left.price < right.price : left.price > right.price;
+        });
+        mpq_class remaining = size, total = 0;
+        std::map<string, std::pair<mpq_class, mpq_class>> allocation;
+        for (const auto &level : levels) {
+            if (remaining == 0)
+                break;
+            const mpq_class take = level.amount < remaining ? level.amount : remaining;
+            allocation[level.venue].first += take;
+            allocation[level.venue].second += take * level.price;
+            total += take * level.price;
+            remaining -= take;
+        }
+        Json plan = Json::array();
+        for (const auto &[venue, leg] : allocation)
+            plan.push_back(Json{{"venue", venue},
+                                {"filled", decimal_text(leg.first)},
+                                {"notional", decimal_text(leg.second)},
+                                {"average_price",
+                                 leg.first > 0 ? Json(decimal_text(leg.second / leg.first)) : Json(nullptr)}});
+        const mpq_class filled = size - remaining;
+        return Json{{"schema_version", 1}, {"source", path.string()}, {"market", o.market},
+                    {"side", buying ? "buy" : "sell"}, {"size", decimal_text(size)},
+                    {"fee_bps", decimal_text(fee_bps)}, {"plan", std::move(plan)},
+                    {"filled", decimal_text(filled)}, {"remaining", decimal_text(remaining)},
+                    {"notional", decimal_text(total)},
+                    {"average_price", filled > 0 ? Json(decimal_text(total / filled)) : Json(nullptr)}};
+    }
     const auto walk_one = [&](const SavedBook &book) {
         const Json &levels = buying ? book.asks : book.bids;
         mpq_class remaining = size, filled = 0, notional = 0, worst = 0;
