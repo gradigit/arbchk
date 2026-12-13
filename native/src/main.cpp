@@ -59,7 +59,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check accounts --limits FILE [--legs FILE] [--opening FILE] [--at MILLIS] [--json]
   arb-check positions --input FILE [--equity DECIMAL] [--venue-equity ID=AMOUNT]... [--stress BPS]... [--json]
   arb-check options --input FILE [--as-of MILLIS|ISO8601] [--rate N] [--scenario SPOT_BPS[,VOL_BPS[,DAYS]]]... [--hedge DELTA] [--json]
-  arb-check funding --input FILE [--json]
+  arb-check funding --input FILE [--capital QUOTE] [--json]
   arb-check keys [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
   arb-check live ASSET [live options]
@@ -737,10 +737,18 @@ int run(int argc, char **argv) {
         return 0;
     }
     if (cmd == "funding") {
-        auto v = parse(argc, argv, 2, {"--input", "--json"});
+        auto v = parse(argc, argv, 2, {"--input", "--capital", "--json"});
         if (!v.contains("--input"))
             throw std::invalid_argument("funding requires --input FILE");
-        std::cout << funding_basket(read_config(value(v, "--input", ""))).dump(v.contains("--json") ? -1 : 2)
+        std::optional<mpq_class> capital;
+        if (v.contains("--capital")) {
+            const mpq_class parsed = parse_decimal(value(v, "--capital", ""));
+            if (parsed <= 0)
+                throw std::invalid_argument("--capital must be positive");
+            capital = parsed;
+        }
+        std::cout << funding_basket(read_config(value(v, "--input", "")), capital)
+                         .dump(v.contains("--json") ? -1 : 2)
                   << "\n";
         return 0;
     }
