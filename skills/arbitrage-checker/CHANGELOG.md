@@ -4,7 +4,11 @@
 
 ### Added
 
-- `evidence stats FILE` aggregates a capture into spread and fee-adjusted quantiles, durations, trade volume, book counts and latency, with a locator for the largest gross spread.
+- `options --input FILE` prices a saved option chain (Black-Scholes implied vol, delta, gamma, vega, theta, size-weighted net Greeks, per-expiry surface with ATM IV, expiry payoff with breakevens, and spot/vol/decay P&L scenarios) with `--hedge DELTA` for the neutralizing trade.
+- `positions --input FILE` margins a book of perpetual positions: cross-margin summary, `liquidation_shock_bps`, per-venue margin accounts (`--venue-equity`), stress scenarios (`--stress`) and signed base exposure per symbol.
+- `funding --input FILE` annualizes and ranks the funding rates in a saved carry report, pairs the basket and reports the capture, marks and settlement countdown.
+- `pnl --input FILE` settles a fill ledger FIFO or at average cost, with quote- or base-asset fees, funding entries and realized max drawdown.
+- `evidence stats FILE` aggregates a capture into spread and fee-adjusted quantiles, durations, trade volume, book counts and latency, and now also reports trade VWAP, fill-size quantiles and effective spread, top-of-book spread, microprice distance and imbalance, and resting depth within 10, 25 and 50 bps, with a locator for the largest gross spread.
 - `evidence replay FILE` re-prices saved books under new size, fee, age or skew assumptions using the live pricing path.
 - `evidence detail` reports `offset_verified` and `hash_verified` alongside `line_verified`.
 - `coverage --summary-only`, `venues --limit N`, `gaps --json`, `help`, and consistent unknown-command diagnostics.
