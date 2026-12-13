@@ -1,7 +1,11 @@
 #include "arb/options.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <cmath>
+#include <ctime>
+#include <iomanip>
 #include <map>
 #include <sstream>
 
@@ -55,6 +59,45 @@ std::optional<double> implied_vol(double target, bool call, double spot, double 
 }
 } // namespace
 
+Millis option_time(const string &text) {
+    if (text.empty())
+        throw std::invalid_argument("empty timestamp");
+    const bool digits =
+        std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
+    if (digits) {
+        std::uint64_t stamp = 0;
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), stamp);
+        if (error != std::errc{} || end != text.data() + text.size() || stamp == 0)
+            throw std::invalid_argument("invalid millisecond timestamp: " + text);
+        return static_cast<Millis>(stamp);
+    }
+    std::tm tm{};
+    std::istringstream in(text);
+    in >> std::get_time(&tm, "%Y-%m-%dT%H:%M:%S");
+    if (in.fail())
+        throw std::invalid_argument("invalid timestamp: " + text);
+    string suffix;
+    in >> suffix;
+    int millis = 0;
+    if (!suffix.empty() && suffix.front() == '.') {
+        string digits;
+        std::size_t index = 1;
+        while (index < suffix.size() && std::isdigit(static_cast<unsigned char>(suffix[index])))
+            digits += suffix[index++];
+        if (digits.empty())
+            throw std::invalid_argument("invalid timestamp: " + text);
+        digits.resize(3, '0');
+        millis = std::stoi(digits.substr(0, 3));
+        suffix = suffix.substr(index);
+    }
+    if (!suffix.empty() && suffix != "Z")
+        throw std::invalid_argument("timestamps must be UTC (end with Z): " + text);
+    const std::time_t seconds = timegm(&tm);
+    if (seconds <= 0)
+        throw std::invalid_argument("invalid timestamp: " + text);
+    return static_cast<Millis>(seconds) * 1000 + millis;
+}
+
 Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, double rate,
                      const std::vector<OptionScenario> &scenarios) {
     if (as_of_ms <= 0 || !(rate >= 0 && rate < 1))
@@ -65,7 +108,10 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
     };
     std::map<string, Net> nets;
     // Implied vol smile: expiry -> strike -> (call iv, put iv).
-    std::map<Millis, std::map<double, std::pair<std::optional<double>, std::optional<double>>>> smiles;
+    struct SmilePoint {
+        std::optional<double> call_iv, put_iv, call_delta, put_delta;
+    };
+    std::map<Millis, std::map<double, SmilePoint>> smiles;
     std::map<Millis, double> smile_underlying;
     std::vector<std::optional<double>> ivs(quotes.size());
     std::vector<double> times(quotes.size());
@@ -105,10 +151,13 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
                                   (call ? 1 : -1) * rate * quote.strike * discount * normal_cdf(call ? d2 : -d2)) /
                                  365;
             auto &strike_row = smiles[quote.expiry_ms][quote.strike];
-            if (call)
-                strike_row.first = *iv;
-            else
-                strike_row.second = *iv;
+            if (call) {
+                strike_row.call_iv = *iv;
+                strike_row.call_delta = delta;
+            } else {
+                strike_row.put_iv = *iv;
+                strike_row.put_delta = delta;
+            }
             if (!smile_underlying.contains(quote.expiry_ms))
                 smile_underlying[quote.expiry_ms] = quote.underlying;
             net.delta += quote.size * delta;
@@ -176,28 +225,54 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
         }
         double atm_sum = 0;
         int atm_count = 0;
+        double call_wing = 0, put_wing = 0, call_distance = -1, put_distance = -1;
         Json strike_rows = Json::array();
-        for (const auto &[strike, strike_ivs] : strikes) {
+        for (const auto &[strike, point] : strikes) {
             strike_rows.push_back(Json{{"strike", number_text(strike)},
-                                       {"call_iv", strike_ivs.first ? Json(number_text(*strike_ivs.first))
-                                                                   : Json(nullptr)},
-                                       {"put_iv", strike_ivs.second ? Json(number_text(*strike_ivs.second))
-                                                                   : Json(nullptr)}});
+                                       {"call_iv", point.call_iv ? Json(number_text(*point.call_iv)) : Json(nullptr)},
+                                       {"put_iv", point.put_iv ? Json(number_text(*point.put_iv)) : Json(nullptr)}});
             if (strike == atm_strike) {
-                if (strike_ivs.first) {
-                    atm_sum += *strike_ivs.first;
+                if (point.call_iv) {
+                    atm_sum += *point.call_iv;
                     ++atm_count;
                 }
-                if (strike_ivs.second) {
-                    atm_sum += *strike_ivs.second;
+                if (point.put_iv) {
+                    atm_sum += *point.put_iv;
                     ++atm_count;
                 }
             }
+            if (point.call_delta) {
+                const double distance = std::abs(*point.call_delta - 0.25);
+                if (call_distance < 0 || distance < call_distance) {
+                    call_distance = distance;
+                    call_wing = strike;
+                }
+            }
+            if (point.put_delta) {
+                const double distance = std::abs(*point.put_delta + 0.25);
+                if (put_distance < 0 || distance < put_distance) {
+                    put_distance = distance;
+                    put_wing = strike;
+                }
+            }
         }
+        std::optional<double> call_iv, put_iv;
+        if (call_distance >= 0)
+            call_iv = strikes.at(call_wing).call_iv;
+        if (put_distance >= 0)
+            put_iv = strikes.at(put_wing).put_iv;
         surface.push_back(Json{{"expiry_ms", expiry},
                                {"underlying", number_text(underlying)},
                                {"atm_strike", number_text(atm_strike)},
                                {"atm_iv", atm_count ? Json(number_text(atm_sum / atm_count)) : Json(nullptr)},
+                               {"call_25d", call_iv ? Json(Json{{"strike", number_text(call_wing)},
+                                                               {"implied_vol", number_text(*call_iv)}})
+                                                    : Json(nullptr)},
+                               {"put_25d", put_iv ? Json(Json{{"strike", number_text(put_wing)},
+                                                             {"implied_vol", number_text(*put_iv)}})
+                                                  : Json(nullptr)},
+                               {"skew_25d", call_iv && put_iv ? Json(number_text(*put_iv - *call_iv))
+                                                             : Json(nullptr)},
                                {"strikes", std::move(strike_rows)}});
     }
     Json report = {{"schema_version", 1},

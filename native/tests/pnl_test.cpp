@@ -85,6 +85,23 @@ void test_pnl() {
     require(drawdown.at("realized_pnl") == "0" && drawdown.at("max_drawdown") == "20",
             "realized drawdown changed");
 
+    // --by-venue keeps each account's ledger separate instead of realizing the
+    // cross-venue round trip.
+    const Json round_trip = Json::array(
+        {Json{{"asset", "BTC"}, {"quote", "USDT"}, {"venue", "a"}, {"side", "buy"}, {"amount", "1"}, {"price", "100"}},
+         Json{{"asset", "BTC"}, {"quote", "USDT"}, {"venue", "b"}, {"side", "sell"}, {"amount", "1"}, {"price", "120"}}});
+    const auto consolidated = pnl_ledger(round_trip, "fifo").at("ledger");
+    require(consolidated.size() == 1 && consolidated.at(0).at("realized_pnl") == "20",
+            "consolidated round trip changed");
+    const auto per_venue = pnl_ledger(round_trip, "fifo", true).at("ledger");
+    require(per_venue.size() == 2, "venue groups were merged");
+    require(per_venue.at(0).at("venue") == "a" && per_venue.at(0).at("open_amount") == "1" &&
+                per_venue.at(0).at("realized_pnl") == "0",
+            "venue a ledger changed");
+    require(per_venue.at(1).at("venue") == "b" && per_venue.at(1).at("open_amount") == "-1" &&
+                per_venue.at(1).at("realized_pnl") == "0",
+            "venue b ledger changed");
+
     // Same asset in a different quote is a separate ledger row.
     const auto split = pnl_ledger(
         Json::array({fill("buy", "1", "100"), Json{{"asset", "BTC"}, {"quote", "USD"}, {"side", "sell"},

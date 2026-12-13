@@ -187,8 +187,20 @@ Json assess_portfolio(const Json &positions, const std::optional<mpq_class> &equ
                                             (venue.empty() ? string("(no venue)") : venue));
             Json row = {{"venue", venue.empty() ? Json(nullptr) : Json(venue)},
                         {"positions", held == by_venue.end() ? 0 : held->second.size()}};
+            const std::optional<mpq_class> account_equity(funded->second);
             add_margin(row, held == by_venue.end() ? Aggregate{} : aggregate(held->second, 0),
-                       std::optional<mpq_class>(funded->second));
+                       account_equity);
+            if (!stress.empty()) {
+                Json scenarios = Json::array();
+                for (const int shock : stress) {
+                    Json scenario = {{"shock_bps", shock}};
+                    add_margin(scenario,
+                               held == by_venue.end() ? Aggregate{} : aggregate(held->second, shock),
+                               account_equity);
+                    scenarios.push_back(std::move(scenario));
+                }
+                row["stress"] = std::move(scenarios);
+            }
             accounts.push_back(std::move(row));
         }
         report["margin_accounts"] = std::move(accounts);
