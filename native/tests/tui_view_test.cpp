@@ -741,6 +741,7 @@ void workspace_editor_keys() {
         screen += line + "\n";
     require(screen.find("7890") != string::npos, "an existing key was not loaded for editing");
     require(screen.find("kraken") != string::npos, "the venue field did not echo the typed venue");
+    require(screen.find("1 configured: kraken") != string::npos, "the configured venue was not listed");
 }
 
 void test_tui_view() {
