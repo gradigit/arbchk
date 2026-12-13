@@ -58,7 +58,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check fees [--volume N] [--fee-profile FILE] [--fee-group ID=GROUP] [--json]
   arb-check accounts --limits FILE [--legs FILE] [--opening FILE] [--at MILLIS] [--json]
   arb-check positions --input FILE [--equity DECIMAL] [--venue-equity ID=AMOUNT]... [--stress BPS]... [--json]
-  arb-check options --input FILE [--as-of MILLIS] [--rate N] [--scenario SPOT_BPS[,VOL_BPS[,DAYS]]]... [--hedge DELTA] [--json]
+  arb-check options --input FILE [--as-of MILLIS|ISO8601] [--rate N] [--scenario SPOT_BPS[,VOL_BPS[,DAYS]]]... [--hedge DELTA] [--json]
   arb-check funding --input FILE [--capital QUOTE] [--json]
   arb-check keys [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
@@ -652,14 +652,8 @@ int run(int argc, char **argv) {
         if (!v.contains("--input"))
             throw std::invalid_argument("options requires --input FILE");
         Millis as_of = now_ms();
-        if (v.contains("--as-of")) {
-            const auto text = value(v, "--as-of", "");
-            std::uint64_t stamp = 0;
-            const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), stamp);
-            if (error != std::errc{} || end != text.data() + text.size() || stamp == 0)
-                throw std::invalid_argument("--as-of must be a positive millisecond timestamp");
-            as_of = static_cast<Millis>(stamp);
-        }
+        if (v.contains("--as-of"))
+            as_of = option_time(value(v, "--as-of", ""));
         double rate = 0;
         if (v.contains("--rate")) {
             const auto text = value(v, "--rate", "");
@@ -718,10 +712,13 @@ int run(int argc, char **argv) {
             if (!entry.is_object() || !entry.contains("contract") || !entry.at("contract").is_string() ||
                 !entry.contains("type") || !entry.at("type").is_string())
                 throw std::invalid_argument("option needs string contract and type");
+            const Millis expiry =
+                entry.contains("expiry_ms") && entry.at("expiry_ms").is_string()
+                    ? option_time(entry.at("expiry_ms").get<string>())
+                    : static_cast<Millis>(numeric(entry, "expiry_ms"));
             quotes.push_back({entry.at("contract").get<string>(), entry.at("type").get<string>(),
                               numeric(entry, "underlying"), numeric(entry, "strike"), numeric(entry, "mark"),
-                              static_cast<Millis>(numeric(entry, "expiry_ms")),
-                              entry.contains("size") ? numeric(entry, "size") : 1.0});
+                              expiry, entry.contains("size") ? numeric(entry, "size") : 1.0});
         }
         Json report = analyze_options(quotes, as_of, rate, scenarios);
         if (v.contains("--hedge"))

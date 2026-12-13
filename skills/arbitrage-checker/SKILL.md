@@ -27,6 +27,7 @@ Start with `arb-check --version`, `arb-check --help`, and `arb-check venues --js
 | Korea–overseas joint capacity | `env ARBCHK_MARKET_DATA=1 arb-check routes BTC --venues coinone,gate --korea-overseas --budget 1000 --report-quote USDT --fee-bps 10 --decision` |
 | Local KRW premium or perpetual funding | `env ARBCHK_MARKET_DATA=1 arb-check premium BTC --venues coinone,binance --size 0.01 --fee-bps 10 --json` or `env ARBCHK_MARKET_DATA=1 arb-check carry BTC --venues okxswap --json` |
 | Saved acquisition or route evidence | `arb-check evidence summary FILE`, `arb-check evidence decision FILE`, or `arb-check gaps --asset BTC --limit 5` |
+| Offline analytics on saved documents | `arb-check options --input chain.json --json`, `arb-check positions --input book.json --equity 100 --json`, `arb-check funding --input carry.json --json`, `arb-check pnl --input fills.json --json` |
 
 ## Interpret results
 
