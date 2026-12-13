@@ -1528,6 +1528,9 @@ Json statistics(Source &source, const std::filesystem::path &path,
     std::size_t sequence_gaps = 0, sequence_out_of_order = 0, sequence_duplicates = 0;
     Measure gross, net, durations, transit, skew, spread, microprice, effective, trade_size, mid_age;
     std::map<string, Measure> venue_transit;
+    std::map<string, Measure> venue_spread;
+    std::map<string, mpq_class> venue_imbalance;
+    std::map<string, std::size_t> venue_imbalance_count;
     struct Depth {
         mpq_class bid_base = 0, ask_base = 0, bid_quote = 0, ask_quote = 0;
     };
@@ -1676,7 +1679,9 @@ Json statistics(Source &source, const std::filesystem::path &path,
                     const mpq_class ask_price = parse_decimal(scalar(asks.front().at(0)));
                     const mpq_class mid = (bid_price + ask_price) / 2;
                     if (bid_price > 0 && ask_price > 0 && mid > 0) {
-                        spread.add((ask_price - bid_price) / mid * 10000);
+                        const mpq_class spread_value = (ask_price - bid_price) / mid * 10000;
+                        spread.add(spread_value);
+                        venue_spread[feed].add(spread_value);
                         for (const int threshold : {10, 25, 50}) {
                             auto &bucket = depth[threshold];
                             for (const auto &level : bids) {
@@ -1713,6 +1718,8 @@ Json statistics(Source &source, const std::filesystem::path &path,
                                 const mpq_class imbalance = (bid_qty - ask_qty) / (bid_qty + ask_qty);
                                 imbalance_sum += imbalance;
                                 ++imbalance_count;
+                                venue_imbalance[feed] += imbalance;
+                                ++venue_imbalance_count[feed];
                                 const mpq_class micro =
                                     (bid_price * ask_qty + ask_price * bid_qty) / (bid_qty + ask_qty);
                                 microprice.add((micro - mid) / mid * 10000);
@@ -1764,6 +1771,16 @@ Json statistics(Source &source, const std::filesystem::path &path,
              track.signs ? Json(std::to_string(static_cast<double>(track.same_sign) / track.signs))
                          : Json(nullptr)}};
     }
+    Json venue_quality = Json::object();
+    for (const auto &[venue, values] : venue_spread) {
+        const auto counted = venue_imbalance_count.find(venue);
+        venue_quality[venue] = {
+            {"spread_bps", values.report(quantiles)},
+            {"mean_top_imbalance",
+             counted == venue_imbalance_count.end() || counted->second == 0
+                 ? Json(nullptr)
+                 : Json(decimal_text(venue_imbalance.at(venue) / mpq_class(counted->second)))}};
+    }
     Json venue_transit_out = Json::object();
     for (const auto &[venue, values] : venue_transit)
         venue_transit_out[venue] = values.report(quantiles);
@@ -1792,6 +1809,7 @@ Json statistics(Source &source, const std::filesystem::path &path,
         {"books", {{"count", books}, {"venues", std::move(venue_counts)},
                    {"exchange_to_receive_ms", transit.report(quantiles)},
                    {"exchange_to_receive_by_venue", std::move(venue_transit_out)},
+                   {"by_venue", std::move(venue_quality)},
                    {"missing_exchange_time", missing_exchange},
                    {"crossed_books", crossed}, {"sequence_gaps", sequence_gaps},
                    {"sequence_out_of_order", sequence_out_of_order},
