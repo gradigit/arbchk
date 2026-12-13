@@ -67,7 +67,7 @@ For an initial screen, compare the trade and return-cycle results at the same bu
 
 ## For automation
 
-Use [the CLI skill](skills/arbitrage-checker/SKILL.md) for bounded observations and replay. Use [the independent research skill](skills/public-market-research/SKILL.md) to check sources without installing this tool. The [agent guide](docs/agent-research.md) explains how to keep raw records local and request only the fields needed. This build disables external terminal chat.
+Use [the CLI skill](skills/arbitrage-checker/SKILL.md) for bounded observations and replay. Use [the independent research skill](skills/public-market-research/SKILL.md) to check sources without installing this tool. The [agent guide](docs/agent-research.md) explains how to keep raw records local and request only the fields needed. The [offline analysis guide](docs/offline-analysis.md) covers the file-driven commands for option chains, position books, funding reports and fill ledgers. This build disables external terminal chat.
 
 Evidence lookups validate an oversized archive's companion index against the snapshot. The locator checksum detects accidental mismatch and does not authenticate the producer. An indexed record has a nesting limit of 128 levels, with a separate 64-level limit for individual parsed projections. Trust the origin of files before relying on their contents.
 
