@@ -541,6 +541,16 @@ void capture_walk(const Scratch &scratch) {
                                    "--fees", "--venue-fee", "binance=5"});
     require(override_fee["fee_bps"] == "5" && override_fee["fee_source"] == "override",
             "venue fee override changed");
+    // Book inspection shows the ladder with cumulative depth and a level cap.
+    const auto inspected = run({"book", path, "--venue", "a", "--market", "BTC/USD"});
+    require(inspected["best_bid"] == "100" && inspected["best_ask"] == "101" &&
+                inspected["mid"] == "100.5" && inspected["bids"].size() == 1 &&
+                inspected["bids"][0]["cumulative"] == "2" && inspected["asks"].size() == 2 &&
+                inspected["asks"][0]["price"] == "101" && inspected["asks"][1]["cumulative"] == "6",
+            "book inspection changed");
+    const auto capped = run({"book", path, "--venue", "a", "--market", "BTC/USD", "--levels", "1"});
+    require(capped["asks"].size() == 1, "level limit ignored");
+    fails({"book", path, "--venue", "a", "--market", "NOPE"}, 1, "no book for a NOPE");
     fails({"walk", path, "--venue", "a", "--market", "NOPE"}, 1, "no book for a NOPE");
     fails({"walk", path, "--venue", "a", "--market", "BTC/USD", "--side", "hold"}, 2, "--side expects buy or sell");
 }
