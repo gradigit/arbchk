@@ -113,12 +113,19 @@ void test_pnl() {
                 detailed.at("matches").at(1).at("amount") == "0.5" &&
                 detailed.at("matches").at(1).at("realized") == "5",
             "fifo matches changed");
+    require(detailed.at("open_lots").size() == 1 && detailed.at("open_lots").at(0).at("amount") == "0.5" &&
+                detailed.at("open_lots").at(0).at("price") == "110",
+            "fifo open lots changed");
     const auto average_matches =
         pnl_ledger(Json::array({fill("buy", "2", "100"), fill("sell", "1", "110")}), "average", false, true)
             .at("ledger").at(0);
     require(average_matches.at("matches").at(0).at("lot_price") == "100" &&
                 average_matches.at("matches").at(0).at("realized") == "10",
             "average matches changed");
+    require(average_matches.at("open_lots").size() == 1 &&
+                average_matches.at("open_lots").at(0).at("amount") == "1" &&
+                average_matches.at("open_lots").at(0).at("price") == "100",
+            "average open lots changed");
     require(!pnl_ledger(Json::array({fill("buy", "1", "100")}), "fifo").at("ledger").at(0).contains("matches"),
             "matches leaked without --detail");
 

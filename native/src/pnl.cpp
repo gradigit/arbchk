@@ -208,8 +208,19 @@ Json pnl_ledger(const Json &document, const string &method, bool by_venue, bool 
                         {"open_cost", decimal_text(open_cost)},
                         {"average_entry",
                          open_amount != 0 ? Json(decimal_text(open_cost / open_amount)) : Json(nullptr)}});
-        if (detail)
+        if (detail) {
             rows.back()["matches"] = group.matches;
+            // Remaining lots, oldest first; average cost keeps a single lot.
+            if (method == "fifo") {
+                Json lots = Json::array();
+                for (const auto &[amount, price] : group.lots)
+                    lots.push_back(Json{{"amount", decimal_text(amount)}, {"price", decimal_text(price)}});
+                rows.back()["open_lots"] = std::move(lots);
+            } else {
+                rows.back()["open_lots"] = Json::array(
+                    {Json{{"amount", decimal_text(group.position)}, {"price", decimal_text(group.average)}}});
+            }
+        }
     }
     return {{"schema_version", 1}, {"method", method}, {"ledger", std::move(rows)}};
 }
