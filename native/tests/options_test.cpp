@@ -71,6 +71,24 @@ void test_options() {
     require(close(payoff.at("breakevens").at(0), 76.10329763378259, 1e-6) &&
                 close(payoff.at("breakevens").at(1), 111.94835118310871, 1e-6),
             "breakevens changed");
+    // Hedging nets the sized chain delta against an existing position delta.
+    const auto hedge = hedge_delta(quotes, as_of, 0.0, -0.1);
+    require(hedge.at("hedge").at("side") == "sell" &&
+                close(hedge.at("hedge").at("size"), 0.519483511831087, 1e-9),
+            "hedge size changed");
+    require(close(hedge.at("net_delta"), 0.519483511831087, 1e-9), "net delta changed");
+    const auto cover = hedge_delta(quotes, as_of, 0.0, -1.0);
+    require(cover.at("hedge").at("side") == "buy" &&
+                close(cover.at("hedge").at("size"), 0.380516488168913, 1e-9),
+            "short hedge changed");
+    bool mixed_rejected = false;
+    try {
+        (void)hedge_delta({OptionQuote{"A", "call", 100, 100, 1, year},
+                           OptionQuote{"B", "call", 101, 100, 1, year}}, as_of, 0.0, 0);
+    } catch (const std::invalid_argument &) {
+        mixed_rejected = true;
+    }
+    require(mixed_rejected, "a multi-underlying chain was hedged");
     // A price at intrinsic value has no implied vol, so no greeks.
     const std::vector<OptionQuote> intrinsic{{"ITM", "call", 100, 50, 50, year}};
     const auto flat = analyze_options(intrinsic, as_of).at("contracts").at(0);
