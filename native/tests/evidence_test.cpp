@@ -474,7 +474,8 @@ void capture_walk(const Scratch &scratch) {
 {"event":"book","seq":2,"venue":"a","product":"BTC/USD","received_ms":1000,"bids":[["100","2"],["99","1"]],"asks":[["101","1"],["102","4"]]}
 {"event":"book","seq":3,"venue":"b","product":"BTC/USD","received_ms":1100,"bids":[["90","5"]],"asks":[["95","5"]]}
 {"event":"book","seq":4,"venue":"a","product":"ETH/USD","received_ms":1200,"bids":[["50","5"]],"asks":[["51","5"]]}
-{"event":"book","seq":5,"venue":"a","product":"BTC/USD","received_ms":1300,"bids":[["100","2"]],"asks":[["101","2"],["102","4"]]})");
+{"event":"book","seq":5,"venue":"a","product":"BTC/USD","received_ms":1300,"bids":[["100","2"]],"asks":[["101","2"],["102","4"]]}
+{"event":"book","seq":6,"venue":"binance","product":"SOL/USD","received_ms":1400,"bids":[["100","5"]],"asks":[["101","5"]]})");
     const auto buy = run({"walk", path, "--venue", "a", "--market", "BTC/USD", "--side", "buy", "--size", "3",
                           "--fee-bps", "10"});
     require(buy["filled"] == "3" && buy["remaining"] == "0" && buy["notional"] == "304" &&
@@ -528,6 +529,18 @@ void capture_walk(const Scratch &scratch) {
                 fee_alloc["plan"][0]["filled"] == "6" && fee_alloc["notional"] == "610" &&
                 fee_alloc["net_quote"] == "610",
             "plan did not prefer the cheaper venue after fees");
+    // --fees applies the verified venue default, and an explicit override wins.
+    const auto default_fee = run({"walk", path, "--venue", "binance", "--market", "SOL/USD", "--size", "1",
+                                  "--fees"});
+    require(default_fee["fee_bps"] == "10" && default_fee["fee_source"] == "default" &&
+                default_fee["fee_quote"] == "0.101" && default_fee["net_quote"] == "101.101",
+            "default fee changed");
+    const auto no_fee = run({"walk", path, "--venue", "binance", "--market", "SOL/USD", "--size", "1"});
+    require(no_fee["fee_bps"] == "0" && no_fee["fee_source"] == "uniform", "uniform fee changed");
+    const auto override_fee = run({"walk", path, "--venue", "binance", "--market", "SOL/USD", "--size", "1",
+                                   "--fees", "--venue-fee", "binance=5"});
+    require(override_fee["fee_bps"] == "5" && override_fee["fee_source"] == "override",
+            "venue fee override changed");
     fails({"walk", path, "--venue", "a", "--market", "NOPE"}, 1, "no book for a NOPE");
     fails({"walk", path, "--venue", "a", "--market", "BTC/USD", "--side", "hold"}, 2, "--side expects buy or sell");
 }
