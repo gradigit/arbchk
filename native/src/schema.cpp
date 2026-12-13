@@ -48,6 +48,14 @@ Json output_schema(const string &name, bool list) {
                               {"pricing", object_type}, {"route_research", object_type},
                               {"premium", object_type}, {"sweep", array_type}};
 
+    Json portfolio_properties = {
+        {"schema_version", version},
+        {"positions", array_type},
+        {"stress", array_type},
+        {"portfolio",
+         {{"type", "object"},
+          {"required", Json::array({"gross_notional", "net_exposure", "unrealized_pnl", "initial_margin",
+                                    "maintenance_margin"})}}}};
     Json option_properties = {{"contract", text}, {"type", text}, {"strike", text},
                               {"expiry_ms", integer}, {"mark", text}, {"size", text},
                               {"time_to_expiry_years", text}};
@@ -86,6 +94,9 @@ Json output_schema(const string &name, bool list) {
         {"evidence-replay",
          object("arb-check evidence replay", Json::array({"schema_version", "source", "format", "as_of_ms"}),
                 std::move(replay_properties))},
+        {"positions",
+         object("arb-check positions", Json::array({"schema_version", "positions", "portfolio"}),
+                std::move(portfolio_properties))},
         {"options",
          object("arb-check options", Json::array({"schema_version", "as_of_ms", "rate", "contracts"}),
                 std::move(options_properties))},
