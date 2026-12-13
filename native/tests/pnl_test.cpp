@@ -102,6 +102,26 @@ void test_pnl() {
                 per_venue.at(1).at("realized_pnl") == "0",
             "venue b ledger changed");
 
+    // Detail records every matched lot against the fill that closed it.
+    const auto detailed =
+        pnl_ledger(Json::array({fill("buy", "1", "100"), fill("buy", "1", "110"), fill("sell", "1.5", "120")}),
+                   "fifo", false, true).at("ledger").at(0);
+    require(detailed.at("matches").size() == 2 && detailed.at("matches").at(0).at("fill") == 3 &&
+                detailed.at("matches").at(0).at("lot_price") == "100" &&
+                detailed.at("matches").at(0).at("amount") == "1" &&
+                detailed.at("matches").at(0).at("realized") == "20" &&
+                detailed.at("matches").at(1).at("amount") == "0.5" &&
+                detailed.at("matches").at(1).at("realized") == "5",
+            "fifo matches changed");
+    const auto average_matches =
+        pnl_ledger(Json::array({fill("buy", "2", "100"), fill("sell", "1", "110")}), "average", false, true)
+            .at("ledger").at(0);
+    require(average_matches.at("matches").at(0).at("lot_price") == "100" &&
+                average_matches.at("matches").at(0).at("realized") == "10",
+            "average matches changed");
+    require(!pnl_ledger(Json::array({fill("buy", "1", "100")}), "fifo").at("ledger").at(0).contains("matches"),
+            "matches leaked without --detail");
+
     // Same asset in a different quote is a separate ledger row.
     const auto split = pnl_ledger(
         Json::array({fill("buy", "1", "100"), Json{{"asset", "BTC"}, {"quote", "USD"}, {"side", "sell"},

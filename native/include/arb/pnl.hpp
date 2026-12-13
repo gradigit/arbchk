@@ -6,5 +6,6 @@ namespace arb {
 // Matching is FIFO (default) or average cost; inventory may go short and flip.
 // With by_venue each venue keeps its own ledger instead of realizing across
 // venues.
-Json pnl_ledger(const Json &document, const string &method, bool by_venue = false);
+Json pnl_ledger(const Json &document, const string &method, bool by_venue = false,
+                bool detail = false);
 } // namespace arb
