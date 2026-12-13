@@ -242,6 +242,13 @@ Options options(const std::vector<string> &args) {
             if (parse_decimal(value) <= -10000)
                 throw std::invalid_argument("--fee-bps must be above -10000");
             o.fee_bps = value;
+        } else if (o.mode == Mode::walk && key == "--venue-fee") {
+            const auto separator = value.find('=');
+            if (separator == 0 || separator == string::npos || separator + 1 == value.size())
+                throw std::invalid_argument("expected --venue-fee ID=BPS");
+            if (parse_decimal(value.substr(separator + 1)) <= -10000)
+                throw std::invalid_argument("--venue-fee must be above -10000");
+            o.venue_fees[value.substr(0, separator)] = value.substr(separator + 1);
         }
         else if (o.mode == Mode::replay && key == "--max-age-ms")
             o.max_age_ms = number(key, value, 0, 3600000);
@@ -2173,6 +2180,11 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
         throw std::invalid_argument("evidence walk needs --market NAME");
     const mpq_class size = parse_decimal(o.size);
     const mpq_class fee_bps = o.fee_bps.empty() ? mpq_class(0) : parse_decimal(o.fee_bps);
+    const auto fee_for = [&](const string &venue) {
+        if (const auto found = o.venue_fees.find(venue); found != o.venue_fees.end())
+            return parse_decimal(found->second);
+        return fee_bps;
+    };
     const bool buying = o.side != "sell";
     const auto text_field = [](const Json &record, const char *key) {
         const auto found = record.find(key);
@@ -2237,8 +2249,16 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
                 levels.push_back({price, amount, venue});
             }
         }
-        std::sort(levels.begin(), levels.end(), [buying](const Level &left, const Level &right) {
-            return buying ? left.price < right.price : left.price > right.price;
+        std::sort(levels.begin(), levels.end(), [&](const Level &left, const Level &right) {
+            mpq_class left_price, right_price;
+            if (buying) {
+                left_price = left.price * (1 + fee_for(left.venue) / 10000);
+                right_price = right.price * (1 + fee_for(right.venue) / 10000);
+            } else {
+                left_price = left.price * (1 - fee_for(left.venue) / 10000);
+                right_price = right.price * (1 - fee_for(right.venue) / 10000);
+            }
+            return buying ? left_price < right_price : left_price > right_price;
         });
         mpq_class remaining = size, total = 0, worst = 0;
         std::map<string, std::pair<mpq_class, mpq_class>> allocation;
@@ -2253,14 +2273,24 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
             worst = level.price;
         }
         Json plan = Json::array();
-        for (const auto &[venue, leg] : allocation)
+        mpq_class fee = 0;
+        for (const auto &[venue, leg] : allocation) {
+            const mpq_class leg_fee = leg.second * fee_for(venue) / 10000;
+            fee += leg_fee;
+            mpq_class leg_net;
+            if (buying)
+                leg_net = leg.second + leg_fee;
+            else
+                leg_net = leg.second - leg_fee;
             plan.push_back(Json{{"venue", venue},
                                 {"filled", decimal_text(leg.first)},
                                 {"notional", decimal_text(leg.second)},
                                 {"average_price",
-                                 leg.first > 0 ? Json(decimal_text(leg.second / leg.first)) : Json(nullptr)}});
+                                 leg.first > 0 ? Json(decimal_text(leg.second / leg.first)) : Json(nullptr)},
+                                {"fee_quote", decimal_text(leg_fee)},
+                                {"net_quote", decimal_text(leg_net)}});
+        }
         const mpq_class filled = size - remaining;
-        const mpq_class fee = total * fee_bps / 10000;
         mpq_class net_quote;
         if (buying)
             net_quote = total + fee;
@@ -2281,7 +2311,7 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
                     {"fee_quote", decimal_text(fee)},
                     {"net_quote", decimal_text(net_quote)}};
     }
-    const auto walk_one = [&](const SavedBook &book) {
+    const auto walk_one = [&](const SavedBook &book, const string &venue) {
         const Json &levels = buying ? book.asks : book.bids;
         mpq_class remaining = size, filled = 0, notional = 0, worst = 0;
         Json fills = Json::array();
@@ -2319,7 +2349,16 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
         mpq_class slippage = 0;
         if (mid > 0 && filled > 0)
             slippage = (buying ? average - mid : mid - average) / mid * 10000;
+        const mpq_class fee = notional * fee_for(venue) / 10000;
+        mpq_class net_quote;
+        if (buying)
+            net_quote = notional + fee;
+        else
+            net_quote = notional - fee;
         return Json{{"received_ms", book.received},
+                    {"fee_bps", decimal_text(fee_for(venue))},
+                    {"fee_quote", decimal_text(fee)},
+                    {"net_quote", decimal_text(net_quote)},
                     {"best_bid", best_bid > 0 ? Json(decimal_text(best_bid)) : Json(nullptr)},
                     {"best_ask", best_ask > 0 ? Json(decimal_text(best_ask)) : Json(nullptr)},
                     {"mid", mid > 0 ? Json(decimal_text(mid)) : Json(nullptr)},
@@ -2332,23 +2371,13 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
                     {"fills", std::move(fills)}};
     };
     if (!o.venue.empty()) {
-        auto receipt = walk_one(saved.at(o.venue));
-        const mpq_class notional = parse_decimal(receipt.at("notional").get<string>());
-        const mpq_class fee = notional * fee_bps / 10000;
-        mpq_class net_quote;
-        if (buying)
-            net_quote = notional + fee;
-        else
-            net_quote = notional - fee;
+        auto receipt = walk_one(saved.at(o.venue), o.venue);
         receipt.update(Json{{"schema_version", 1},
                             {"source", path.string()},
                             {"venue", o.venue},
                             {"market", o.market},
                             {"side", buying ? "buy" : "sell"},
-                            {"size", decimal_text(size)},
-                            {"fee_bps", decimal_text(fee_bps)},
-                            {"fee_quote", decimal_text(fee)},
-                            {"net_quote", decimal_text(net_quote)}});
+                            {"size", decimal_text(size)}});
         return receipt;
     }
     // Cross-venue ranking: the best executable average first for the side.
@@ -2359,12 +2388,17 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
     };
     std::vector<Ranked> ranked;
     for (const auto &[venue, book] : saved) {
-        Json row = walk_one(book);
+        Json row = walk_one(book, venue);
         row["venue"] = venue;
         const bool priced = !row.at("average_price").is_null();
         row["complete"] = priced && parse_decimal(row.at("filled").get<string>()) == size;
-        ranked.push_back(
-            {priced, priced ? parse_decimal(row.at("average_price").get<string>()) : mpq_class(0), std::move(row)});
+        mpq_class rank = 0;
+        if (priced) {
+            const mpq_class filled = parse_decimal(row.at("filled").get<string>());
+            rank = filled > 0 ? parse_decimal(row.at("net_quote").get<string>()) / filled
+                              : parse_decimal(row.at("average_price").get<string>());
+        }
+        ranked.push_back({priced, rank, std::move(row)});
     }
     std::sort(ranked.begin(), ranked.end(), [buying](const Ranked &left, const Ranked &right) {
         if (left.priced != right.priced)

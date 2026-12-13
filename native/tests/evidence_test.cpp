@@ -513,6 +513,21 @@ void capture_walk(const Scratch &scratch) {
     require(sell_plan["notional"] == "560" &&
                 sell_plan["average_price"].get<string>().starts_with("93.3333"),
             "sell plan changed");
+    // Per-venue fees change the receipt, the ranking and the allocation.
+    const auto fee_receipt = run({"walk", path, "--venue", "a", "--market", "BTC/USD", "--size", "1",
+                                  "--venue-fee", "a=100"});
+    require(fee_receipt["fee_bps"] == "100" && fee_receipt["fee_quote"] == "1.01" &&
+                fee_receipt["net_quote"] == "102.01",
+            "venue fee receipt changed");
+    const auto fee_ranked = run({"walk", path, "--market", "BTC/USD", "--size", "1", "--venue-fee", "b=1000"});
+    require(fee_ranked["venues"][0]["venue"] == "a",
+            "ranking did not account for the venue fee");
+    const auto fee_alloc =
+        run({"walk", path, "--market", "BTC/USD", "--size", "6", "--plan", "--venue-fee", "b=1000"});
+    require(fee_alloc["plan"].size() == 1 && fee_alloc["plan"][0]["venue"] == "a" &&
+                fee_alloc["plan"][0]["filled"] == "6" && fee_alloc["notional"] == "610" &&
+                fee_alloc["net_quote"] == "610",
+            "plan did not prefer the cheaper venue after fees");
     fails({"walk", path, "--venue", "a", "--market", "NOPE"}, 1, "no book for a NOPE");
     fails({"walk", path, "--venue", "a", "--market", "BTC/USD", "--side", "hold"}, 2, "--side expects buy or sell");
 }
