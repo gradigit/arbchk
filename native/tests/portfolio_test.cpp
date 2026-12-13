@@ -81,6 +81,16 @@ void test_portfolio() {
     require(close(bybit.at("liquidation_shock_bps"), -2890000.0 / 2189, 1e-6), "bybit shock changed");
     require(close(accounts.at(2).at("liquidation_shock_bps"), 1910000.0 / 909, 1e-6), "okx shock changed");
     require(accounts.at(1).at("liquidation_shock_bps").is_null(), "an empty account had a liquidation shock");
+    require(!bybit.contains("stress"), "an account carried stress unasked");
+    // Each account is stressed on its own equity.
+    const auto stressed_accounts =
+        assess_portfolio(positions, std::nullopt, {-1000}, venue_equity).at("margin_accounts");
+    require(stressed_accounts.at(0).at("stress").at(0).at("shock_bps") == -1000 &&
+                stressed_accounts.at(0).at("stress").at(0).at("margin_balance") == "8" &&
+                stressed_accounts.at(0).at("stress").at(0).at("margin_ratio") == "0.12375",
+            "bybit stressed account changed");
+    require(stressed_accounts.at(2).at("stress").at(0).at("margin_balance") == "14.5",
+            "okx stressed account changed");
 
     // Every venue holding a position must be funded.
     bool unfunded_rejected = false;
