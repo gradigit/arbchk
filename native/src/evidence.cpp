@@ -1494,7 +1494,9 @@ Json statistics(Source &source, const std::filesystem::path &path,
     std::size_t imbalance_count = 0;
     std::size_t opened = 0, updated = 0, closed = 0, positive = 0;
     std::size_t trades = 0, buys = 0, sells = 0, books = 0, crossed = 0, missing_exchange = 0, duplicate_trades = 0;
-    std::set<string> trade_ids;
+    // Trade IDs are only needed for duplicate detection, so keep a 64-bit
+    // hash: a million trades cost 8 MB instead of tens of MB of strings.
+    std::set<std::uint64_t> trade_ids;
     mpq_class volume = 0, notional = 0;
     bool has_maximum = false;
     mpq_class maximum;
@@ -1559,9 +1561,15 @@ Json statistics(Source &source, const std::filesystem::path &path,
                 skew.add(*value);
         } else if (event == "trade") {
             ++trades;
-            if (record.contains("id") && record.at("id").is_string() &&
-                !trade_ids.insert(record.at("id").get<string>()).second)
-                ++duplicate_trades;
+            if (record.contains("id") && record.at("id").is_string()) {
+                std::uint64_t hash = 1469598103934665603ULL;
+                for (const unsigned char byte : record.at("id").get<string>()) {
+                    hash ^= byte;
+                    hash *= 1099511628211ULL;
+                }
+                if (!trade_ids.insert(hash).second)
+                    ++duplicate_trades;
+            }
             const auto side = record.contains("side") && record.at("side").is_string()
                                   ? record.at("side").get<string>()
                                   : string{};
