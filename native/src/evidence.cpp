@@ -1527,6 +1527,11 @@ Json statistics(Source &source, const std::filesystem::path &path,
     std::optional<std::int64_t> last_sequence;
     std::size_t sequence_gaps = 0, sequence_out_of_order = 0, sequence_duplicates = 0;
     Measure gross, net, durations, transit, skew, spread, microprice, effective, trade_size, mid_age;
+    struct TradeVenue {
+        std::size_t count = 0, buys = 0, sells = 0;
+        mpq_class volume = 0, notional = 0;
+    };
+    std::map<string, TradeVenue> trade_venues;
     std::map<string, Measure> venue_transit;
     std::map<string, Measure> venue_spread;
     std::map<string, mpq_class> venue_imbalance;
@@ -1643,6 +1648,16 @@ Json statistics(Source &source, const std::filesystem::path &path,
             }
             if (amount && price)
                 notional += *amount * *price;
+            auto &venue_stats = trade_venues[string(word(record, "venue"))];
+            ++venue_stats.count;
+            if (side == "buy")
+                ++venue_stats.buys;
+            else if (side == "sell")
+                ++venue_stats.sells;
+            if (amount)
+                venue_stats.volume += *amount;
+            if (amount && price)
+                venue_stats.notional += *amount * *price;
             // Effective spread: how far the fill price sits from the prevailing
             // mid, doubled to express it as a round-trip cost in bps.
             string market = string(word(record, "product"));
@@ -1771,6 +1786,16 @@ Json statistics(Source &source, const std::filesystem::path &path,
              track.signs ? Json(std::to_string(static_cast<double>(track.same_sign) / track.signs))
                          : Json(nullptr)}};
     }
+    Json venue_trades = Json::object();
+    for (const auto &[venue, traded] : trade_venues)
+        venue_trades[venue] = {
+            {"count", traded.count},
+            {"buy", traded.buys},
+            {"sell", traded.sells},
+            {"base_volume", decimal_text(traded.volume)},
+            {"quote_notional", decimal_text(traded.notional)},
+            {"vwap", traded.volume > 0 ? Json(decimal_text(traded.notional / traded.volume))
+                                       : Json(nullptr)}};
     Json venue_quality = Json::object();
     for (const auto &[venue, values] : venue_spread) {
         const auto counted = venue_imbalance_count.find(venue);
@@ -1805,6 +1830,7 @@ Json statistics(Source &source, const std::filesystem::path &path,
                     {"vwap", volume > 0 ? Json(decimal_text(notional / volume)) : Json(nullptr)},
                     {"effective_spread_bps", effective.report(quantiles)},
                     {"mid_age_ms", mid_age.report(quantiles)},
+                    {"by_venue", std::move(venue_trades)},
                     {"size", trade_size.report(quantiles)}}},
         {"books", {{"count", books}, {"venues", std::move(venue_counts)},
                    {"exchange_to_receive_ms", transit.report(quantiles)},

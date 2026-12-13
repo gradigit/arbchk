@@ -434,8 +434,8 @@ void capture_statistics(const Scratch &scratch) {
 {"event":"book","seq":2,"venue":"a","product":"BTC/USD","exchange_ms":1000,"received_ms":1150,"bids":[[1,2]],"asks":[[2,3]]}
 {"event":"book","seq":3,"venue":"a","product":"BTC/USD","exchange_ms":2000,"received_ms":2250,"bids":[[1,2]],"asks":[[2,3]]}
 {"event":"book","seq":4,"venue":"a","product":"BTC/USD","received_ms":2300,"bids":[[5,1]],"asks":[[4,1]]}
-{"event":"trade","seq":5,"id":"t1","side":"buy","amount":"0.5","price":"10"}
-{"event":"trade","seq":6,"id":"t1","side":"sell","amount":"0.25","price":"12"}
+{"event":"trade","seq":5,"venue":"a","id":"t1","side":"buy","amount":"0.5","price":"10"}
+{"event":"trade","seq":6,"venue":"a","id":"t1","side":"sell","amount":"0.25","price":"12"}
 {"event":"opportunity","seq":7,"state":"open","opened_ms":100,"as_of_ms":100,"gross_bps":"2","fee_adjusted_quote":"-1","snapshot_skew_ms":10}
 {"event":"opportunity","seq":8,"state":"closed","opened_ms":100,"as_of_ms":150,"gross_bps":"4","fee_adjusted_quote":"0.5","snapshot_skew_ms":20}
 {"event":"opportunity","seq":9,"state":"open","opened_ms":200,"as_of_ms":200,"gross_bps":"3","fee_adjusted_quote":"-0.5","snapshot_skew_ms":30})");
@@ -447,6 +447,9 @@ void capture_statistics(const Scratch &scratch) {
                 stats["books"]["exchange_to_receive_ms"]["max"] == "250" &&
                 stats["books"]["missing_exchange_time"] == 1 && stats["books"]["crossed_books"] == 1,
             "book aggregates changed");
+    require(stats["trades"]["by_venue"]["a"]["count"] == 2 &&
+                stats["trades"]["by_venue"]["a"]["base_volume"] == "0.75",
+            "per-venue trade aggregates changed");
     require(stats["trades"]["count"] == 2 && stats["trades"]["buy"] == 1 && stats["trades"]["sell"] == 1 &&
                 stats["trades"]["base_volume"] == "0.75" && stats["trades"]["quote_notional"] == "8" &&
                 stats["trades"]["duplicate_ids"] == 1,
