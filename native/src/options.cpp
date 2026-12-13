@@ -164,4 +164,49 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
     return report;
 }
 
+Json hedge_delta(const std::vector<OptionQuote> &quotes, Millis as_of_ms, double rate,
+                 double position_delta) {
+    if (quotes.empty())
+        throw std::invalid_argument("hedging needs at least one option");
+    if (as_of_ms <= 0 || !(rate >= 0 && rate < 1))
+        throw std::invalid_argument("invalid options valuation time or rate");
+    const double underlying = quotes.front().underlying;
+    double option_delta = 0;
+    std::size_t unpriced = 0;
+    for (const auto &quote : quotes) {
+        if (quote.type != "call" && quote.type != "put")
+            throw std::invalid_argument("option type must be call or put");
+        if (!(quote.underlying > 0) || !(quote.strike > 0) || !(quote.mark > 0) || !(quote.size > 0))
+            throw std::invalid_argument("option prices and size must be positive");
+        if (quote.expiry_ms <= as_of_ms)
+            throw std::invalid_argument("option expiry must be after the valuation time");
+        if (quote.underlying != underlying)
+            throw std::invalid_argument("hedging needs one underlying per chain");
+        const bool call = quote.type == "call";
+        const double years = static_cast<double>(quote.expiry_ms - as_of_ms) / year_ms;
+        const auto iv = implied_vol(quote.mark, call, quote.underlying, quote.strike, rate, years);
+        if (!iv) {
+            ++unpriced;
+            continue;
+        }
+        const double d1 = (std::log(quote.underlying / quote.strike) + (rate + 0.5 * *iv * *iv) * years) /
+                          (*iv * std::sqrt(years));
+        const double delta = call ? normal_cdf(d1) : normal_cdf(d1) - 1;
+        option_delta += quote.size * delta;
+    }
+    const double net = option_delta + position_delta;
+    Json hedge = nullptr;
+    if (net > 0)
+        hedge = {{"side", "sell"}, {"size", number_text(net)}};
+    else if (net < 0)
+        hedge = {{"side", "buy"}, {"size", number_text(-net)}};
+    return {{"schema_version", 1},
+            {"underlying", number_text(underlying)},
+            {"option_delta", number_text(option_delta)},
+            {"position_delta", number_text(position_delta)},
+            {"net_delta", number_text(net)},
+            {"unpriced", unpriced},
+            {"hedge", std::move(hedge)}};
+}
+
 } // namespace arb
