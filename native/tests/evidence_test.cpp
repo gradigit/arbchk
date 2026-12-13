@@ -498,6 +498,17 @@ void capture_walk(const Scratch &scratch) {
     require(ranked_sell["venues"][0]["venue"] == "a" && ranked_sell["venues"][0]["average_price"] == "100" &&
                 ranked_sell["venues"][1]["venue"] == "b" && ranked_sell["venues"][1]["average_price"] == "90",
             "sell ranking changed");
+    // --plan allocates one order across every book, cheapest level first.
+    const auto buy_plan = run({"walk", path, "--market", "BTC/USD", "--size", "6", "--plan"});
+    require(buy_plan["filled"] == "6" && buy_plan["remaining"] == "0" && buy_plan["notional"] == "576" &&
+                buy_plan["average_price"] == "96" && buy_plan["plan"].size() == 2 &&
+                buy_plan["plan"][0]["venue"] == "a" && buy_plan["plan"][0]["filled"] == "1" &&
+                buy_plan["plan"][1]["venue"] == "b" && buy_plan["plan"][1]["filled"] == "5",
+            "buy plan changed");
+    const auto sell_plan = run({"walk", path, "--market", "BTC/USD", "--side", "sell", "--size", "6", "--plan"});
+    require(sell_plan["notional"] == "560" &&
+                sell_plan["average_price"].get<string>().starts_with("93.3333"),
+            "sell plan changed");
     fails({"walk", path, "--venue", "a", "--market", "NOPE"}, 1, "no book for a NOPE");
     fails({"walk", path, "--venue", "a", "--market", "BTC/USD", "--side", "hold"}, 2, "--side expects buy or sell");
 }
