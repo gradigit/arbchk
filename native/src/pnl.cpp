@@ -10,6 +10,7 @@ namespace {
 struct Group {
     string asset, quote;
     mpq_class realized = 0, fees = 0, closed = 0, bought = 0, sold = 0, funding = 0;
+    mpq_class peak = 0, max_drawdown = 0;
     std::size_t funding_events = 0;
     std::size_t fills = 0;
     // FIFO lots: positive amount is long, negative is short; price is the lot entry.
@@ -150,6 +151,10 @@ Json pnl_ledger(const Json &document, const string &method) {
             apply_fifo(group, buying, amount, price);
         else
             apply_average(group, buying, amount, price);
+        if (group.realized > group.peak)
+            group.peak = group.realized;
+        else if (group.peak - group.realized > group.max_drawdown)
+            group.max_drawdown = group.peak - group.realized;
     }
     Json rows = Json::array();
     for (const auto &[key, group] : groups) {
@@ -175,6 +180,7 @@ Json pnl_ledger(const Json &document, const string &method) {
                         {"funding", decimal_text(group.funding)},
                         {"funding_events", group.funding_events},
                         {"net_pnl", decimal_text(group.realized + group.funding - group.fees)},
+                        {"max_drawdown", decimal_text(group.max_drawdown)},
                         {"open_amount", decimal_text(open_amount)},
                         {"open_cost", decimal_text(open_cost)},
                         {"average_entry",
