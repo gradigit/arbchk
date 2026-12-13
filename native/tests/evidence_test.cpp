@@ -488,6 +488,16 @@ void capture_walk(const Scratch &scratch) {
     require(partial["filled"] == "6" && partial["remaining"] == "3", "walk did not stop at the book");
     const auto sell = run({"walk", path, "--venue", "a", "--market", "BTC/USD", "--side", "sell", "--size", "1"});
     require(sell["average_price"] == "100" && sell["net_quote"] == "100", "sell walk changed");
+    // Without --venue every saved book for the market is ranked for the side.
+    const auto ranked = run({"walk", path, "--market", "BTC/USD", "--size", "1"});
+    require(ranked["venues"].size() == 2 && ranked["venues"][0]["venue"] == "b" &&
+                ranked["venues"][0]["average_price"] == "95" && ranked["venues"][1]["venue"] == "a" &&
+                ranked["venues"][1]["average_price"] == "101",
+            "buy ranking changed");
+    const auto ranked_sell = run({"walk", path, "--market", "BTC/USD", "--side", "sell", "--size", "1"});
+    require(ranked_sell["venues"][0]["venue"] == "a" && ranked_sell["venues"][0]["average_price"] == "100" &&
+                ranked_sell["venues"][1]["venue"] == "b" && ranked_sell["venues"][1]["average_price"] == "90",
+            "sell ranking changed");
     fails({"walk", path, "--venue", "a", "--market", "NOPE"}, 1, "no book for a NOPE");
     fails({"walk", path, "--venue", "a", "--market", "BTC/USD", "--side", "hold"}, 2, "--side expects buy or sell");
 }
