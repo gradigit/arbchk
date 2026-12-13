@@ -97,6 +97,14 @@ Json output_schema(const string &name, bool list) {
                                {"venues", array_type},
                                {"basket", object_type}};
 
+    Json fees_properties = {{"schema_version", version}, {"profile_path", text},
+                            {"volume", text},   {"venues", object_type}};
+    Json gaps_properties = {{"schema_version", version}, {"root", text},
+                            {"runs", array_type},       {"hint", text}};
+    Json accounts_properties = {{"schema_version", version},
+                                {"account_limits", object_type},
+                                {"opening_balances", object_type}};
+
     const std::map<string, Json> schemas = {
         {"venues", object("arb-check venues", Json::array({"schema_version", "venues"}),
                           std::move(venues_properties))},
@@ -127,6 +135,12 @@ Json output_schema(const string &name, bool list) {
         {"funding",
          object("arb-check funding", Json::array({"schema_version", "venues", "basket"}),
                 std::move(funding_properties))},
+        {"fees",
+         object("arb-check fees", Json::array({"schema_version", "venues"}), std::move(fees_properties))},
+        {"gaps",
+         object("arb-check gaps", Json::array({"schema_version", "root", "runs"}), std::move(gaps_properties))},
+        {"accounts",
+         object("arb-check accounts", Json::array({"schema_version"}), std::move(accounts_properties))},
     };
     if (list) {
         Json names = Json::array();
