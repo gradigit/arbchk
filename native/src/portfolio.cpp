@@ -19,6 +19,10 @@ struct Position {
     string venue_id;
     string side;
     mpq_class size, entry, mark, leverage, maintenance_fraction;
+    // Optional funding: a rate per interval charged to longs (paid to shorts
+    // when positive).
+    std::optional<mpq_class> funding_fraction;
+    mpq_class interval_minutes = 480;
 };
 
 std::vector<Position> parse_positions(const Json &input) {
@@ -49,6 +53,14 @@ std::vector<Position> parse_positions(const Json &input) {
             if (position.maintenance_fraction < 0 || position.maintenance_fraction >= one / position.leverage)
                 throw std::invalid_argument("invalid maintenance margin");
         }
+        if (entry.contains("funding_bps") && !entry.at("funding_bps").is_null())
+            position.funding_fraction = parse_decimal(scalar(entry.at("funding_bps"))) / bps;
+        if (entry.contains("interval_minutes")) {
+            const mpq_class minutes = parse_decimal(scalar(entry.at("interval_minutes")));
+            if (minutes <= 0)
+                throw std::invalid_argument("funding interval must be positive");
+            position.interval_minutes = minutes;
+        }
         positions.push_back(std::move(position));
     }
     return positions;
@@ -56,7 +68,8 @@ std::vector<Position> parse_positions(const Json &input) {
 
 struct Aggregate {
     mpq_class gross_notional = 0, net_exposure = 0, unrealized = 0, initial_margin = 0,
-               maintenance_margin = 0;
+               maintenance_margin = 0, funding_interval = 0, funding_day = 0;
+    bool has_funding = false;
     std::map<string, mpq_class> net_base;
     Json rows = Json::array();
 };
@@ -87,6 +100,15 @@ Aggregate aggregate(const std::vector<Position> &positions, int shock_bps) {
         total.unrealized += pnl;
         total.initial_margin += initial;
         total.maintenance_margin += maintenance;
+        mpq_class funding_quote = 0;
+        if (position.funding_fraction) {
+            funding_quote = notional * *position.funding_fraction;
+            if (!position.long_side)
+                funding_quote = -funding_quote; // shorts receive what longs pay
+            total.has_funding = true;
+            total.funding_interval += funding_quote;
+            total.funding_day += funding_quote * 1440 / position.interval_minutes;
+        }
         if (shock_bps != 0)
             continue;
         mpq_class liquidation;
@@ -112,7 +134,13 @@ Aggregate aggregate(const std::vector<Position> &positions, int shock_bps) {
                                   {"initial_margin", decimal_text(initial)},
                                   {"maintenance_margin", decimal_text(maintenance)},
                                   {"liquidation_price", decimal_text(liquidation)},
-                                  {"liquidation_distance_bps", decimal_text(distance)}});
+                                  {"liquidation_distance_bps", decimal_text(distance)},
+                                  {"funding_quote_per_interval",
+                                   position.funding_fraction ? Json(decimal_text(funding_quote)) : Json(nullptr)},
+                                  {"funding_quote_per_day",
+                                   position.funding_fraction
+                                       ? Json(decimal_text(funding_quote * 1440 / position.interval_minutes))
+                                       : Json(nullptr)}});
     }
     return total;
 }
@@ -127,6 +155,10 @@ void add_margin(Json &report, const Aggregate &aggregate, const std::optional<mp
     report["unrealized_pnl"] = decimal_text(aggregate.unrealized);
     report["initial_margin"] = decimal_text(aggregate.initial_margin);
     report["maintenance_margin"] = decimal_text(aggregate.maintenance_margin);
+    if (aggregate.has_funding) {
+        report["funding_quote_per_interval"] = decimal_text(aggregate.funding_interval);
+        report["funding_quote_per_day"] = decimal_text(aggregate.funding_day);
+    }
     if (!equity)
         return;
     const mpq_class margin_balance = *equity + aggregate.unrealized;
