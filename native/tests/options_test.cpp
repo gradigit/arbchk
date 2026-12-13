@@ -18,7 +18,7 @@ void test_options() {
     const Millis as_of = 1700000000000;
     const Millis year = as_of + 365LL * 24 * 3600 * 1000;
     // Known Black-Scholes values at S=K=100, r=0, T=1, sigma=0.2.
-    const std::vector<OptionQuote> quotes{{"BTC-C", "call", 100, 100, 7.965567455405804, year},
+    const std::vector<OptionQuote> quotes{{"BTC-C", "call", 100, 100, 7.965567455405804, year, 2},
                                           {"BTC-P", "put", 100, 100, 7.965567455405804, year}};
     const auto report = analyze_options(quotes, as_of);
     const auto &call = report.at("contracts").at(0);
@@ -32,6 +32,12 @@ void test_options() {
     // Put-call parity: with r=0 and S=K both sides price the same and share the IV.
     require(call.at("implied_vol") == put.at("implied_vol"), "put-call parity changed");
     require(close(put.at("delta"), 0.539827837277029 - 1, 1e-8), "put delta changed");
+    // Net greeks weight each contract by its size: two calls plus one put.
+    const auto &net = report.at("net").at("100");
+    require(net.at("contracts") == 2 && net.at("unpriced") == 0, "net contract count changed");
+    require(close(net.at("delta"), 2 * 0.539827837277029 - 0.460172162722971, 1e-9), "net delta changed");
+    require(close(net.at("gamma"), 3 * 0.01984762737385059, 1e-9), "net gamma changed");
+    require(close(net.at("vega"), 3 * 0.39695254747701175, 1e-9), "net vega changed");
     // A one-hour, 30%-out-of-the-money call can imply far more than 500% vol.
     const Millis hour = as_of + 3600 * 1000;
     const std::vector<OptionQuote> short_dated{{"1H", "call", 100, 130, 0.01, hour}};
@@ -43,7 +49,8 @@ void test_options() {
     require(flat.at("implied_vol").is_null() && flat.at("delta").is_null(),
             "an intrinsic-only price produced greeks");
     for (const auto &bad : {OptionQuote{"X", "swap", 100, 100, 1, year}, OptionQuote{"X", "call", 0, 100, 1, year},
-                            OptionQuote{"X", "call", 100, 100, 1, as_of}}) {
+                            OptionQuote{"X", "call", 100, 100, 1, as_of},
+                            OptionQuote{"X", "call", 100, 100, 1, year, 0}}) {
         bool rejected = false;
         try {
             (void)analyze_options({bad}, as_of);
