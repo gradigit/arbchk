@@ -58,6 +58,7 @@ Json output_schema(const string &name, bool list) {
                                     "maintenance_margin"})}}}};
     Json option_properties = {{"contract", text}, {"type", text}, {"strike", text},
                               {"expiry_ms", integer}, {"mark", text}, {"size", text},
+                              {"intrinsic", text}, {"time_value", text}, {"breakeven", text},
                               {"time_to_expiry_years", text}};
     for (const auto *key : {"implied_vol", "delta", "gamma", "vega", "theta"})
         option_properties[key] = {{"type", Json::array({"string", "null"})}};
