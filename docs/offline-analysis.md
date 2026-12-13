@@ -41,6 +41,9 @@ The report prices each contract with Black-Scholes at its implied volatility
 and reports `delta`, `gamma`, `vega` (per 1% vol) and `theta` (per day) per
 unit, then sums them size-weighted per underlying in `net`.
 
+- `--as-of` takes epoch milliseconds or an ISO-8601 UTC instant such as
+  `2024-11-13T22:13:20Z` (fractional seconds allowed), and a contract's
+  `expiry_ms` accepts the same forms.
 - `--scenario SPOT_BPS[,VOL_BPS[,DAYS]]` (repeatable) reprices the chain with
   the underlying shifted, every implied vol scaled and the valuation rolled
   forward, reporting per-contract price and P&L plus the chain total.
@@ -48,6 +51,12 @@ unit, then sums them size-weighted per underlying in `net`.
   underlying position delta and reports the buy or sell that neutralizes it.
   All contracts must share one underlying.
 - `--rate N` is a continuously compounded annual rate (default 0).
+
+The `surface` section groups priced contracts per expiry: the ATM strike and
+its averaged IV, every strike's call and put IV, the strikes nearest 25 delta
+on each wing and the resulting `skew_25d`. The `payoff` section evaluates the
+sized chain at expiry on a grid from zero to twice the underlying, with
+interpolated breakevens and the best and worst P&L on the grid.
 
 ## Positions
 
@@ -77,7 +86,12 @@ short: `entry * (1 + 1/leverage - mm)`) and the distance to it in bps.
 - `--venue-equity ID=AMOUNT` (repeatable) margins each exchange account on its
   own equity in `margin_accounts`; every venue holding a position must be
   funded.
-- `--stress BPS` (repeatable) re-runs the book at each uniform mark shock.
+- `--stress BPS` (repeatable) re-runs the book - and every margin account - at
+  each uniform mark shock.
+
+`portfolio.net_base` sums the signed size per `symbol`, which is the delta a
+hedge or limit check needs (unlike `net_exposure`, which is quote notional
+and mixes assets).
 
 ## Funding
 
@@ -89,7 +103,11 @@ The input is a saved `carry` report. Every observation with a usable funding
 rate is annualized (`value * 525600 / interval_minutes`) and ranked lowest to
 highest. `basket` pairs the lowest-paying venue (`long`, you receive funding)
 against the highest-paying one (`short`), reports the annualized `capture_bps`
-and, when both marks are present, the cross-venue `mark_spread_bps`.
+and, when both marks are present, the cross-venue `mark_spread_bps`. Each row
+keeps its mark, mark/index basis, next settlement time and, when the report is
+dated, the minutes to settlement. Add `--capital QUOTE` to size the pair
+delta-neutral: the basket then reports `base_size`, each leg's notional and
+the annual funding it earns (`annual_funding_quote`).
 
 ## P&L ledger
 
@@ -126,11 +144,12 @@ arb-check evidence stats capture.ndjson --json
 For a saved NDJSON archive this reports event counts and, per area:
 
 - `trades`: count and sides, duplicate IDs, base volume, quote notional,
-  VWAP, fill-size quantiles and the effective spread against the prevailing
-  mid (round-trip cost in bps).
-- `books`: count per venue, exchange-to-receive latency quantiles, crossed and
-  stale books, top-of-book spread, microprice distance from the mid, mean
-  top imbalance, and resting depth within 10, 25 and 50 bps.
+  VWAP, fill-size quantiles, the effective spread against the prevailing mid
+  (round-trip cost in bps) and the age of that mid at the trade.
+- `books`: count per venue, exchange-to-receive latency quantiles (global and
+  per venue), crossed and stale books, top-of-book spread, microprice distance
+  from the mid, mean top imbalance, resting depth within 10, 25 and 50 bps,
+  and sequence gaps, repeats or reordering across the capture stream.
 - `volatility`: per venue and market mid volatility in bps and return-sign
   persistence.
 
