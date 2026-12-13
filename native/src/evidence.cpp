@@ -1463,7 +1463,7 @@ Json statistics(Source &source, const std::filesystem::path &path,
         bool has_last = false, last_up = false;
     };
     std::map<string, MidTrack> mids;
-    Measure gross, net, durations, transit, skew, spread, microprice;
+    Measure gross, net, durations, transit, skew, spread, microprice, effective, trade_size;
     struct Depth {
         mpq_class bid_base = 0, ask_base = 0, bid_quote = 0, ask_quote = 0;
     };
@@ -1548,10 +1548,24 @@ Json statistics(Source &source, const std::filesystem::path &path,
             else if (side == "sell")
                 ++sells;
             const auto amount = measure(record, "amount"), price = measure(record, "price");
-            if (amount)
+            if (amount) {
                 volume += *amount;
+                trade_size.add(*amount);
+            }
             if (amount && price)
                 notional += *amount * *price;
+            // Effective spread: how far the fill price sits from the prevailing
+            // mid, doubled to express it as a round-trip cost in bps.
+            string market = string(word(record, "product"));
+            if (market.empty())
+                market = string(word(record, "native_market_id"));
+            const auto book = mids.find(string(word(record, "venue")) + " " + market);
+            if (price && book != mids.end() && book->second.has_last && book->second.last > 0) {
+                mpq_class deviation = *price - book->second.last;
+                if (deviation < 0)
+                    deviation = -deviation;
+                effective.add(2 * deviation / book->second.last * 10000);
+            }
         } else if (event == "book") {
             ++books;
             if (record.contains("venue") && record.at("venue").is_string())
@@ -1671,7 +1685,9 @@ Json statistics(Source &source, const std::filesystem::path &path,
                            {"snapshot_skew_ms", skew.report(quantiles)}, {"max_gross_bps", std::move(maximum_evidence)}}},
         {"trades", {{"count", trades}, {"buy", buys}, {"sell", sells}, {"duplicate_ids", duplicate_trades},
                     {"base_volume", decimal_text(volume)}, {"quote_notional", decimal_text(notional)},
-                    {"vwap", volume > 0 ? Json(decimal_text(notional / volume)) : Json(nullptr)}}},
+                    {"vwap", volume > 0 ? Json(decimal_text(notional / volume)) : Json(nullptr)},
+                    {"effective_spread_bps", effective.report(quantiles)},
+                    {"size", trade_size.report(quantiles)}}},
         {"books", {{"count", books}, {"venues", std::move(venue_counts)},
                    {"exchange_to_receive_ms", transit.report(quantiles)}, {"missing_exchange_time", missing_exchange},
                    {"crossed_books", crossed}, {"spread_bps", spread.report(quantiles)},
