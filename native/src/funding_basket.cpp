@@ -11,6 +11,8 @@ Json funding_basket(const Json &document) {
         !document.at("observations").is_array())
         throw std::invalid_argument("funding basket needs an observations array");
     std::vector<std::pair<mpq_class, Json>> ranked;
+    const bool dated = document.contains("as_of_ms") && document.at("as_of_ms").is_number_integer();
+    const mpq_class as_of(static_cast<unsigned long>(dated ? document.at("as_of_ms").get<long long>() : 0));
     for (const auto &observation : document.at("observations")) {
         if (!observation.is_object())
             continue;
@@ -38,8 +40,14 @@ Json funding_basket(const Json &document) {
                     {"market", observation.value("market", Json(nullptr))},
                     {"interval_minutes", chosen->at("interval_minutes")},
                     {"annualized_bps", decimal_text(annualized * 10000)}};
-        if (chosen->contains("effective_ms"))
+        if (chosen->contains("effective_ms")) {
             row["next_settlement_ms"] = chosen->at("effective_ms");
+            if (dated && chosen->at("effective_ms").is_number_integer()) {
+                const mpq_class settlement(
+                    static_cast<unsigned long>(chosen->at("effective_ms").get<long long>()));
+                row["minutes_to_settlement"] = decimal_text((settlement - as_of) / 60000);
+            }
+        }
         if (observation.contains("mark") && observation.at("mark").is_object() &&
             observation.at("mark").contains("price"))
             row["mark"] = decimal_text(parse_decimal(scalar(observation.at("mark").at("price"))));
