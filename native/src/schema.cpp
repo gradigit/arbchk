@@ -104,6 +104,9 @@ Json output_schema(const string &name, bool list) {
         {"options",
          object("arb-check options", Json::array({"schema_version", "as_of_ms", "rate", "contracts"}),
                 std::move(options_properties))},
+        {"funding",
+         object("arb-check funding", Json::array({"schema_version", "venues", "basket"}),
+                std::move(funding_properties))},
     };
     if (list) {
         Json names = Json::array();
