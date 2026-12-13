@@ -1464,6 +1464,10 @@ Json statistics(Source &source, const std::filesystem::path &path,
     };
     std::map<string, MidTrack> mids;
     Measure gross, net, durations, transit, skew, spread, microprice;
+    struct Depth {
+        mpq_class bid_base = 0, ask_base = 0, bid_quote = 0, ask_quote = 0;
+    };
+    std::map<int, Depth> depth;
     mpq_class imbalance_sum = 0;
     std::size_t imbalance_count = 0;
     std::size_t opened = 0, updated = 0, closed = 0, positive = 0;
@@ -1567,6 +1571,35 @@ Json statistics(Source &source, const std::filesystem::path &path,
                     const mpq_class mid = (bid_price + ask_price) / 2;
                     if (bid_price > 0 && ask_price > 0 && mid > 0) {
                         spread.add((ask_price - bid_price) / mid * 10000);
+                        for (const int threshold : {10, 25, 50}) {
+                            auto &bucket = depth[threshold];
+                            for (const auto &level : bids) {
+                                if (!level.is_array() || level.size() < 2)
+                                    continue;
+                                const mpq_class price = parse_decimal(scalar(level.at(0)));
+                                const mpq_class qty = parse_decimal(scalar(level.at(1)));
+                                if (price <= 0 || qty <= 0)
+                                    continue;
+                                const mpq_class distance = (mid - price) / mid * 10000;
+                                if (distance > threshold)
+                                    continue;
+                                bucket.bid_base += qty;
+                                bucket.bid_quote += qty * price;
+                            }
+                            for (const auto &level : asks) {
+                                if (!level.is_array() || level.size() < 2)
+                                    continue;
+                                const mpq_class price = parse_decimal(scalar(level.at(0)));
+                                const mpq_class qty = parse_decimal(scalar(level.at(1)));
+                                if (price <= 0 || qty <= 0)
+                                    continue;
+                                const mpq_class distance = (price - mid) / mid * 10000;
+                                if (distance > threshold)
+                                    continue;
+                                bucket.ask_base += qty;
+                                bucket.ask_quote += qty * price;
+                            }
+                        }
                         if (bids.front().size() > 1 && asks.front().size() > 1) {
                             const mpq_class bid_qty = parse_decimal(scalar(bids.front().at(1)));
                             const mpq_class ask_qty = parse_decimal(scalar(asks.front().at(1)));
@@ -1620,6 +1653,12 @@ Json statistics(Source &source, const std::filesystem::path &path,
              track.signs ? Json(std::to_string(static_cast<double>(track.same_sign) / track.signs))
                          : Json(nullptr)}};
     }
+    Json depth_out = Json::object();
+    for (const auto &[threshold, bucket] : depth) {
+        depth_out[std::to_string(threshold)] = {
+            {"bid_base", decimal_text(bucket.bid_base)}, {"ask_base", decimal_text(bucket.ask_base)},
+            {"bid_quote", decimal_text(bucket.bid_quote)}, {"ask_quote", decimal_text(bucket.ask_quote)}};
+    }
     return {
         {"schema_version", 1}, {"source", path.string()}, {"format", "ndjson"},
         {"scope", {{"lines", lines}, {"records", records}, {"malformed", malformed}, {"oversized", oversized},
@@ -1631,13 +1670,15 @@ Json statistics(Source &source, const std::filesystem::path &path,
                            {"fee_adjusted_quote", net.report(quantiles)}, {"open_to_close_ms", durations.report(quantiles)},
                            {"snapshot_skew_ms", skew.report(quantiles)}, {"max_gross_bps", std::move(maximum_evidence)}}},
         {"trades", {{"count", trades}, {"buy", buys}, {"sell", sells}, {"duplicate_ids", duplicate_trades},
-                    {"base_volume", decimal_text(volume)}, {"quote_notional", decimal_text(notional)}}},
+                    {"base_volume", decimal_text(volume)}, {"quote_notional", decimal_text(notional)},
+                    {"vwap", volume > 0 ? Json(decimal_text(notional / volume)) : Json(nullptr)}}},
         {"books", {{"count", books}, {"venues", std::move(venue_counts)},
                    {"exchange_to_receive_ms", transit.report(quantiles)}, {"missing_exchange_time", missing_exchange},
                    {"crossed_books", crossed}, {"spread_bps", spread.report(quantiles)},
                    {"microprice_vs_mid_bps", microprice.report(quantiles)},
                    {"top_imbalance", imbalance_count ? Json(decimal_text(imbalance_sum / imbalance_count))
-                                                     : Json(nullptr)}}},
+                                                     : Json(nullptr)},
+                   {"depth_bps", std::move(depth_out)}}},
         {"volatility", {{"venues", std::move(volatility)}}},
     };
 }
