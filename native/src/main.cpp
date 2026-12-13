@@ -54,6 +54,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
                            [--start N] [--max-rows N] [--max-bytes N]
   arb-check evidence stats FILE [--max-bytes N] [--json]
   arb-check evidence walk FILE --venue ID --market NAME [--side buy|sell] [--size DECIMAL] [--fee-bps DECIMAL]
+  arb-check evidence book FILE --venue ID --market NAME [--levels N]
   arb-check gaps [--asset ASSET] [--limit N] [--state-dir DIR] [--json]
   arb-check schema [NAME] [--list]
   arb-check fees [--volume N] [--fee-profile FILE] [--fee-group ID=GROUP] [--venue ID] [--json]
