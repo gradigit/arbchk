@@ -66,6 +66,7 @@ Json output_schema(const string &name, bool list) {
         {"as_of_ms", integer},
         {"rate", text},
         {"net", object_type},
+        {"scenarios", array_type},
         {"contracts",
          {{"type", "array"},
           {"items",

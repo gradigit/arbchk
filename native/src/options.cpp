@@ -54,7 +54,8 @@ std::optional<double> implied_vol(double target, bool call, double spot, double 
 }
 } // namespace
 
-Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, double rate) {
+Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, double rate,
+                     const std::vector<OptionScenario> &scenarios) {
     if (as_of_ms <= 0 || !(rate >= 0 && rate < 1))
         throw std::invalid_argument("invalid options valuation time or rate");
     struct Net {
@@ -62,8 +63,11 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
         std::size_t contracts = 0, unpriced = 0;
     };
     std::map<string, Net> nets;
+    std::vector<std::optional<double>> ivs(quotes.size());
+    std::vector<double> times(quotes.size());
     Json rows = Json::array();
-    for (const auto &quote : quotes) {
+    for (std::size_t index = 0; index < quotes.size(); ++index) {
+        const auto &quote = quotes[index];
         if (quote.type != "call" && quote.type != "put")
             throw std::invalid_argument("option type must be call or put");
         if (!(quote.underlying > 0) || !(quote.strike > 0) || !(quote.mark > 0))
@@ -76,6 +80,8 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
         const double years = static_cast<double>(quote.expiry_ms - as_of_ms) / year_ms;
         const double sqrt_t = std::sqrt(years);
         const auto iv = implied_vol(quote.mark, call, quote.underlying, quote.strike, rate, years);
+        ivs[index] = iv;
+        times[index] = years;
         Json row = {{"contract", quote.contract}, {"type", quote.type}, {"strike", number_text(quote.strike)},
                     {"expiry_ms", quote.expiry_ms}, {"mark", number_text(quote.mark)},
                     {"size", number_text(quote.size)},
@@ -115,8 +121,47 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
                            {"vega", priced ? Json(number_text(group.vega)) : Json(nullptr)},
                            {"theta", priced ? Json(number_text(group.theta)) : Json(nullptr)}};
     }
-    return {{"schema_version", 1}, {"as_of_ms", as_of_ms}, {"rate", number_text(rate)},
-            {"contracts", std::move(rows)}, {"net", std::move(net)}};
+    Json report = {{"schema_version", 1}, {"as_of_ms", as_of_ms}, {"rate", number_text(rate)},
+                   {"contracts", std::move(rows)}, {"net", std::move(net)}};
+    if (!scenarios.empty()) {
+        Json results = Json::array();
+        for (const auto &scenario : scenarios) {
+            if (scenario.spot_bps <= -10000 || scenario.vol_bps <= -10000 || scenario.days < 0)
+                throw std::invalid_argument("invalid option scenario");
+            const double spot_factor = 1 + scenario.spot_bps / 10000.0;
+            const double vol_factor = 1 + scenario.vol_bps / 10000.0;
+            const double roll = scenario.days / 365.0;
+            double pnl_total = 0;
+            std::size_t unpriced = 0;
+            Json contracts = Json::array();
+            for (std::size_t index = 0; index < quotes.size(); ++index) {
+                const auto &quote = quotes[index];
+                const bool call = quote.type == "call";
+                const double spot = quote.underlying * spot_factor;
+                const double years = times[index] - roll;
+                if (!ivs[index]) {
+                    ++unpriced;
+                    contracts.push_back({{"contract", quote.contract}, {"price", nullptr}, {"pnl", nullptr}});
+                    continue;
+                }
+                const double vol = *ivs[index] * vol_factor;
+                double repriced = 0;
+                if (years <= 0)
+                    repriced = call ? std::max(spot - quote.strike, 0.0) : std::max(quote.strike - spot, 0.0);
+                else
+                    repriced = price(call, spot, quote.strike, rate, vol, years);
+                const double pnl = quote.size * (repriced - quote.mark);
+                pnl_total += pnl;
+                contracts.push_back({{"contract", quote.contract}, {"price", number_text(repriced)},
+                                     {"pnl", number_text(pnl)}});
+            }
+            results.push_back({{"spot_bps", scenario.spot_bps}, {"vol_bps", scenario.vol_bps},
+                               {"days", scenario.days}, {"pnl", number_text(pnl_total)},
+                               {"unpriced", unpriced}, {"contracts", std::move(contracts)}});
+        }
+        report["scenarios"] = std::move(results);
+    }
+    return report;
 }
 
 } // namespace arb
