@@ -1458,14 +1458,15 @@ Json statistics(Source &source, const std::filesystem::path &path,
     std::map<string, std::size_t> events, venues;
     struct MidTrack {
         mpq_class last;
+        mpq_class last_received;
         mpq_class sum_squared;
         std::size_t updates = 0, returns = 0, signs = 0, same_sign = 0;
-        bool has_last = false, last_up = false;
+        bool has_last = false, last_up = false, has_received = false;
     };
     std::map<string, MidTrack> mids;
     std::optional<std::int64_t> last_sequence;
     std::size_t sequence_gaps = 0, sequence_out_of_order = 0, sequence_duplicates = 0;
-    Measure gross, net, durations, transit, skew, spread, microprice, effective, trade_size;
+    Measure gross, net, durations, transit, skew, spread, microprice, effective, trade_size, mid_age;
     struct Depth {
         mpq_class bid_base = 0, ask_base = 0, bid_quote = 0, ask_quote = 0;
     };
@@ -1576,6 +1577,9 @@ Json statistics(Source &source, const std::filesystem::path &path,
             if (market.empty())
                 market = string(word(record, "native_market_id"));
             const auto book = mids.find(string(word(record, "venue")) + " " + market);
+            const auto traded = measure(record, "time_ms");
+            if (book != mids.end() && book->second.has_received && traded && *traded >= book->second.last_received)
+                mid_age.add(*traded - book->second.last_received);
             if (price && book != mids.end() && book->second.has_last && book->second.last > 0) {
                 mpq_class deviation = *price - book->second.last;
                 if (deviation < 0)
@@ -1662,6 +1666,11 @@ Json statistics(Source &source, const std::filesystem::path &path,
                     }
                     track.last = mid;
                     track.has_last = true;
+                    const auto received = measure(record, "received_ms");
+                    if (received) {
+                        track.last_received = *received;
+                        track.has_received = true;
+                    }
                 }
             } catch (const std::exception &) {
             }
@@ -1703,6 +1712,7 @@ Json statistics(Source &source, const std::filesystem::path &path,
                     {"base_volume", decimal_text(volume)}, {"quote_notional", decimal_text(notional)},
                     {"vwap", volume > 0 ? Json(decimal_text(notional / volume)) : Json(nullptr)},
                     {"effective_spread_bps", effective.report(quantiles)},
+                    {"mid_age_ms", mid_age.report(quantiles)},
                     {"size", trade_size.report(quantiles)}}},
         {"books", {{"count", books}, {"venues", std::move(venue_counts)},
                    {"exchange_to_receive_ms", transit.report(quantiles)}, {"missing_exchange_time", missing_exchange},
