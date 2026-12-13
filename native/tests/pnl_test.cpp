@@ -68,6 +68,14 @@ void test_pnl() {
     }
     require(fee_asset_rejected, "a third-asset fee was accepted");
 
+    // Realized P&L peaked at 20, gave back 20 on the short cover, so the
+    // max drawdown is 20 even though the final realized P&L is zero.
+    const auto drawdown = pnl_ledger(Json::array({fill("buy", "1", "100"), fill("sell", "1", "120"),
+                                                 fill("sell", "1", "110"), fill("buy", "1", "130")}),
+                                    "fifo").at("ledger").at(0);
+    require(drawdown.at("realized_pnl") == "0" && drawdown.at("max_drawdown") == "20",
+            "realized drawdown changed");
+
     // Same asset in a different quote is a separate ledger row.
     const auto split = pnl_ledger(
         Json::array({fill("buy", "1", "100"), Json{{"asset", "BTC"}, {"quote", "USD"}, {"side", "sell"},
