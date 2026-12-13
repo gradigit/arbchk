@@ -22,4 +22,9 @@ struct OptionScenario {
 // per underlying. Scenarios reprice the chain and report P&L per contract.
 Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, double rate = 0.0,
                      const std::vector<OptionScenario> &scenarios = {});
+
+// Net delta of a chain against an existing underlying position (in underlying
+// units) and the trade that neutralizes it. All quotes must share one underlying.
+Json hedge_delta(const std::vector<OptionQuote> &quotes, Millis as_of_ms, double rate,
+                 double position_delta);
 } // namespace arb
