@@ -1463,6 +1463,8 @@ Json statistics(Source &source, const std::filesystem::path &path,
         bool has_last = false, last_up = false;
     };
     std::map<string, MidTrack> mids;
+    std::map<string, std::int64_t> last_sequence;
+    std::size_t sequence_gaps = 0, sequence_out_of_order = 0;
     Measure gross, net, durations, transit, skew, spread, microprice, effective, trade_size;
     struct Depth {
         mpq_class bid_base = 0, ask_base = 0, bid_quote = 0, ask_quote = 0;
@@ -1577,6 +1579,18 @@ Json statistics(Source &source, const std::filesystem::path &path,
                 ++missing_exchange;
             if (crossed_book(record))
                 ++crossed;
+            if (record.contains("seq") && record.at("seq").is_number_integer()) {
+                const std::int64_t seq = record.at("seq").get<std::int64_t>();
+                const string feed = string(word(record, "venue")) + " " + string(word(record, "product"));
+                const auto previous = last_sequence.find(feed);
+                if (previous != last_sequence.end()) {
+                    if (seq <= previous->second)
+                        ++sequence_out_of_order;
+                    else if (seq > previous->second + 1)
+                        ++sequence_gaps;
+                }
+                last_sequence[feed] = seq;
+            }
             try {
                 const auto &bids = field(record, "bids"), &asks = field(record, "asks");
                 if (bids.is_array() && asks.is_array() && !bids.empty() && !asks.empty()) {
@@ -1690,7 +1704,9 @@ Json statistics(Source &source, const std::filesystem::path &path,
                     {"size", trade_size.report(quantiles)}}},
         {"books", {{"count", books}, {"venues", std::move(venue_counts)},
                    {"exchange_to_receive_ms", transit.report(quantiles)}, {"missing_exchange_time", missing_exchange},
-                   {"crossed_books", crossed}, {"spread_bps", spread.report(quantiles)},
+                   {"crossed_books", crossed}, {"sequence_gaps", sequence_gaps},
+                   {"sequence_out_of_order", sequence_out_of_order},
+                   {"spread_bps", spread.report(quantiles)},
                    {"microprice_vs_mid_bps", microprice.report(quantiles)},
                    {"top_imbalance", imbalance_count ? Json(decimal_text(imbalance_sum / imbalance_count))
                                                      : Json(nullptr)},
