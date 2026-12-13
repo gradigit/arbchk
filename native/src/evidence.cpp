@@ -1464,6 +1464,8 @@ Json statistics(Source &source, const std::filesystem::path &path,
         bool has_last = false, last_up = false, has_received = false;
     };
     std::map<string, MidTrack> mids;
+    std::optional<std::int64_t> last_sequence;
+    std::size_t sequence_gaps = 0, sequence_out_of_order = 0, sequence_duplicates = 0;
     Measure gross, net, durations, transit, skew, spread, microprice, effective, trade_size, mid_age;
     std::map<string, Measure> venue_transit;
     struct Depth {
@@ -1501,6 +1503,20 @@ Json statistics(Source &source, const std::filesystem::path &path,
             continue;
         }
         ++records;
+        if (record.contains("seq") && record.at("seq").is_number_integer()) {
+            const std::int64_t seq = record.at("seq").get<std::int64_t>();
+            if (!last_sequence)
+                last_sequence = seq;
+            else if (seq < *last_sequence)
+                ++sequence_out_of_order;
+            else if (seq == *last_sequence)
+                ++sequence_duplicates;
+            else {
+                if (seq > *last_sequence + 1)
+                    ++sequence_gaps;
+                last_sequence = seq;
+            }
+        }
         const auto event = record.contains("event") && record.at("event").is_string()
                                ? record.at("event").get<string>()
                                : string{};
@@ -1709,7 +1725,10 @@ Json statistics(Source &source, const std::filesystem::path &path,
                    {"exchange_to_receive_ms", transit.report(quantiles)},
                    {"exchange_to_receive_by_venue", std::move(venue_transit_out)},
                    {"missing_exchange_time", missing_exchange},
-                   {"crossed_books", crossed}, {"spread_bps", spread.report(quantiles)},
+                   {"crossed_books", crossed}, {"sequence_gaps", sequence_gaps},
+                   {"sequence_out_of_order", sequence_out_of_order},
+                   {"sequence_duplicates", sequence_duplicates},
+                   {"spread_bps", spread.report(quantiles)},
                    {"microprice_vs_mid_bps", microprice.report(quantiles)},
                    {"top_imbalance", imbalance_count ? Json(decimal_text(imbalance_sum / imbalance_count))
                                                      : Json(nullptr)},
