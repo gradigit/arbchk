@@ -132,9 +132,15 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
         const auto iv = implied_vol(quote.mark, call, quote.underlying, quote.strike, rate, years);
         ivs[index] = iv;
         times[index] = years;
+        const double intrinsic = call ? std::max(quote.underlying - quote.strike, 0.0)
+                                      : std::max(quote.strike - quote.underlying, 0.0);
+        const double breakeven = call ? quote.strike + quote.mark : quote.strike - quote.mark;
         Json row = {{"contract", quote.contract}, {"type", quote.type}, {"strike", number_text(quote.strike)},
                     {"expiry_ms", quote.expiry_ms}, {"mark", number_text(quote.mark)},
                     {"size", number_text(quote.size)},
+                    {"intrinsic", number_text(intrinsic)},
+                    {"time_value", number_text(quote.mark - intrinsic)},
+                    {"breakeven", number_text(breakeven)},
                     {"time_to_expiry_years", number_text(years)},
                     {"implied_vol", iv ? Json(number_text(*iv)) : Json(nullptr)}};
         auto &net = nets[number_text(quote.underlying)];

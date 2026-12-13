@@ -32,6 +32,10 @@ void test_options() {
     // Put-call parity: with r=0 and S=K both sides price the same and share the IV.
     require(call.at("implied_vol") == put.at("implied_vol"), "put-call parity changed");
     require(close(put.at("delta"), 0.539827837277029 - 1, 1e-8), "put delta changed");
+    require(call.at("intrinsic") == "0" && call.at("time_value") == "7.965567455" &&
+                call.at("breakeven") == "107.9655675",
+            "call payoff fields changed");
+    require(put.at("breakeven") == "92.03443254", "put breakeven changed");
     // Net greeks weight each contract by its size: two calls plus one put.
     const auto &net = report.at("net").at("100");
     require(net.at("contracts") == 2 && net.at("unpriced") == 0, "net contract count changed");
@@ -125,6 +129,8 @@ void test_options() {
     const auto flat = analyze_options(intrinsic, as_of).at("contracts").at(0);
     require(flat.at("implied_vol").is_null() && flat.at("delta").is_null(),
             "an intrinsic-only price produced greeks");
+    require(flat.at("intrinsic") == "50" && flat.at("time_value") == "0" && flat.at("breakeven") == "100",
+            "intrinsic-only payoff fields changed");
     for (const auto &bad : {OptionQuote{"X", "swap", 100, 100, 1, year}, OptionQuote{"X", "call", 0, 100, 1, year},
                             OptionQuote{"X", "call", 100, 100, 1, as_of},
                             OptionQuote{"X", "call", 100, 100, 1, year, 0}}) {
