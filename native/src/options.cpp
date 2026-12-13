@@ -1,5 +1,6 @@
 #include "arb/options.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <map>
 #include <sstream>
@@ -121,8 +122,39 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
                            {"vega", priced ? Json(number_text(group.vega)) : Json(nullptr)},
                            {"theta", priced ? Json(number_text(group.theta)) : Json(nullptr)}};
     }
+    // Expiry payoff on a grid from zero to twice the underlying: the P&L if
+    // every contract is held to expiry, its breakevens and grid extremes.
+    const double payoff_underlying = quotes.front().underlying;
+    Json points = Json::array();
+    std::vector<double> profits;
+    for (int step = 0; step <= 20; ++step) {
+        const double spot = payoff_underlying * step / 10.0;
+        double pnl = 0;
+        for (const auto &quote : quotes) {
+            const double intrinsic = quote.type == "call" ? std::max(spot - quote.strike, 0.0)
+                                                          : std::max(quote.strike - spot, 0.0);
+            pnl += quote.size * (intrinsic - quote.mark);
+        }
+        points.push_back(Json{{"spot", number_text(spot)}, {"pnl", number_text(pnl)}});
+        profits.push_back(pnl);
+    }
+    Json breakevens = Json::array();
+    for (std::size_t index = 1; index < profits.size(); ++index) {
+        if ((profits[index - 1] < 0) == (profits[index] < 0))
+            continue;
+        const double left = payoff_underlying * (index - 1) / 10.0;
+        const double right = payoff_underlying * index / 10.0;
+        const double share = profits[index - 1] / (profits[index - 1] - profits[index]);
+        breakevens.push_back(number_text(left + share * (right - left)));
+    }
+    Json payoff = {{"underlying", number_text(payoff_underlying)},
+                   {"grid_step_bps", 1000},
+                   {"max_profit", number_text(*std::max_element(profits.begin(), profits.end()))},
+                   {"max_loss", number_text(*std::min_element(profits.begin(), profits.end()))},
+                   {"breakevens", std::move(breakevens)},
+                   {"points", std::move(points)}};
     Json report = {{"schema_version", 1}, {"as_of_ms", as_of_ms}, {"rate", number_text(rate)},
-                   {"contracts", std::move(rows)}, {"net", std::move(net)}};
+                   {"contracts", std::move(rows)}, {"net", std::move(net)}, {"payoff", std::move(payoff)}};
     if (!scenarios.empty()) {
         Json results = Json::array();
         for (const auto &scenario : scenarios) {

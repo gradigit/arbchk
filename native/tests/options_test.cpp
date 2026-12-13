@@ -62,6 +62,15 @@ void test_options() {
     const std::vector<OptionQuote> short_dated{{"1H", "call", 100, 130, 0.01, hour}};
     const auto wide = analyze_options(short_dated, as_of).at("contracts").at(0);
     require(close(wide.at("implied_vol"), 8.949858, 0.01), "the implied vol bracket capped at 500%");
+    // Expiry payoff of the straddle: symmetric V with two breakevens.
+    const auto &payoff = report.at("payoff");
+    require(payoff.at("points").size() == 21 && payoff.at("breakevens").size() == 2,
+            "payoff grid changed");
+    require(close(payoff.at("max_profit"), 176.10329763378257, 1e-6), "max profit changed");
+    require(close(payoff.at("max_loss"), -23.89670236621741, 1e-6), "max loss changed");
+    require(close(payoff.at("breakevens").at(0), 76.10329763378259, 1e-6) &&
+                close(payoff.at("breakevens").at(1), 111.94835118310871, 1e-6),
+            "breakevens changed");
     // A price at intrinsic value has no implied vol, so no greeks.
     const std::vector<OptionQuote> intrinsic{{"ITM", "call", 100, 50, 50, year}};
     const auto flat = analyze_options(intrinsic, as_of).at("contracts").at(0);
