@@ -1,5 +1,10 @@
 #include "arb/pnl.hpp"
 
+#include "arb/pricing.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <random>
 #include <stdexcept>
 
 namespace {
@@ -88,4 +93,44 @@ void test_pnl() {
         method_rejected = true;
     }
     require(method_rejected, "an unknown matching method was accepted");
+
+    // Inventory identity over a deterministic random ledger: matching must
+    // only redistribute cost, never create or destroy P&L.
+    std::vector<Json> random_fills;
+    std::mt19937 generator(12345);
+    for (int i = 0; i < 300; ++i) {
+        const bool buying = generator() % 2 == 0;
+        random_fills.push_back(Json{{"asset", "BTC"},
+                                    {"quote", "USDT"},
+                                    {"side", buying ? "buy" : "sell"},
+                                    {"amount", std::to_string(1 + generator() % 10)},
+                                    {"price", std::to_string(1 + generator() % 1000)}});
+    }
+    for (const char *method : {"fifo", "average"}) {
+        const auto row = pnl_ledger(random_fills, method).at("ledger").at(0);
+        mpq_class bought_units = 0, sold_units = 0, bought_cost = 0, sold_cost = 0;
+        for (const auto &fill : random_fills) {
+            const mpq_class amount = parse_decimal(fill.at("amount").get<string>());
+            const mpq_class cost = amount * parse_decimal(fill.at("price").get<string>());
+            if (fill.at("side") == "buy") {
+                bought_units += amount;
+                bought_cost += cost;
+            } else {
+                sold_units += amount;
+                sold_cost += cost;
+            }
+        }
+        const mpq_class open_amount = parse_decimal(row.at("open_amount").get<string>());
+        const mpq_class open_cost = parse_decimal(row.at("open_cost").get<string>());
+        const mpq_class realized = parse_decimal(row.at("realized_pnl").get<string>());
+        const mpq_class expected_amount = bought_units - sold_units;
+        const mpq_class expected_realized = sold_cost - bought_cost + open_cost;
+        if (!(open_amount == expected_amount))
+            throw std::runtime_error("open " + decimal_text(open_amount) + " != " + decimal_text(expected_amount));
+        // Average-cost basis is a repeating rational, so the 24-digit text
+        // round-trip loses the last digit; compare with a relative tolerance.
+        const double realized_value = realized.get_d(), expected_value = expected_realized.get_d();
+        if (std::abs(realized_value - expected_value) > 1e-15 * std::max(1.0, std::abs(expected_value)))
+            throw std::runtime_error("realized " + decimal_text(realized) + " != " + decimal_text(expected_realized));
+    }
 }
