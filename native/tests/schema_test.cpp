@@ -12,7 +12,7 @@ void require(bool condition, const char *reason) {
 
 void test_schema() {
     const auto names = output_schema("", true);
-    require(names.is_array() && names.size() == 13, "schema list changed");
+    require(names.is_array() && names.size() == 15, "schema list changed");
     const auto venues = output_schema("venues", false);
     require(venues.at("$schema") == "https://json-schema.org/draft/2020-12/schema" &&
                 venues.at("type") == "object" && venues.at("properties").contains("venues"),
@@ -26,7 +26,9 @@ void test_schema() {
             "evidence walk schema changed");
     require(output_schema("fees", false).at("properties").at("venues").at("type") == "object" &&
                 output_schema("gaps", false).at("properties").contains("runs") &&
-                output_schema("accounts", false).at("properties").contains("account_limits"),
+                output_schema("accounts", false).at("properties").contains("account_limits") &&
+                output_schema("evidence-detail", false).at("properties").at("evidence").at("type") == "object" &&
+                output_schema("keys", false).at("properties").at("venues").at("type") == "object",
             "offline schemas changed");
     const auto positions = output_schema("positions", false);
     require(positions.at("properties").contains("portfolio"), "positions schema changed");
