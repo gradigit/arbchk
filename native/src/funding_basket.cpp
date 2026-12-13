@@ -6,7 +6,7 @@
 
 namespace arb {
 
-Json funding_basket(const Json &document) {
+Json funding_basket(const Json &document, const std::optional<mpq_class> &capital) {
     if (!document.is_object() || !document.contains("observations") ||
         !document.at("observations").is_array())
         throw std::invalid_argument("funding basket needs an observations array");
@@ -74,6 +74,22 @@ Json funding_basket(const Json &document) {
             const mpq_class rich_mark = parse_decimal(rich.at("mark").get<string>());
             if (cheap_mark > 0)
                 basket["mark_spread_bps"] = decimal_text((rich_mark - cheap_mark) / cheap_mark * 10000);
+            if (capital && cheap_mark > 0 && rich_mark > 0) {
+                // Equal base on both legs keeps the pair delta-neutral; the
+                // capital splits over the two notionals.
+                const mpq_class base = *capital / (cheap_mark + rich_mark);
+                const mpq_class cheap_notional = base * cheap_mark;
+                const mpq_class rich_notional = base * rich_mark;
+                // A long receives when funding is negative; a short receives
+                // when it is positive.
+                const mpq_class annual = -ranked.front().first * cheap_notional +
+                                         ranked.back().first * rich_notional;
+                basket["capital"] = decimal_text(*capital);
+                basket["base_size"] = decimal_text(base);
+                basket["long_notional"] = decimal_text(cheap_notional);
+                basket["short_notional"] = decimal_text(rich_notional);
+                basket["annual_funding_quote"] = decimal_text(annual);
+            }
         }
     }
     return {{"schema_version", 1}, {"asset", document.value("asset", Json(nullptr))},
