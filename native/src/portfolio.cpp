@@ -1,5 +1,7 @@
 #include "arb/portfolio.hpp"
 
+#include <set>
+
 namespace arb {
 namespace {
 mpq_class positive(const Json &entry, const char *key) {
@@ -14,6 +16,7 @@ mpq_class positive(const Json &entry, const char *key) {
 struct Position {
     bool long_side{};
     Json venue, symbol;
+    string venue_id;
     string side;
     mpq_class size, entry, mark, leverage, maintenance_fraction;
 };
@@ -33,6 +36,8 @@ std::vector<Position> parse_positions(const Json &input) {
         position.long_side = entry.at("side") == "long";
         position.side = entry.at("side").get<string>();
         position.venue = entry.value("venue", Json(nullptr));
+        if (position.venue.is_string())
+            position.venue_id = position.venue.get<string>();
         position.symbol = entry.value("symbol", Json(nullptr));
         position.size = positive(entry, "size");
         position.mark = positive(entry, "mark");
@@ -120,16 +125,26 @@ void add_margin(Json &report, const Aggregate &aggregate, const std::optional<mp
     report["margin_balance"] = decimal_text(margin_balance);
     report["available_margin"] = decimal_text(margin_balance - aggregate.initial_margin);
     report["maintenance_buffer"] = decimal_text(margin_balance - aggregate.maintenance_margin);
-    report["liquidatable"] = margin_balance <= aggregate.maintenance_margin;
+    report["liquidatable"] =
+        margin_balance < 0 || (aggregate.maintenance_margin > 0 && margin_balance <= aggregate.maintenance_margin);
     if (margin_balance > 0)
         report["margin_ratio"] = decimal_text(aggregate.maintenance_margin / margin_balance);
     else
         report["margin_ratio"] = nullptr;
+    // Solve for the uniform mark shock f where margin balance meets maintenance:
+    // equity + U0 + f*D = M0*(1+f), so f = (M0 - equity - U0) / (D - M0).
+    const mpq_class denominator = aggregate.net_exposure - aggregate.maintenance_margin;
+    if (denominator != 0)
+        report["liquidation_shock_bps"] = decimal_text(
+            (aggregate.maintenance_margin - *equity - aggregate.unrealized) / denominator * 10000);
+    else
+        report["liquidation_shock_bps"] = nullptr;
 }
 } // namespace
 
 Json assess_portfolio(const Json &positions, const std::optional<mpq_class> &equity,
-                      const std::vector<int> &stress) {
+                      const std::vector<int> &stress,
+                      const std::map<string, mpq_class> &venue_equity) {
     if (equity && *equity < 0)
         throw std::invalid_argument("equity must be nonnegative");
     const auto parsed = parse_positions(positions);
@@ -144,6 +159,30 @@ Json assess_portfolio(const Json &positions, const std::optional<mpq_class> &equ
             scenarios.push_back(std::move(scenario));
         }
         report["stress"] = std::move(scenarios);
+    }
+    if (!venue_equity.empty()) {
+        std::map<string, std::vector<Position>> by_venue;
+        for (const auto &position : parsed)
+            by_venue[position.venue_id].push_back(position);
+        std::set<string> names;
+        for (const auto &[venue, group] : by_venue)
+            names.insert(venue);
+        for (const auto &[venue, value] : venue_equity)
+            names.insert(venue);
+        Json accounts = Json::array();
+        for (const auto &venue : names) {
+            const auto held = by_venue.find(venue);
+            const auto funded = venue_equity.find(venue);
+            if (held != by_venue.end() && funded == venue_equity.end())
+                throw std::invalid_argument("missing venue equity for " +
+                                            (venue.empty() ? string("(no venue)") : venue));
+            Json row = {{"venue", venue.empty() ? Json(nullptr) : Json(venue)},
+                        {"positions", held == by_venue.end() ? 0 : held->second.size()}};
+            add_margin(row, held == by_venue.end() ? Aggregate{} : aggregate(held->second, 0),
+                       std::optional<mpq_class>(funded->second));
+            accounts.push_back(std::move(row));
+        }
+        report["margin_accounts"] = std::move(accounts);
     }
     return report;
 }
