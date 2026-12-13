@@ -102,6 +102,8 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
                      const std::vector<OptionScenario> &scenarios) {
     if (as_of_ms <= 0 || !(rate >= 0 && rate < 1))
         throw std::invalid_argument("invalid options valuation time or rate");
+    if (quotes.empty())
+        throw std::invalid_argument("options needs at least one contract");
     struct Net {
         double delta = 0, gamma = 0, vega = 0, theta = 0;
         std::size_t contracts = 0, unpriced = 0;
@@ -281,9 +283,13 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
                                                              : Json(nullptr)},
                                {"strikes", std::move(strike_rows)}});
     }
+    Json expiries = Json::array();
+    for (const auto &[expiry, strikes] : smiles)
+        expiries.push_back(expiry);
     Json report = {{"schema_version", 1},
                    {"as_of_ms", as_of_ms},
                    {"rate", number_text(rate)},
+                   {"expiries", std::move(expiries)},
                    {"contracts", std::move(rows)},
                    {"net", std::move(net)},
                    {"surface", std::move(surface)},
