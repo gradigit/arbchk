@@ -14,6 +14,7 @@ struct Group {
     mpq_class peak = 0, max_drawdown = 0;
     std::size_t funding_events = 0;
     std::size_t fills = 0;
+    Json matches = Json::array();
     // FIFO lots: positive amount is long, negative is short; price is the lot entry.
     std::deque<std::pair<mpq_class, mpq_class>> lots;
     // Average-cost state.
@@ -33,7 +34,7 @@ void require_fill(const Json &fill) {
 }
 
 void consume(std::deque<std::pair<mpq_class, mpq_class>> &lots, const mpq_class &remaining_in,
-             const mpq_class &price, const bool buying, mpq_class &realized, mpq_class &remaining) {
+             const mpq_class &price, const bool buying, Group &group, mpq_class &remaining) {
     remaining = remaining_in;
     while (remaining > 0 && !lots.empty() && (buying ? lots.front().first < 0 : lots.front().first > 0)) {
         const mpq_class lot_amount = lots.front().first;
@@ -41,10 +42,16 @@ void consume(std::deque<std::pair<mpq_class, mpq_class>> &lots, const mpq_class 
         mpq_class take = buying ? -lot_amount : lot_amount;
         if (take > remaining)
             take = remaining;
+        mpq_class matched;
         if (buying)
-            realized += (lot_price - price) * take;
+            matched = (lot_price - price) * take;
         else
-            realized += (price - lot_price) * take;
+            matched = (price - lot_price) * take;
+        group.realized += matched;
+        group.matches.push_back(Json{{"fill", group.fills},
+                                     {"lot_price", decimal_text(lot_price)},
+                                     {"amount", decimal_text(take)},
+                                     {"realized", decimal_text(matched)}});
         if (buying)
             lots.front().first += take;
         else
@@ -57,7 +64,7 @@ void consume(std::deque<std::pair<mpq_class, mpq_class>> &lots, const mpq_class 
 
 void apply_fifo(Group &group, const bool buying, const mpq_class &amount, const mpq_class &price) {
     mpq_class remaining;
-    consume(group.lots, amount, price, buying, group.realized, remaining);
+    consume(group.lots, amount, price, buying, group, remaining);
     group.closed += amount - remaining;
     if (remaining > 0) {
         if (buying)
@@ -73,7 +80,12 @@ void apply_average(Group &group, const bool buying, const mpq_class &amount, con
         mpq_class covered = -group.position;
         if (covered > remaining)
             covered = remaining;
-        group.realized += (group.average - price) * covered;
+        mpq_class matched = (group.average - price) * covered;
+        group.realized += matched;
+        group.matches.push_back(Json{{"fill", group.fills},
+                                     {"lot_price", decimal_text(group.average)},
+                                     {"amount", decimal_text(covered)},
+                                     {"realized", decimal_text(matched)}});
         group.position += covered;
         remaining -= covered;
         group.closed += covered;
@@ -83,7 +95,12 @@ void apply_average(Group &group, const bool buying, const mpq_class &amount, con
         mpq_class covered = group.position;
         if (covered > remaining)
             covered = remaining;
-        group.realized += (price - group.average) * covered;
+        mpq_class matched = (price - group.average) * covered;
+        group.realized += matched;
+        group.matches.push_back(Json{{"fill", group.fills},
+                                     {"lot_price", decimal_text(group.average)},
+                                     {"amount", decimal_text(covered)},
+                                     {"realized", decimal_text(matched)}});
         group.position -= covered;
         remaining -= covered;
         group.closed += covered;
@@ -104,7 +121,7 @@ void apply_average(Group &group, const bool buying, const mpq_class &amount, con
 }
 } // namespace
 
-Json pnl_ledger(const Json &document, const string &method, bool by_venue) {
+Json pnl_ledger(const Json &document, const string &method, bool by_venue, bool detail) {
     if (method != "fifo" && method != "average")
         throw std::invalid_argument("method must be fifo or average");
     const Json fills = document.is_object() && document.contains("fills") ? document.at("fills") : document;
@@ -191,6 +208,8 @@ Json pnl_ledger(const Json &document, const string &method, bool by_venue) {
                         {"open_cost", decimal_text(open_cost)},
                         {"average_entry",
                          open_amount != 0 ? Json(decimal_text(open_cost / open_amount)) : Json(nullptr)}});
+        if (detail)
+            rows.back()["matches"] = group.matches;
     }
     return {{"schema_version", 1}, {"method", method}, {"ledger", std::move(rows)}};
 }

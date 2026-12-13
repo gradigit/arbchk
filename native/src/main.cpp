@@ -151,7 +151,7 @@ using Values = std::map<string, std::vector<string>>;
 Values parse(int argc, char **argv, int begin, const std::set<string> &options) {
     const std::set<string> flags = {"--json", "--no-transfers", "--require-identity", "--korea-overseas",
                                     "--decision", "--positive-only", "--full-only", "--summary-only",
-                                    "--maker", "--list", "--by-venue"};
+                                    "--maker", "--list", "--by-venue", "--detail"};
     Values out;
     for (int i = begin; i < argc; i++) {
         const string key = argv[i];
@@ -750,11 +750,11 @@ int run(int argc, char **argv) {
         return 0;
     }
     if (cmd == "pnl") {
-        auto v = parse(argc, argv, 2, {"--input", "--method", "--by-venue", "--json"});
+        auto v = parse(argc, argv, 2, {"--input", "--method", "--by-venue", "--detail", "--json"});
         if (!v.contains("--input"))
             throw std::invalid_argument("pnl requires --input FILE");
         std::cout << pnl_ledger(read_config(value(v, "--input", "")), value(v, "--method", "fifo"),
-                                v.contains("--by-venue"))
+                                v.contains("--by-venue"), v.contains("--detail"))
                          .dump(v.contains("--json") ? -1 : 2)
                   << "\n";
         return 0;
