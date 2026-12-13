@@ -1,4 +1,5 @@
 #include "arb/evidence.hpp"
+#include "arb/fee_defaults.hpp"
 #include "arb/archive_parts.hpp"
 #include "arb/capacity.hpp"
 #include "arb/conversion.hpp"
@@ -54,7 +55,7 @@ struct Options {
     string budget, report_quote = "USD", asset, format = "csv", local_quote = "KRW", reference_quote = "USDT";
     std::vector<string> sweep;
     std::vector<double> quantiles{0.5, 0.9, 0.99};
-    bool route = false, mixed = false, premium = false, maker = false, plan = false;
+    bool route = false, mixed = false, premium = false, maker = false, plan = false, fees = false;
     std::map<string, string> venue_fees, venue_maker_fees, fee_currency;
     std::uint64_t max_age_ms = 15000, max_skew_ms = 2000;
     std::optional<Millis> as_of;
@@ -104,6 +105,10 @@ Options options(const std::vector<string> &args) {
         }
         if (key == "--plan") {
             o.plan = true;
+            continue;
+        }
+        if (key == "--fees" && o.mode == Mode::walk) {
+            o.fees = true;
             continue;
         }
         if (key == "--mixed") {
@@ -2180,8 +2185,24 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
         throw std::invalid_argument("evidence walk needs --market NAME");
     const mpq_class size = parse_decimal(o.size);
     const mpq_class fee_bps = o.fee_bps.empty() ? mpq_class(0) : parse_decimal(o.fee_bps);
+    std::map<string, string> default_fees;
+    if (o.fees) {
+        PricingOptions pricing;
+        Json provenance = Json::object();
+        apply_fee_defaults(pricing, provenance, "0");
+        default_fees = std::move(pricing.venue_fee_bps);
+    }
+    const auto fee_source = [&](const string &venue) -> const char * {
+        if (o.venue_fees.contains(venue))
+            return "override";
+        if (default_fees.contains(venue))
+            return "default";
+        return "uniform";
+    };
     const auto fee_for = [&](const string &venue) {
         if (const auto found = o.venue_fees.find(venue); found != o.venue_fees.end())
+            return parse_decimal(found->second);
+        if (const auto found = default_fees.find(venue); found != default_fees.end())
             return parse_decimal(found->second);
         return fee_bps;
     };
@@ -2357,6 +2378,7 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
             net_quote = notional - fee;
         return Json{{"received_ms", book.received},
                     {"fee_bps", decimal_text(fee_for(venue))},
+                    {"fee_source", fee_source(venue)},
                     {"fee_quote", decimal_text(fee)},
                     {"net_quote", decimal_text(net_quote)},
                     {"best_bid", best_bid > 0 ? Json(decimal_text(best_bid)) : Json(nullptr)},
