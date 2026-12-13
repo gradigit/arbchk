@@ -57,6 +57,11 @@ void test_options() {
         scenario_rejected = true;
     }
     require(scenario_rejected, "an impossible vol scenario was accepted");
+    // A one-hour, 30%-out-of-the-money call can imply far more than 500% vol.
+    const Millis hour = as_of + 3600 * 1000;
+    const std::vector<OptionQuote> short_dated{{"1H", "call", 100, 130, 0.01, hour}};
+    const auto wide = analyze_options(short_dated, as_of).at("contracts").at(0);
+    require(close(wide.at("implied_vol"), 8.949858, 0.01), "the implied vol bracket capped at 500%");
     // A price at intrinsic value has no implied vol, so no greeks.
     const std::vector<OptionQuote> intrinsic{{"ITM", "call", 100, 50, 50, year}};
     const auto flat = analyze_options(intrinsic, as_of).at("contracts").at(0);
