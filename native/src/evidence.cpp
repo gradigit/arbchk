@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <cstring>
 #include <filesystem>
 #include <fcntl.h>
@@ -46,12 +47,12 @@ constexpr std::size_t max_groups = 512;
 constexpr int max_depth = 64;
 constexpr std::size_t max_scalar = 192;
 
-enum class Mode { summary, detail, decision, stats, replay, project, walk, book };
+enum class Mode { summary, detail, decision, stats, replay, project, walk, book, tape };
 
 struct Options {
     Mode mode = Mode::summary;
     string file, event, venue, market, side = "buy", pointer, hash;
-    std::size_t levels = 10;
+    std::size_t levels = 10, prints = 10;
     string size = "1", fee_bps, maker_fee_bps;
     string budget, report_quote = "USD", asset, format = "csv", local_quote = "KRW", reference_quote = "USDT";
     std::vector<string> sweep;
@@ -77,7 +78,8 @@ std::uint64_t number(std::string_view key, std::string_view value, std::uint64_t
 Options options(const std::vector<string> &args) {
     if (args.size() < 2 ||
         (args[0] != "summary" && args[0] != "detail" && args[0] != "decision" && args[0] != "stats" &&
-         args[0] != "replay" && args[0] != "export" && args[0] != "walk" && args[0] != "book"))
+         args[0] != "replay" && args[0] != "export" && args[0] != "walk" && args[0] != "book" &&
+         args[0] != "tape"))
         throw std::invalid_argument(
             "expected evidence summary FILE, evidence detail FILE --line N, evidence decision FILE, evidence stats FILE, evidence replay FILE, evidence export FILE, or evidence walk FILE");
     Options o;
@@ -95,6 +97,8 @@ Options options(const std::vector<string> &args) {
         o.mode = Mode::walk;
     else if (args[0] == "book")
         o.mode = Mode::book;
+    else if (args[0] == "tape")
+        o.mode = Mode::tape;
     o.file = args[1];
     std::set<string> seen;
     for (std::size_t i = 2; i < args.size();) {
@@ -234,9 +238,12 @@ Options options(const std::vector<string> &args) {
             if (o.sweep.empty() || o.sweep.size() > 8)
                 throw std::invalid_argument("--sweep accepts 1 to 8 sizes");
         }
+        else if (o.mode == Mode::tape && key == "--trades")
+            o.prints = number(key, value, 1, 1000);
         else if (o.mode == Mode::book && key == "--levels")
             o.levels = number(key, value, 1, 100);
-        else if ((o.mode == Mode::walk || o.mode == Mode::book) && (key == "--venue" || key == "--market")) {
+        else if ((o.mode == Mode::walk || o.mode == Mode::book || o.mode == Mode::tape) &&
+                 (key == "--venue" || key == "--market")) {
             if (value.empty() || value.size() > max_scalar)
                 throw std::invalid_argument("invalid value for " + key);
             (key == "--venue" ? o.venue : o.market) = value;
@@ -2229,6 +2236,52 @@ Json archive_detail(const Options &o, Source &source, const std::filesystem::pat
 }
 } // namespace
 
+Json inspect_tape(Source &source, const Options &o, const std::filesystem::path &path) {
+    if (o.venue.empty())
+        throw std::invalid_argument("evidence tape needs --venue ID");
+    if (o.market.empty())
+        throw std::invalid_argument("evidence tape needs --market NAME");
+    const auto text_field = [](const Json &record, const char *key) {
+        const auto found = record.find(key);
+        return found != record.end() && found->is_string() ? found->get<string>() : string{};
+    };
+    std::deque<Json> prints;
+    std::size_t matched = 0;
+    std::uint64_t lines = 0;
+    Line line;
+    while (source.next(line, lines + 1)) {
+        if (line.oversized)
+            continue;
+        Json record;
+        try {
+            record = parse_record(line.raw);
+        } catch (const std::exception &) {
+            continue;
+        }
+        if (!record.is_object() || text_field(record, "event") != "trade" ||
+            text_field(record, "venue") != o.venue)
+            continue;
+        string market = text_field(record, "product");
+        if (market.empty())
+            market = text_field(record, "native_market_id");
+        if (market != o.market)
+            continue;
+        ++matched;
+        prints.push_back(Json{{"time_ms", record.value("time_ms", Json(nullptr))},
+                              {"side", record.value("side", Json(nullptr))},
+                              {"amount", record.value("amount", Json(nullptr))},
+                              {"price", record.value("price", Json(nullptr))},
+                              {"id", record.value("id", Json(nullptr))}});
+        if (prints.size() > o.prints)
+            prints.pop_front();
+    }
+    Json rows = Json::array();
+    for (auto &print : prints)
+        rows.push_back(std::move(print));
+    return Json{{"schema_version", 1}, {"source", path.string()}, {"venue", o.venue},
+                {"market", o.market}, {"matched", matched}, {"trades", std::move(rows)}};
+}
+
 Json inspect_book(Source &source, const Options &o, const std::filesystem::path &path) {
     if (o.venue.empty())
         throw std::invalid_argument("evidence book needs --venue ID");
@@ -2586,6 +2639,8 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
                              "Read a saved routes budget snapshot and check its freshness at read time.\n"},
                 {"stats", "Usage: arb-check evidence stats FILE [--max-bytes N]\n"
                           "Aggregate a capture, or profile a JSON snapshot.\n"},
+                {"tape", "Usage: arb-check evidence tape FILE --venue ID --market NAME [--trades N]\n"
+                         "Show the most recent trade prints for one market.\n"},
                 {"book", "Usage: arb-check evidence book FILE --venue ID --market NAME [--levels N]\n"
                          "Show the latest saved ladder for one market with cumulative depth.\n"},
                 {"walk", "Usage: arb-check evidence walk FILE --venue ID --market NAME [--side buy|sell] "
@@ -2634,6 +2689,9 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
             break;
         case Mode::book:
             value = inspect_book(source, o, path);
+            break;
+        case Mode::tape:
+            value = inspect_tape(source, o, path);
             break;
         case Mode::project:
             write_export(summarize(o, source, path), o, out);
