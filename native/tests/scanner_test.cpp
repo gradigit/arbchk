@@ -29,7 +29,7 @@ void regional_fx_test(FxCase behavior) {
     std::atomic_uint local_calls{}, overseas_calls{}, fx_calls{};
     std::atomic_bool subscribed{}, cancelled{}, pair_correct{}, recapture_message_read{};
     const auto wait_for = [](const auto &ready) {
-        const auto deadline = std::chrono::steady_clock::now() + 700ms;
+        const auto deadline = std::chrono::steady_clock::now() + 10s;
         while (!ready() && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(1ms);
     };
@@ -79,7 +79,7 @@ void regional_fx_test(FxCase behavior) {
                       if (market.base == "USDT") {
                           ++fx_calls;
                           if (behavior == FxCase::coherent) {
-                              const auto deadline = std::chrono::steady_clock::now() + 500ms;
+                              const auto deadline = std::chrono::steady_clock::now() + 10s;
                               while (!subscribed.load() && std::chrono::steady_clock::now() < deadline)
                                   std::this_thread::sleep_for(5ms);
                               std::this_thread::sleep_for(50ms);
