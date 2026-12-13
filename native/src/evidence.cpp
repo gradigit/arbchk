@@ -45,11 +45,11 @@ constexpr std::size_t max_groups = 512;
 constexpr int max_depth = 64;
 constexpr std::size_t max_scalar = 192;
 
-enum class Mode { summary, detail, decision, stats, replay, project };
+enum class Mode { summary, detail, decision, stats, replay, project, walk };
 
 struct Options {
     Mode mode = Mode::summary;
-    string file, event, venue, pointer, hash;
+    string file, event, venue, market, side = "buy", pointer, hash;
     string size = "1", fee_bps, maker_fee_bps;
     string budget, report_quote = "USD", asset, format = "csv", local_quote = "KRW", reference_quote = "USDT";
     std::vector<string> sweep;
@@ -75,9 +75,9 @@ std::uint64_t number(std::string_view key, std::string_view value, std::uint64_t
 Options options(const std::vector<string> &args) {
     if (args.size() < 2 ||
         (args[0] != "summary" && args[0] != "detail" && args[0] != "decision" && args[0] != "stats" &&
-         args[0] != "replay" && args[0] != "export"))
+         args[0] != "replay" && args[0] != "export" && args[0] != "walk"))
         throw std::invalid_argument(
-            "expected evidence summary FILE, evidence detail FILE --line N, evidence decision FILE, evidence stats FILE, evidence replay FILE, or evidence export FILE");
+            "expected evidence summary FILE, evidence detail FILE --line N, evidence decision FILE, evidence stats FILE, evidence replay FILE, evidence export FILE, or evidence walk FILE");
     Options o;
     if (args[0] == "detail")
         o.mode = Mode::detail;
@@ -89,6 +89,8 @@ Options options(const std::vector<string> &args) {
         o.mode = Mode::replay;
     else if (args[0] == "export")
         o.mode = Mode::project;
+    else if (args[0] == "walk")
+        o.mode = Mode::walk;
     o.file = args[1];
     std::set<string> seen;
     for (std::size_t i = 2; i < args.size();) {
@@ -219,6 +221,23 @@ Options options(const std::vector<string> &args) {
             }
             if (o.sweep.empty() || o.sweep.size() > 8)
                 throw std::invalid_argument("--sweep accepts 1 to 8 sizes");
+        }
+        else if (o.mode == Mode::walk && (key == "--venue" || key == "--market")) {
+            if (value.empty() || value.size() > max_scalar)
+                throw std::invalid_argument("invalid value for " + key);
+            (key == "--venue" ? o.venue : o.market) = value;
+        } else if (o.mode == Mode::walk && key == "--side") {
+            if (value != "buy" && value != "sell")
+                throw std::invalid_argument("--side expects buy or sell");
+            o.side = value;
+        } else if (o.mode == Mode::walk && key == "--size") {
+            if (parse_decimal(value) <= 0)
+                throw std::invalid_argument("--size must be positive");
+            o.size = value;
+        } else if (o.mode == Mode::walk && key == "--fee-bps") {
+            if (parse_decimal(value) <= -10000)
+                throw std::invalid_argument("--fee-bps must be above -10000");
+            o.fee_bps = value;
         }
         else if (o.mode == Mode::replay && key == "--max-age-ms")
             o.max_age_ms = number(key, value, 0, 3600000);
@@ -2145,6 +2164,115 @@ Json archive_detail(const Options &o, Source &source, const std::filesystem::pat
 }
 } // namespace
 
+Json walk_book(Source &source, const Options &o, const std::filesystem::path &path) {
+    if (o.venue.empty())
+        throw std::invalid_argument("evidence walk needs --venue ID");
+    if (o.market.empty())
+        throw std::invalid_argument("evidence walk needs --market NAME");
+    const mpq_class size = parse_decimal(o.size);
+    const mpq_class fee_bps = o.fee_bps.empty() ? mpq_class(0) : parse_decimal(o.fee_bps);
+    const bool buying = o.side != "sell";
+    const auto text_field = [](const Json &record, const char *key) {
+        const auto found = record.find(key);
+        return found != record.end() && found->is_string() ? found->get<string>() : string{};
+    };
+    Json bids = Json::array(), asks = Json::array();
+    bool found = false;
+    Millis received = 0;
+    std::uint64_t lines = 0;
+    Line line;
+    while (source.next(line, lines + 1)) {
+        if (line.oversized)
+            continue;
+        Json record;
+        try {
+            record = parse_record(line.raw);
+        } catch (const std::exception &) {
+            continue;
+        }
+        if (!record.is_object() || text_field(record, "event") != "book" ||
+            text_field(record, "venue") != o.venue)
+            continue;
+        string market = text_field(record, "product");
+        if (market.empty())
+            market = text_field(record, "native_market_id");
+        if (market != o.market)
+            continue;
+        if (record.contains("bids") && record.at("bids").is_array())
+            bids = record.at("bids");
+        if (record.contains("asks") && record.at("asks").is_array())
+            asks = record.at("asks");
+        if (record.contains("received_ms") && record.at("received_ms").is_number_integer())
+            received = record.at("received_ms").get<Millis>();
+        found = true;
+    }
+    if (!found)
+        throw std::runtime_error("no book for " + o.venue + " " + o.market + " in " + path.string());
+    const Json &levels = buying ? asks : bids;
+    mpq_class remaining = size, filled = 0, notional = 0, worst = 0;
+    Json fills = Json::array();
+    for (const auto &level : levels) {
+        if (remaining == 0)
+            break;
+        if (!level.is_array() || level.size() < 2)
+            continue;
+        mpq_class price, amount;
+        try {
+            price = parse_decimal(scalar(level.at(0)));
+            amount = parse_decimal(scalar(level.at(1)));
+        } catch (const std::exception &) {
+            continue;
+        }
+        if (price <= 0 || amount <= 0)
+            continue;
+        const mpq_class take = amount < remaining ? amount : remaining;
+        fills.push_back(Json{{"price", decimal_text(price)}, {"amount", decimal_text(take)}});
+        notional += take * price;
+        filled += take;
+        remaining -= take;
+        worst = price;
+    }
+    mpq_class best_bid = 0, best_ask = 0;
+    try {
+        if (!bids.empty() && bids.front().is_array() && bids.front().size() >= 1)
+            best_bid = parse_decimal(scalar(bids.front().at(0)));
+        if (!asks.empty() && asks.front().is_array() && asks.front().size() >= 1)
+            best_ask = parse_decimal(scalar(asks.front().at(0)));
+    } catch (const std::exception &) {
+    }
+    const mpq_class mid = best_bid > 0 && best_ask > 0 ? (best_bid + best_ask) / 2 : mpq_class(0);
+    const mpq_class average = filled > 0 ? notional / filled : mpq_class(0);
+    mpq_class slippage = 0;
+    if (mid > 0 && filled > 0)
+        slippage = (buying ? average - mid : mid - average) / mid * 10000;
+    const mpq_class fee = notional * fee_bps / 10000;
+    mpq_class net_quote;
+    if (buying)
+        net_quote = notional + fee;
+    else
+        net_quote = notional - fee;
+    return Json{{"schema_version", 1},
+                {"source", path.string()},
+                {"venue", o.venue},
+                {"market", o.market},
+                {"side", buying ? "buy" : "sell"},
+                {"size", decimal_text(size)},
+                {"received_ms", received},
+                {"best_bid", best_bid > 0 ? Json(decimal_text(best_bid)) : Json(nullptr)},
+                {"best_ask", best_ask > 0 ? Json(decimal_text(best_ask)) : Json(nullptr)},
+                {"mid", mid > 0 ? Json(decimal_text(mid)) : Json(nullptr)},
+                {"filled", decimal_text(filled)},
+                {"remaining", decimal_text(remaining)},
+                {"notional", decimal_text(notional)},
+                {"average_price", filled > 0 ? Json(decimal_text(average)) : Json(nullptr)},
+                {"worst_price", filled > 0 ? Json(decimal_text(worst)) : Json(nullptr)},
+                {"slippage_bps", filled > 0 && mid > 0 ? Json(decimal_text(slippage)) : Json(nullptr)},
+                {"fee_bps", decimal_text(fee_bps)},
+                {"fee_quote", decimal_text(fee)},
+                {"net_quote", decimal_text(net_quote)},
+                {"fills", std::move(fills)}};
+}
+
 int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::ostream &err) {
     try {
         if (args.size() == 2 && (args[1] == "--help" || args[1] == "-h")) {
@@ -2157,6 +2285,9 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
                              "Read a saved routes budget snapshot and check its freshness at read time.\n"},
                 {"stats", "Usage: arb-check evidence stats FILE [--max-bytes N]\n"
                           "Aggregate a capture, or profile a JSON snapshot.\n"},
+                {"walk", "Usage: arb-check evidence walk FILE --venue ID --market NAME [--side buy|sell] "
+                         "[--size DECIMAL] [--fee-bps DECIMAL]\n"
+                         "Walk the latest saved book for one market and return an execution receipt.\n"},
                 {"export", "Usage: arb-check evidence export FILE [--format csv|tsv] [--event EVENT] "
                            "[--venue ID] [--max-bytes N]\n"
                            "Project summary rows as a tidy table for desk reports.\n"},
@@ -2194,6 +2325,9 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
             break;
         case Mode::replay:
             value = replay(o, source, path);
+            break;
+        case Mode::walk:
+            value = walk_book(source, o, path);
             break;
         case Mode::project:
             write_export(summarize(o, source, path), o, out);

@@ -469,6 +469,28 @@ void capture_statistics(const Scratch &scratch) {
                 document["document"]["gross_bps"]["max"] == "5",
             "JSON snapshot profile changed");
 }
+void capture_walk(const Scratch &scratch) {
+    const auto path = scratch.input("walk.ndjson", R"({"event":"start","seq":1}
+{"event":"book","seq":2,"venue":"a","product":"BTC/USD","received_ms":1000,"bids":[["100","2"],["99","1"]],"asks":[["101","1"],["102","4"]]}
+{"event":"book","seq":3,"venue":"b","product":"BTC/USD","received_ms":1100,"bids":[["90","5"]],"asks":[["95","5"]]}
+{"event":"book","seq":4,"venue":"a","product":"ETH/USD","received_ms":1200,"bids":[["50","5"]],"asks":[["51","5"]]}
+{"event":"book","seq":5,"venue":"a","product":"BTC/USD","received_ms":1300,"bids":[["100","2"]],"asks":[["101","2"],["102","4"]]})");
+    const auto buy = run({"walk", path, "--venue", "a", "--market", "BTC/USD", "--side", "buy", "--size", "3",
+                          "--fee-bps", "10"});
+    require(buy["filled"] == "3" && buy["remaining"] == "0" && buy["notional"] == "304" &&
+                buy["average_price"] == "101.333333333333333333333" && buy["worst_price"] == "102" &&
+                buy["mid"] == "100.5" && buy["received_ms"] == 1300 && buy["fee_quote"] == "0.304" &&
+                buy["net_quote"] == "304.304",
+            "walk receipt changed");
+    require(buy["fills"].size() == 2 && buy["fills"][0]["amount"] == "2" && buy["fills"][1]["price"] == "102",
+            "walk fills changed");
+    const auto partial = run({"walk", path, "--venue", "a", "--market", "BTC/USD", "--size", "9"});
+    require(partial["filled"] == "6" && partial["remaining"] == "3", "walk did not stop at the book");
+    const auto sell = run({"walk", path, "--venue", "a", "--market", "BTC/USD", "--side", "sell", "--size", "1"});
+    require(sell["average_price"] == "100" && sell["net_quote"] == "100", "sell walk changed");
+    fails({"walk", path, "--venue", "a", "--market", "NOPE"}, 1, "no book for a NOPE");
+    fails({"walk", path, "--venue", "a", "--market", "BTC/USD", "--side", "hold"}, 2, "--side expects buy or sell");
+}
 } // namespace
 
 void test_evidence() {
@@ -480,4 +502,5 @@ void test_evidence() {
     archived_decision(scratch);
     capture_statistics(scratch);
     capture_replay(scratch);
+    capture_walk(scratch);
 }
