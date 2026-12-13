@@ -97,6 +97,16 @@ void test_options() {
         mixed_rejected = true;
     }
     require(mixed_rejected, "a multi-underlying chain was hedged");
+    // ISO-8601 UTC instants are accepted alongside epoch milliseconds.
+    require(option_time("1700000000000") == 1700000000000, "millisecond time changed");
+    require(option_time("2024-11-13T22:13:20Z") == 1731536000000, "iso time changed");
+    bool time_rejected = false;
+    try {
+        (void)option_time("2024-11-13 22:13:20");
+    } catch (const std::invalid_argument &) {
+        time_rejected = true;
+    }
+    require(time_rejected, "a malformed timestamp was accepted");
     // A price at intrinsic value has no implied vol, so no greeks.
     const std::vector<OptionQuote> intrinsic{{"ITM", "call", 100, 50, 50, year}};
     const auto flat = analyze_options(intrinsic, as_of).at("contracts").at(0);
