@@ -1,5 +1,6 @@
 #include "arb/funding_basket.hpp"
 
+#include <cmath>
 #include <stdexcept>
 
 namespace {
@@ -7,6 +8,9 @@ using namespace arb;
 void require(bool condition, const char *reason) {
     if (!condition)
         throw std::runtime_error(reason);
+}
+bool close(const Json &value, double expected, double tolerance) {
+    return value.is_string() && std::abs(std::stod(value.get<string>()) - expected) <= tolerance;
 }
 } // namespace
 
@@ -17,6 +21,7 @@ void test_funding_basket() {
          Json::array(
              {Json{{"venue", "a"},
                    {"market", "BTC-USDT"},
+                   {"mark", Json{{"price", "100"}}},
                    {"funding", Json::array({Json{{"kind", "current"}, {"value", "0.0001"}, {"interval_minutes", 480}},
                                             Json{{"kind", "indicative_next"},
                                                  {"value", "0.0002"},
@@ -24,9 +29,11 @@ void test_funding_basket() {
                                                  {"effective_ms", 123}}})}},
               Json{{"venue", "b"},
                    {"market", "BTCUSDT"},
+                   {"mark", Json{{"price", "99"}}},
                    {"funding", Json::array({Json{{"kind", "current"}, {"value", "-0.0002"}, {"interval_minutes", 480}}})}},
               Json{{"venue", "c"},
                    {"market", "BTCUSD"},
+                   {"mark", Json{{"price", "102"}}},
                    {"funding", Json::array({Json{{"kind", "current"}, {"value", "0.0003"}, {"interval_minutes", 240}}})}},
               Json{{"venue", "d"}, {"market", "BTCUSD"}, {"funding", Json::array()}}})}};
     const auto report = funding_basket(document);
@@ -46,6 +53,8 @@ void test_funding_basket() {
     const auto &basket = report.at("basket");
     require(basket.at("long") == "b" && basket.at("short") == "c" && basket.at("capture_bps") == "8760",
             "basket pair changed");
+    require(report.at("venues").at(0).at("mark") == "99", "mark price changed");
+    require(close(basket.at("mark_spread_bps"), 30000.0 / 99, 1e-9), "cross-venue mark spread changed");
     // A single venue has nothing to pair against.
     const auto single = funding_basket(
         Json{{"asset", "ETH"},

@@ -40,6 +40,11 @@ Json funding_basket(const Json &document) {
                     {"annualized_bps", decimal_text(annualized * 10000)}};
         if (chosen->contains("effective_ms"))
             row["next_settlement_ms"] = chosen->at("effective_ms");
+        if (observation.contains("mark") && observation.at("mark").is_object() &&
+            observation.at("mark").contains("price"))
+            row["mark"] = decimal_text(parse_decimal(scalar(observation.at("mark").at("price"))));
+        if (observation.contains("mark_index_basis_bps"))
+            row["mark_index_basis_bps"] = observation.at("mark_index_basis_bps");
         ranked.emplace_back(annualized, std::move(row));
     }
     if (ranked.empty())
@@ -55,6 +60,13 @@ Json funding_basket(const Json &document) {
         basket = {{"long", ranked.front().second.at("venue")},
                   {"short", ranked.back().second.at("venue")},
                   {"capture_bps", decimal_text(capture * 10000)}};
+        const auto &cheap = ranked.front().second, &rich = ranked.back().second;
+        if (cheap.contains("mark") && rich.contains("mark")) {
+            const mpq_class cheap_mark = parse_decimal(cheap.at("mark").get<string>());
+            const mpq_class rich_mark = parse_decimal(rich.at("mark").get<string>());
+            if (cheap_mark > 0)
+                basket["mark_spread_bps"] = decimal_text((rich_mark - cheap_mark) / cheap_mark * 10000);
+        }
     }
     return {{"schema_version", 1}, {"asset", document.value("asset", Json(nullptr))},
             {"venues", std::move(venues)}, {"basket", std::move(basket)}};
