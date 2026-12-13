@@ -76,6 +76,21 @@ Json output_schema(const string &name, bool list) {
                                       "time_to_expiry_years", "implied_vol", "delta", "gamma", "vega", "theta"})},
             {"properties", option_properties}}}}}};
 
+    Json walk_properties = {
+        {"schema_version", version},
+        {"source", text},
+        {"market", text},
+        {"side", text},
+        {"size", text},
+        {"fee_bps", text},
+        {"venue", {{"type", Json::array({"string", "null"})}}},
+        {"filled", text},
+        {"remaining", text},
+        {"notional", text},
+        {"average_price", {{"type", Json::array({"string", "null"})}}},
+        {"fills", array_type},
+        {"venues", array_type},
+        {"plan", array_type}};
     Json pnl_properties = {{"schema_version", version}, {"method", text}, {"ledger", array_type}};
     Json funding_properties = {{"schema_version", version},
                                {"asset", {{"type", Json::array({"string", "null"})}}},
@@ -96,6 +111,10 @@ Json output_schema(const string &name, bool list) {
         {"evidence-replay",
          object("arb-check evidence replay", Json::array({"schema_version", "source", "format", "as_of_ms"}),
                 std::move(replay_properties))},
+        {"evidence-walk",
+         object("arb-check evidence walk",
+                Json::array({"schema_version", "source", "market", "side", "size"}),
+                std::move(walk_properties))},
         {"pnl",
          object("arb-check pnl", Json::array({"schema_version", "method", "ledger"}),
                 std::move(pnl_properties))},
