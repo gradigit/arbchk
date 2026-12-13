@@ -61,7 +61,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check fees [--volume N] [--fee-profile FILE] [--fee-group ID=GROUP] [--venue ID] [--json]
   arb-check accounts --limits FILE [--legs FILE] [--opening FILE] [--at MILLIS] [--json]
   arb-check positions --input FILE [--equity DECIMAL] [--venue-equity ID=AMOUNT]... [--stress BPS]... [--json]
-  arb-check options --input FILE [--as-of MILLIS|ISO8601] [--rate N] [--scenario SPOT_BPS[,VOL_BPS[,DAYS]]]... [--hedge DELTA] [--json]
+  arb-check options --input FILE [--as-of MILLIS|ISO8601] [--rate N] [--scenario SPOT_BPS[,VOL_BPS[,DAYS]]]... [--hedge DELTA] [--expiry TIME]... [--json]
   arb-check funding --input FILE [--capital QUOTE] [--json]
   arb-check keys [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
@@ -160,7 +160,7 @@ Values parse(int argc, char **argv, int begin, const std::set<string> &options) 
             throw std::invalid_argument("unexpected option: " + key);
         if (out.contains(key) && key != "--venue-fee" && key != "--venue-quote" &&
             key != "--venue-maker-fee" && key != "--fee-currency" && key != "--fee-group" &&
-            key != "--stress" && key != "--scenario" && key != "--venue-equity")
+            key != "--stress" && key != "--scenario" && key != "--venue-equity" && key != "--expiry")
             throw std::invalid_argument("duplicate option: " + key);
         if (flags.contains(key))
             out[key].push_back("true");
@@ -671,7 +671,7 @@ int run(int argc, char **argv) {
         return 0;
     }
     if (cmd == "options") {
-        auto v = parse(argc, argv, 2, {"--input", "--as-of", "--rate", "--scenario", "--hedge", "--json"});
+        auto v = parse(argc, argv, 2, {"--input", "--as-of", "--rate", "--scenario", "--hedge", "--expiry", "--json"});
         if (!v.contains("--input"))
             throw std::invalid_argument("options requires --input FILE");
         Millis as_of = now_ms();
@@ -742,6 +742,14 @@ int run(int argc, char **argv) {
             quotes.push_back({entry.at("contract").get<string>(), entry.at("type").get<string>(),
                               numeric(entry, "underlying"), numeric(entry, "strike"), numeric(entry, "mark"),
                               expiry, entry.contains("size") ? numeric(entry, "size") : 1.0});
+        }
+        if (v.contains("--expiry")) {
+            std::set<Millis> keep;
+            for (const auto &entry : v.at("--expiry"))
+                keep.insert(option_time(entry));
+            std::erase_if(quotes, [&keep](const OptionQuote &quote) { return !keep.contains(quote.expiry_ms); });
+            if (quotes.empty())
+                throw std::invalid_argument("no contracts match --expiry");
         }
         Json report = analyze_options(quotes, as_of, rate, scenarios);
         if (v.contains("--hedge"))

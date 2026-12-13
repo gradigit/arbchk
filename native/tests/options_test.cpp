@@ -24,6 +24,8 @@ void test_options() {
     const auto &call = report.at("contracts").at(0);
     const auto &put = report.at("contracts").at(1);
     require(call.at("time_to_expiry_years").get<string>() == "1", "year fraction changed");
+    require(report.at("expiries").size() == 1 && report.at("expiries").at(0) == year,
+            "expiry summary changed");
     require(close(call.at("implied_vol"), 0.2, 1e-6), "implied vol changed");
     require(close(call.at("delta"), 0.539827837277029, 1e-8), "delta changed");
     require(close(call.at("gamma"), 0.01984762737385059, 1e-8), "gamma changed");
@@ -113,6 +115,13 @@ void test_options() {
         time_rejected = true;
     }
     require(time_rejected, "a malformed timestamp was accepted");
+    bool empty_rejected = false;
+    try {
+        (void)analyze_options({}, as_of);
+    } catch (const std::invalid_argument &) {
+        empty_rejected = true;
+    }
+    require(empty_rejected, "an empty chain was priced");
     // 25-delta wings pick the strike nearest each delta: call 110 (0.36 beats
     // 0.72) and put 90 (-0.28 beats -0.64).
     const std::vector<OptionQuote> wings{{"C90", "call", 100, 90, 13.589108116054796, year},
