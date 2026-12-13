@@ -24,6 +24,8 @@ void test_portfolio() {
     const auto &portfolio = without_equity.at("portfolio");
     require(portfolio.at("gross_notional") == "265" && portfolio.at("net_exposure") == "175",
             "notional aggregation changed");
+    require(portfolio.at("net_base").at("BTCUSDT") == "2" && portfolio.at("net_base").at("ETHUSDT") == "-1",
+            "base delta aggregation changed");
     require(portfolio.at("unrealized_pnl") == "25" && portfolio.at("initial_margin") == "30" &&
                 portfolio.at("maintenance_margin") == "1.55",
             "margin aggregation changed");
