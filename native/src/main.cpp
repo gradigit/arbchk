@@ -56,7 +56,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check schema [NAME] [--list]
   arb-check fees [--volume N] [--fee-profile FILE] [--fee-group ID=GROUP] [--json]
   arb-check accounts --limits FILE [--legs FILE] [--opening FILE] [--at MILLIS] [--json]
-  arb-check positions --input FILE [--equity DECIMAL] [--stress BPS]... [--json]
+  arb-check positions --input FILE [--equity DECIMAL] [--venue-equity ID=AMOUNT]... [--stress BPS]... [--json]
   arb-check options --input FILE [--as-of MILLIS] [--rate N] [--scenario SPOT_BPS[,VOL_BPS[,DAYS]]]... [--json]
   arb-check funding --input FILE [--json]
   arb-check keys [--json]
@@ -156,7 +156,7 @@ Values parse(int argc, char **argv, int begin, const std::set<string> &options) 
             throw std::invalid_argument("unexpected option: " + key);
         if (out.contains(key) && key != "--venue-fee" && key != "--venue-quote" &&
             key != "--venue-maker-fee" && key != "--fee-currency" && key != "--fee-group" &&
-            key != "--stress" && key != "--scenario")
+            key != "--stress" && key != "--scenario" && key != "--venue-equity")
             throw std::invalid_argument("duplicate option: " + key);
         if (flags.contains(key))
             out[key].push_back("true");
@@ -611,7 +611,7 @@ int run(int argc, char **argv) {
         return 0;
     }
     if (cmd == "positions") {
-        auto v = parse(argc, argv, 2, {"--input", "--equity", "--stress", "--json"});
+        auto v = parse(argc, argv, 2, {"--input", "--equity", "--venue-equity", "--stress", "--json"});
         if (!v.contains("--input"))
             throw std::invalid_argument("positions requires --input FILE");
         std::optional<mpq_class> equity;
@@ -621,6 +621,17 @@ int run(int argc, char **argv) {
                 throw std::invalid_argument("--equity must be nonnegative");
             equity = parsed;
         }
+        std::map<string, mpq_class> venue_equity;
+        if (v.contains("--venue-equity"))
+            for (const auto &entry : v.at("--venue-equity")) {
+                const auto separator = entry.find('=');
+                if (separator == 0 || separator == string::npos || separator + 1 == entry.size())
+                    throw std::invalid_argument("expected --venue-equity ID=AMOUNT");
+                const mpq_class amount = parse_decimal(entry.substr(separator + 1));
+                if (amount < 0)
+                    throw std::invalid_argument("--venue-equity must be nonnegative");
+                venue_equity[entry.substr(0, separator)] = amount;
+            }
         std::vector<int> stress;
         if (v.contains("--stress"))
             for (const auto &text : v.at("--stress")) {
@@ -630,7 +641,7 @@ int run(int argc, char **argv) {
                     throw std::invalid_argument("--stress must be a basis-point shock above -10000");
                 stress.push_back(shock);
             }
-        std::cout << assess_portfolio(read_config(value(v, "--input", "")), equity, stress)
+        std::cout << assess_portfolio(read_config(value(v, "--input", "")), equity, stress, venue_equity)
                          .dump(v.contains("--json") ? -1 : 2)
                   << "\n";
         return 0;

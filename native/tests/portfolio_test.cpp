@@ -60,6 +60,30 @@ void test_portfolio() {
                 up.at("margin_balance") == "142.5",
             "upside stress changed");
 
+    // Per-venue margin accounts: each exchange account has its own equity.
+    const std::map<string, mpq_class> venue_equity{{"bybit", 10}, {"okx", 5}, {"kraken", 1}};
+    const auto accounts = assess_portfolio(positions, std::nullopt, {}, venue_equity).at("margin_accounts");
+    require(accounts.size() == 3, "venue account count changed");
+    const auto &bybit = accounts.at(0);
+    require(bybit.at("venue") == "bybit" && bybit.at("positions") == 1 &&
+                bybit.at("margin_balance") == "30" && bybit.at("available_margin") == "10" &&
+                bybit.at("liquidatable") == false,
+            "bybit account changed");
+    require(accounts.at(1).at("venue") == "kraken" && accounts.at(1).at("positions") == 0 &&
+                accounts.at(1).at("liquidatable") == false,
+            "an empty account was liquidatable");
+    require(accounts.at(2).at("venue") == "okx" && accounts.at(2).at("margin_ratio") == "0.045",
+            "okx account changed");
+
+    // Every venue holding a position must be funded.
+    bool unfunded_rejected = false;
+    try {
+        (void)assess_portfolio(positions, std::nullopt, {}, {{"bybit", 10}});
+    } catch (const std::invalid_argument &) {
+        unfunded_rejected = true;
+    }
+    require(unfunded_rejected, "an unfunded venue was accepted");
+
     const Json underwater = Json::array({Json{{"side", "long"}, {"size", "1"}, {"entry", "100"},
                                               {"mark", "10"}, {"leverage", "10"},
                                               {"maintenance_margin_bps", "100"}}});
