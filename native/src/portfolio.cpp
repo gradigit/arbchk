@@ -57,6 +57,7 @@ std::vector<Position> parse_positions(const Json &input) {
 struct Aggregate {
     mpq_class gross_notional = 0, net_exposure = 0, unrealized = 0, initial_margin = 0,
                maintenance_margin = 0;
+    std::map<string, mpq_class> net_base;
     Json rows = Json::array();
 };
 
@@ -75,10 +76,14 @@ Aggregate aggregate(const std::vector<Position> &positions, int shock_bps) {
         const mpq_class initial = position.size * position.entry / position.leverage;
         const mpq_class maintenance = notional * position.maintenance_fraction;
         total.gross_notional += notional;
-        if (position.long_side)
+        const string unit = position.symbol.is_string() ? position.symbol.get<string>() : string{};
+        if (position.long_side) {
             total.net_exposure += notional;
-        else
+            total.net_base[unit] += position.size;
+        } else {
             total.net_exposure -= notional;
+            total.net_base[unit] -= position.size;
+        }
         total.unrealized += pnl;
         total.initial_margin += initial;
         total.maintenance_margin += maintenance;
@@ -115,6 +120,10 @@ Aggregate aggregate(const std::vector<Position> &positions, int shock_bps) {
 void add_margin(Json &report, const Aggregate &aggregate, const std::optional<mpq_class> &equity) {
     report["gross_notional"] = decimal_text(aggregate.gross_notional);
     report["net_exposure"] = decimal_text(aggregate.net_exposure);
+    Json base = Json::object();
+    for (const auto &[unit, amount] : aggregate.net_base)
+        base[unit] = decimal_text(amount);
+    report["net_base"] = std::move(base);
     report["unrealized_pnl"] = decimal_text(aggregate.unrealized);
     report["initial_margin"] = decimal_text(aggregate.initial_margin);
     report["maintenance_margin"] = decimal_text(aggregate.maintenance_margin);
