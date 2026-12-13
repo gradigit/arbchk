@@ -17,6 +17,10 @@ struct OptionScenario {
     int spot_bps{}, vol_bps{}, days{};
 };
 
+// Parses a positive millisecond timestamp or an ISO-8601 UTC instant such as
+// 2027-01-08T08:00:00Z.
+Millis option_time(const string &text);
+
 // Black-Scholes value, implied volatility and greeks at a valuation time.
 // Per-contract greeks are per unit; the net section sums them size-weighted
 // per underlying. Scenarios reprice the chain and report P&L per contract.
