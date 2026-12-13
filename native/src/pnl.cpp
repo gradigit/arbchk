@@ -4,11 +4,12 @@
 
 #include <deque>
 #include <map>
+#include <tuple>
 
 namespace arb {
 namespace {
 struct Group {
-    string asset, quote;
+    string asset, quote, venue;
     mpq_class realized = 0, fees = 0, closed = 0, bought = 0, sold = 0, funding = 0;
     mpq_class peak = 0, max_drawdown = 0;
     std::size_t funding_events = 0;
@@ -103,22 +104,24 @@ void apply_average(Group &group, const bool buying, const mpq_class &amount, con
 }
 } // namespace
 
-Json pnl_ledger(const Json &document, const string &method) {
+Json pnl_ledger(const Json &document, const string &method, bool by_venue) {
     if (method != "fifo" && method != "average")
         throw std::invalid_argument("method must be fifo or average");
     const Json fills = document.is_object() && document.contains("fills") ? document.at("fills") : document;
     if (!fills.is_array() || fills.empty())
         throw std::invalid_argument("pnl needs a nonempty fills array");
-    std::map<std::pair<string, string>, Group> groups;
+    std::map<std::tuple<string, string, string>, Group> groups;
     for (const auto &fill : fills) {
         if (fill.is_object() && fill.value("kind", string{}) == "funding") {
             if (!fill.contains("asset") || !fill.at("asset").is_string() || !fill.contains("amount"))
                 throw std::invalid_argument("funding entry needs asset and amount");
             const string asset = fill.at("asset").get<string>();
             const string quote = fill.value("quote", string{});
-            auto &group = groups[{asset, quote}];
+            const string venue = by_venue ? fill.value("venue", string{}) : string{};
+            auto &group = groups[{asset, quote, venue}];
             group.asset = asset;
             group.quote = quote;
+            group.venue = venue;
             group.funding += parse_decimal(scalar(fill.at("amount")));
             ++group.funding_events;
             continue;
@@ -126,9 +129,11 @@ Json pnl_ledger(const Json &document, const string &method) {
         require_fill(fill);
         const string asset = fill.at("asset").get<string>();
         const string quote = fill.value("quote", string{});
-        auto &group = groups[{asset, quote}];
+        const string venue = by_venue ? fill.value("venue", string{}) : string{};
+        auto &group = groups[{asset, quote, venue}];
         group.asset = asset;
         group.quote = quote;
+        group.venue = venue;
         ++group.fills;
         const bool buying = fill.at("side") == "buy";
         const mpq_class amount = parse_decimal(scalar(fill.at("amount")));
@@ -170,6 +175,7 @@ Json pnl_ledger(const Json &document, const string &method) {
         }
         rows.push_back({{"asset", group.asset},
                         {"quote", group.quote.empty() ? Json(nullptr) : Json(group.quote)},
+                        {"venue", group.venue.empty() ? Json(nullptr) : Json(group.venue)},
                         {"method", method},
                         {"fills", group.fills},
                         {"bought", decimal_text(group.bought)},
