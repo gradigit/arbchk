@@ -47,6 +47,22 @@ void test_pnl() {
                 average.at("average_entry") == "150" && average.at("open_cost") == "450",
             "average cost changed");
 
+    // A fee paid in the traded asset is valued at the fill price.
+    const auto base_fee = pnl_ledger(Json::array({Json{{"asset", "BTC"}, {"quote", "USDT"}, {"side", "buy"},
+                                                      {"amount", "1"}, {"price", "100"},
+                                                      {"fee", "0.01"}, {"fee_asset", "BTC"}}}),
+                                    "fifo").at("ledger").at(0);
+    require(base_fee.at("fees") == "1" && base_fee.at("net_pnl") == "-1", "base-asset fee changed");
+    bool fee_asset_rejected = false;
+    try {
+        (void)pnl_ledger(Json::array({Json{{"asset", "BTC"}, {"quote", "USDT"}, {"side", "buy"},
+                                           {"amount", "1"}, {"price", "100"},
+                                           {"fee", "0.01"}, {"fee_asset", "BNB"}}}), "fifo");
+    } catch (const std::invalid_argument &) {
+        fee_asset_rejected = true;
+    }
+    require(fee_asset_rejected, "a third-asset fee was accepted");
+
     // Same asset in a different quote is a separate ledger row.
     const auto split = pnl_ledger(
         Json::array({fill("buy", "1", "100"), Json{{"asset", "BTC"}, {"quote", "USD"}, {"side", "sell"},

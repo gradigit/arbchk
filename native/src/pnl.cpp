@@ -119,8 +119,16 @@ Json pnl_ledger(const Json &document, const string &method) {
         const bool buying = fill.at("side") == "buy";
         const mpq_class amount = parse_decimal(scalar(fill.at("amount")));
         const mpq_class price = parse_decimal(scalar(fill.at("price")));
-        if (fill.contains("fee") && !fill.at("fee").is_null())
-            group.fees += parse_decimal(scalar(fill.at("fee")));
+        if (fill.contains("fee") && !fill.at("fee").is_null()) {
+            const mpq_class fee = parse_decimal(scalar(fill.at("fee")));
+            const string fee_asset = fill.value("fee_asset", quote);
+            if (fee_asset == asset)
+                group.fees += fee * price; // paid in the traded asset: value it at the fill
+            else if (quote.empty() || fee_asset == quote)
+                group.fees += fee;
+            else
+                throw std::invalid_argument("fee asset must be the traded asset or its quote");
+        }
         if (buying)
             group.bought += amount;
         else
