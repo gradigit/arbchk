@@ -657,7 +657,8 @@ int run(int argc, char **argv) {
                 throw std::invalid_argument("option needs string contract and type");
             quotes.push_back({entry.at("contract").get<string>(), entry.at("type").get<string>(),
                               numeric(entry, "underlying"), numeric(entry, "strike"), numeric(entry, "mark"),
-                              static_cast<Millis>(numeric(entry, "expiry_ms"))});
+                              static_cast<Millis>(numeric(entry, "expiry_ms")),
+                              entry.contains("size") ? numeric(entry, "size") : 1.0});
         }
         std::cout << analyze_options(quotes, as_of, rate).dump(v.contains("--json") ? -1 : 2) << "\n";
         return 0;

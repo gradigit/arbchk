@@ -49,19 +49,21 @@ Json output_schema(const string &name, bool list) {
                               {"premium", object_type}, {"sweep", array_type}};
 
     Json option_properties = {{"contract", text}, {"type", text}, {"strike", text},
-                              {"expiry_ms", integer}, {"mark", text}, {"time_to_expiry_years", text}};
+                              {"expiry_ms", integer}, {"mark", text}, {"size", text},
+                              {"time_to_expiry_years", text}};
     for (const auto *key : {"implied_vol", "delta", "gamma", "vega", "theta"})
         option_properties[key] = {{"type", Json::array({"string", "null"})}};
     Json options_properties = {
         {"schema_version", version},
         {"as_of_ms", integer},
         {"rate", text},
+        {"net", object_type},
         {"contracts",
          {{"type", "array"},
           {"items",
            {{"type", "object"},
-            {"required", Json::array({"contract", "type", "strike", "expiry_ms", "mark", "time_to_expiry_years",
-                                      "implied_vol", "delta", "gamma", "vega", "theta"})},
+            {"required", Json::array({"contract", "type", "strike", "expiry_ms", "mark", "size",
+                                      "time_to_expiry_years", "implied_vol", "delta", "gamma", "vega", "theta"})},
             {"properties", option_properties}}}}}};
 
     const std::map<string, Json> schemas = {
