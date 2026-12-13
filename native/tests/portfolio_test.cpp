@@ -64,6 +64,33 @@ void test_portfolio() {
                 up.at("margin_balance") == "142.5",
             "upside stress changed");
 
+    // Funding accrues on the marked notional: longs pay, shorts receive.
+    require(without_equity.at("positions").at(0).at("funding_quote_per_day").is_null(),
+            "a position without funding reported one");
+    const Json funded_positions = Json::array(
+        {Json{{"venue", "bybit"}, {"symbol", "BTCUSDT"}, {"side", "long"}, {"size", "2"}, {"entry", "100"},
+              {"mark", "110"}, {"leverage", "10"}, {"maintenance_margin_bps", "50"}, {"funding_bps", "1"},
+              {"interval_minutes", "480"}},
+         Json{{"venue", "okx"}, {"symbol", "ETHUSDT"}, {"side", "short"}, {"size", "1"}, {"entry", "50"},
+              {"mark", "45"}, {"leverage", "5"}, {"maintenance_margin_bps", "100"}, {"funding_bps", "1"},
+              {"interval_minutes", "480"}}});
+    const auto funded_book = assess_portfolio(funded_positions, std::nullopt);
+    require(funded_book.at("portfolio").at("funding_quote_per_interval") == "0.0175" &&
+                funded_book.at("portfolio").at("funding_quote_per_day") == "0.0525",
+            "portfolio funding changed");
+    require(funded_book.at("positions").at(0).at("funding_quote_per_day") == "0.066" &&
+                funded_book.at("positions").at(1).at("funding_quote_per_day") == "-0.0135",
+            "position funding changed");
+    bool interval_rejected = false;
+    try {
+        (void)assess_portfolio(Json::array({Json{{"side", "long"}, {"size", "1"}, {"mark", "10"}, {"leverage", "10"},
+                                                 {"funding_bps", "1"}, {"interval_minutes", "0"}}}),
+                               std::nullopt);
+    } catch (const std::invalid_argument &) {
+        interval_rejected = true;
+    }
+    require(interval_rejected, "a zero funding interval was accepted");
+
     // Per-venue margin accounts: each exchange account has its own equity.
     const std::map<string, mpq_class> venue_equity{{"bybit", 10}, {"okx", 5}, {"kraken", 1}};
     const auto accounts = assess_portfolio(positions, std::nullopt, {}, venue_equity).at("margin_accounts");
