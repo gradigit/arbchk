@@ -1467,6 +1467,7 @@ Json statistics(Source &source, const std::filesystem::path &path,
     std::optional<std::int64_t> last_sequence;
     std::size_t sequence_gaps = 0, sequence_out_of_order = 0, sequence_duplicates = 0;
     Measure gross, net, durations, transit, skew, spread, microprice, effective, trade_size, mid_age;
+    std::map<string, Measure> venue_transit;
     struct Depth {
         mpq_class bid_base = 0, ask_base = 0, bid_quote = 0, ask_quote = 0;
     };
@@ -1591,8 +1592,11 @@ Json statistics(Source &source, const std::filesystem::path &path,
             if (record.contains("venue") && record.at("venue").is_string())
                 ++venues[record.at("venue").get<string>()];
             const auto exchanged = measure(record, "exchange_ms"), received = measure(record, "received_ms");
-            if (exchanged && received && *received >= *exchanged)
+            const string feed = string(word(record, "venue"));
+            if (exchanged && received && *received >= *exchanged) {
                 transit.add(*received - *exchanged);
+                venue_transit[feed].add(*received - *exchanged);
+            }
             if (!exchanged)
                 ++missing_exchange;
             if (crossed_book(record))
@@ -1692,6 +1696,9 @@ Json statistics(Source &source, const std::filesystem::path &path,
              track.signs ? Json(std::to_string(static_cast<double>(track.same_sign) / track.signs))
                          : Json(nullptr)}};
     }
+    Json venue_transit_out = Json::object();
+    for (const auto &[venue, values] : venue_transit)
+        venue_transit_out[venue] = values.report(quantiles);
     Json depth_out = Json::object();
     for (const auto &[threshold, bucket] : depth) {
         depth_out[std::to_string(threshold)] = {
@@ -1715,7 +1722,9 @@ Json statistics(Source &source, const std::filesystem::path &path,
                     {"mid_age_ms", mid_age.report(quantiles)},
                     {"size", trade_size.report(quantiles)}}},
         {"books", {{"count", books}, {"venues", std::move(venue_counts)},
-                   {"exchange_to_receive_ms", transit.report(quantiles)}, {"missing_exchange_time", missing_exchange},
+                   {"exchange_to_receive_ms", transit.report(quantiles)},
+                   {"exchange_to_receive_by_venue", std::move(venue_transit_out)},
+                   {"missing_exchange_time", missing_exchange},
                    {"crossed_books", crossed}, {"sequence_gaps", sequence_gaps},
                    {"sequence_out_of_order", sequence_out_of_order},
                    {"sequence_duplicates", sequence_duplicates},
