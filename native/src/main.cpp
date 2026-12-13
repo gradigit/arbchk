@@ -56,7 +56,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check evidence walk FILE --venue ID --market NAME [--side buy|sell] [--size DECIMAL] [--fee-bps DECIMAL]
   arb-check gaps [--asset ASSET] [--limit N] [--state-dir DIR] [--json]
   arb-check schema [NAME] [--list]
-  arb-check fees [--volume N] [--fee-profile FILE] [--fee-group ID=GROUP] [--json]
+  arb-check fees [--volume N] [--fee-profile FILE] [--fee-group ID=GROUP] [--venue ID] [--json]
   arb-check accounts --limits FILE [--legs FILE] [--opening FILE] [--at MILLIS] [--json]
   arb-check positions --input FILE [--equity DECIMAL] [--venue-equity ID=AMOUNT]... [--stress BPS]... [--json]
   arb-check options --input FILE [--as-of MILLIS|ISO8601] [--rate N] [--scenario SPOT_BPS[,VOL_BPS[,DAYS]]]... [--hedge DELTA] [--json]
@@ -511,7 +511,7 @@ int run(int argc, char **argv) {
         return 0;
     }
     if (cmd == "fees") {
-        auto v = parse(argc, argv, 2, {"--json", "--volume", "--fee-profile", "--fee-group"});
+        auto v = parse(argc, argv, 2, {"--json", "--volume", "--fee-profile", "--fee-group", "--venue"});
         std::optional<std::filesystem::path> path;
         if (v.contains("--fee-profile"))
             path = value(v, "--fee-profile", "");
@@ -529,8 +529,11 @@ int run(int argc, char **argv) {
         PricingOptions pricing;
         auto provenance = apply_fee_profile(pricing, load_fee_profile(path, adapters), groups);
         apply_fee_defaults(pricing, provenance, volume);
+        const string only = value(v, "--venue", "");
         Json rows = Json::object();
         for (const auto &[venue, taker] : pricing.venue_fee_bps) {
+            if (!only.empty() && venue != only)
+                continue;
             Json row = {{"taker_bps", taker},
                         {"maker_bps", pricing.venue_maker_fee_bps.contains(venue)
                                           ? Json(pricing.venue_maker_fee_bps.at(venue))
@@ -542,6 +545,17 @@ int run(int argc, char **argv) {
             if (provenance.contains("default_sources") && provenance.at("default_sources").contains(venue))
                 for (const auto &[key, value] : provenance.at("default_sources").at(venue).items())
                     row[key] = value;
+            if (!only.empty()) {
+                const auto &table = default_fees();
+                if (const auto found = table.find(venue); found != table.end() && !found->second.tiers.empty()) {
+                    Json tiers = Json::array();
+                    for (const auto &tier : found->second.tiers)
+                        tiers.push_back(Json{{"min_volume", tier.min_volume},
+                                             {"maker_bps", tier.maker_bps},
+                                             {"taker_bps", tier.taker_bps}});
+                    row["tiers"] = std::move(tiers);
+                }
+            }
             rows[venue] = std::move(row);
         }
         const Json table = {{"schema_version", 1},
@@ -552,12 +566,18 @@ int run(int argc, char **argv) {
             std::cout << table.dump() << "\n";
         } else {
             std::cout << "Venue\tTaker\tMaker\tCurrency\tSource\tTier volume\n";
-            for (const auto &[venue, row] : table.at("venues").items())
+            for (const auto &[venue, row] : table.at("venues").items()) {
                 std::cout << venue << "\t" << row.at("taker_bps").get<string>() << "\t"
                           << (row.at("maker_bps").is_null() ? "-" : row.at("maker_bps").get<string>()) << "\t"
                           << row.at("fee_currency").get<string>() << "\t" << row.at("origin").get<string>() << "\t"
                           << (row.contains("tier_min_volume") ? row.at("tier_min_volume").get<string>() : "-")
                           << "\n";
+                if (row.contains("tiers"))
+                    for (const auto &tier : row.at("tiers"))
+                        std::cout << "  tier >= " << tier.at("min_volume").get<string>() << "\tmaker "
+                                  << tier.at("maker_bps").get<string>() << "\ttaker "
+                                  << tier.at("taker_bps").get<string>() << "\n";
+            }
         }
         return 0;
     }
