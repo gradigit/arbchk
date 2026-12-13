@@ -19,7 +19,7 @@ license-files = [
 ]
 
 [project.optional-dependencies]
-legacy = ["ccxt==4.5.96", "requests>=2.33.0,<3"]
+legacy = ["ccxt==4.5.97", "requests>=2.33.0,<3"]
 
 [tool.scikit-build]
 wheel.packages = ["src/arbitrage_checker"]
