@@ -11,8 +11,15 @@ struct OptionQuote {
     double size{1}; // contracts held; net greeks are size-weighted
 };
 
+// A re-pricing scenario: shift the underlying, scale every implied vol and
+// roll the valuation forward by whole days.
+struct OptionScenario {
+    int spot_bps{}, vol_bps{}, days{};
+};
+
 // Black-Scholes value, implied volatility and greeks at a valuation time.
 // Per-contract greeks are per unit; the net section sums them size-weighted
-// per underlying.
-Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, double rate = 0.0);
+// per underlying. Scenarios reprice the chain and report P&L per contract.
+Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, double rate = 0.0,
+                     const std::vector<OptionScenario> &scenarios = {});
 } // namespace arb
