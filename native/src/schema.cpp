@@ -105,6 +105,20 @@ Json output_schema(const string &name, bool list) {
                                 {"account_limits", object_type},
                                 {"opening_balances", object_type}};
 
+    Json detail_properties = {
+        {"schema_version", version},
+        {"source", text},
+        {"format", text},
+        {"evidence", object_type},
+        {"line_verified", {{"type", "boolean"}}},
+        {"offset_verified", {{"type", Json::array({"boolean", "null"})}}},
+        {"hash_verified", {{"type", Json::array({"boolean", "null"})}}},
+        {"start", integer},
+        {"next_start", {{"type", Json::array({"integer", "null"})}}},
+        {"truncated", {{"type", "boolean"}}},
+        {"value", object_type}};
+    Json keys_properties = {{"schema_version", version}, {"path", text}, {"venues", object_type}};
+
     const std::map<string, Json> schemas = {
         {"venues", object("arb-check venues", Json::array({"schema_version", "venues"}),
                           std::move(venues_properties))},
@@ -141,6 +155,12 @@ Json output_schema(const string &name, bool list) {
          object("arb-check gaps", Json::array({"schema_version", "root", "runs"}), std::move(gaps_properties))},
         {"accounts",
          object("arb-check accounts", Json::array({"schema_version"}), std::move(accounts_properties))},
+        {"evidence-detail",
+         object("arb-check evidence detail",
+                Json::array({"schema_version", "source", "format", "evidence", "line_verified"}),
+                std::move(detail_properties))},
+        {"keys",
+         object("arb-check keys", Json::array({"schema_version", "path", "venues"}), std::move(keys_properties))},
     };
     if (list) {
         Json names = Json::array();
