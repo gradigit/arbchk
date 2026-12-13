@@ -53,6 +53,7 @@ void test_schema();
 void test_fee_defaults();
 void test_keys();
 void test_signing();
+void test_pnl();
 void test_funding_basket();
 void test_portfolio();
 void test_options();
@@ -99,6 +100,7 @@ int main(int argc, char **argv) {
         {"fee_defaults", test_fee_defaults},
         {"keys", test_keys},
         {"signing", test_signing},
+        {"pnl", test_pnl},
         {"funding_basket", test_funding_basket},
         {"portfolio", test_portfolio},
         {"options", test_options},
