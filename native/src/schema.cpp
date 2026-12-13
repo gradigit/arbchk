@@ -56,6 +56,21 @@ Json output_schema(const string &name, bool list) {
          {{"type", "object"},
           {"required", Json::array({"gross_notional", "net_exposure", "unrealized_pnl", "initial_margin",
                                     "maintenance_margin"})}}}};
+    Json option_properties = {{"contract", text}, {"type", text}, {"strike", text},
+                              {"expiry_ms", integer}, {"mark", text}, {"time_to_expiry_years", text}};
+    for (const auto *key : {"implied_vol", "delta", "gamma", "vega", "theta"})
+        option_properties[key] = {{"type", Json::array({"string", "null"})}};
+    Json options_properties = {
+        {"schema_version", version},
+        {"as_of_ms", integer},
+        {"rate", text},
+        {"contracts",
+         {{"type", "array"},
+          {"items",
+           {{"type", "object"},
+            {"required", Json::array({"contract", "type", "strike", "expiry_ms", "mark", "time_to_expiry_years",
+                                      "implied_vol", "delta", "gamma", "vega", "theta"})},
+            {"properties", option_properties}}}}}};
 
     const std::map<string, Json> schemas = {
         {"venues", object("arb-check venues", Json::array({"schema_version", "venues"}),
@@ -74,6 +89,9 @@ Json output_schema(const string &name, bool list) {
         {"positions",
          object("arb-check positions", Json::array({"schema_version", "positions", "portfolio"}),
                 std::move(portfolio_properties))},
+        {"options",
+         object("arb-check options", Json::array({"schema_version", "as_of_ms", "rate", "contracts"}),
+                std::move(options_properties))},
     };
     if (list) {
         Json names = Json::array();

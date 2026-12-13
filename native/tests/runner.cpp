@@ -54,6 +54,7 @@ void test_fee_defaults();
 void test_keys();
 void test_signing();
 void test_portfolio();
+void test_options();
 void test_wire();
 void test_wire_korea_ab();
 void test_wire_korea_cd();
@@ -98,6 +99,7 @@ int main(int argc, char **argv) {
         {"keys", test_keys},
         {"signing", test_signing},
         {"portfolio", test_portfolio},
+        {"options", test_options},
         {"wire", test_wire},
         {"wire_korea_ab", test_wire_korea_ab},
         {"wire_korea_cd", test_wire_korea_cd},

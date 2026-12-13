@@ -1,0 +1,50 @@
+#include "arb/options.hpp"
+
+#include <cmath>
+#include <stdexcept>
+
+namespace {
+using namespace arb;
+void require(bool condition, const char *reason) {
+    if (!condition)
+        throw std::runtime_error(reason);
+}
+bool close(const Json &value, double expected, double tolerance) {
+    return value.is_string() && std::abs(std::stod(value.get<string>()) - expected) <= tolerance;
+}
+} // namespace
+
+void test_options() {
+    const Millis as_of = 1700000000000;
+    const Millis year = as_of + 365LL * 24 * 3600 * 1000;
+    // Known Black-Scholes values at S=K=100, r=0, T=1, sigma=0.2.
+    const std::vector<OptionQuote> quotes{{"BTC-C", "call", 100, 100, 7.965567455405804, year},
+                                          {"BTC-P", "put", 100, 100, 7.965567455405804, year}};
+    const auto report = analyze_options(quotes, as_of);
+    const auto &call = report.at("contracts").at(0);
+    const auto &put = report.at("contracts").at(1);
+    require(call.at("time_to_expiry_years").get<string>() == "1", "year fraction changed");
+    require(close(call.at("implied_vol"), 0.2, 1e-6), "implied vol changed");
+    require(close(call.at("delta"), 0.539827837277029, 1e-8), "delta changed");
+    require(close(call.at("gamma"), 0.01984762737385059, 1e-8), "gamma changed");
+    require(close(call.at("vega"), 0.39695254747701175, 1e-8), "vega changed");
+    require(close(call.at("theta"), -0.010875412259644158, 1e-8), "theta changed");
+    // Put-call parity: with r=0 and S=K both sides price the same and share the IV.
+    require(call.at("implied_vol") == put.at("implied_vol"), "put-call parity changed");
+    require(close(put.at("delta"), 0.539827837277029 - 1, 1e-8), "put delta changed");
+    // A price at intrinsic value has no implied vol, so no greeks.
+    const std::vector<OptionQuote> intrinsic{{"ITM", "call", 100, 50, 50, year}};
+    const auto flat = analyze_options(intrinsic, as_of).at("contracts").at(0);
+    require(flat.at("implied_vol").is_null() && flat.at("delta").is_null(),
+            "an intrinsic-only price produced greeks");
+    for (const auto &bad : {OptionQuote{"X", "swap", 100, 100, 1, year}, OptionQuote{"X", "call", 0, 100, 1, year},
+                            OptionQuote{"X", "call", 100, 100, 1, as_of}}) {
+        bool rejected = false;
+        try {
+            (void)analyze_options({bad}, as_of);
+        } catch (const std::invalid_argument &) {
+            rejected = true;
+        }
+        require(rejected, "invalid option was accepted");
+    }
+}
