@@ -67,6 +67,8 @@ Json output_schema(const string &name, bool list) {
                                       "time_to_expiry_years", "implied_vol", "delta", "gamma", "vega", "theta"})},
             {"properties", option_properties}}}}}};
 
+    Json pnl_properties = {{"schema_version", version}, {"method", text}, {"ledger", array_type}};
+
     const std::map<string, Json> schemas = {
         {"venues", object("arb-check venues", Json::array({"schema_version", "venues"}),
                           std::move(venues_properties))},
@@ -81,6 +83,9 @@ Json output_schema(const string &name, bool list) {
         {"evidence-replay",
          object("arb-check evidence replay", Json::array({"schema_version", "source", "format", "as_of_ms"}),
                 std::move(replay_properties))},
+        {"pnl",
+         object("arb-check pnl", Json::array({"schema_version", "method", "ledger"}),
+                std::move(pnl_properties))},
         {"options",
          object("arb-check options", Json::array({"schema_version", "as_of_ms", "rate", "contracts"}),
                 std::move(options_properties))},

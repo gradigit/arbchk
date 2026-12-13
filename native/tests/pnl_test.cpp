@@ -1,0 +1,75 @@
+#include "arb/pnl.hpp"
+
+#include <stdexcept>
+
+namespace {
+using namespace arb;
+void require(bool condition, const char *reason) {
+    if (!condition)
+        throw std::runtime_error(reason);
+}
+Json fill(const char *side, const char *amount, const char *price, const char *fee = nullptr) {
+    Json value = {{"asset", "BTC"}, {"quote", "USDT"}, {"side", side}, {"amount", amount}, {"price", price}};
+    if (fee)
+        value["fee"] = fee;
+    return value;
+}
+} // namespace
+
+void test_pnl() {
+    const Json ledger = Json::array(
+        {fill("buy", "2", "100", "0.1"), fill("buy", "1", "110", "0.05"), fill("sell", "2", "120", "0.2")});
+    const auto fifo = pnl_ledger(ledger, "fifo").at("ledger").at(0);
+    require(fifo.at("realized_pnl") == "40" && fifo.at("fees") == "0.35" && fifo.at("net_pnl") == "39.65",
+            "fifo realized pnl changed");
+    require(fifo.at("open_amount") == "1" && fifo.at("open_cost") == "110" && fifo.at("average_entry") == "110",
+            "fifo open lot changed");
+    require(fifo.at("closed") == "2" && fifo.at("fills") == 3, "fifo counters changed");
+
+    // A short opened by a sell and covered by a buy.
+    const auto short_cover = pnl_ledger(Json::array({fill("sell", "1", "50"), fill("buy", "1", "40")}), "fifo")
+                                 .at("ledger").at(0);
+    require(short_cover.at("realized_pnl") == "10" && short_cover.at("open_amount") == "0" &&
+                short_cover.at("average_entry").is_null(),
+            "short cover changed");
+
+    // A sell larger than the long book flips into a short at the sell price.
+    const auto flip = pnl_ledger(Json::array({fill("buy", "1", "100"), fill("sell", "2", "110")}), "fifo")
+                          .at("ledger").at(0);
+    require(flip.at("realized_pnl") == "10" && flip.at("open_amount") == "-1" && flip.at("open_cost") == "-110",
+            "fifo flip changed");
+
+    // Average cost blends the two buys to 150 before the sale realizes 30.
+    const auto average =
+        pnl_ledger(Json::array({fill("buy", "2", "100"), fill("buy", "2", "200"), fill("sell", "1", "180")}),
+                   "average").at("ledger").at(0);
+    require(average.at("realized_pnl") == "30" && average.at("open_amount") == "3" &&
+                average.at("average_entry") == "150" && average.at("open_cost") == "450",
+            "average cost changed");
+
+    // Same asset in a different quote is a separate ledger row.
+    const auto split = pnl_ledger(
+        Json::array({fill("buy", "1", "100"), Json{{"asset", "BTC"}, {"quote", "USD"}, {"side", "sell"},
+                                                   {"amount", "1"}, {"price", "101"}}}),
+        "fifo");
+    require(split.at("ledger").size() == 2, "quote groups were merged");
+
+    for (const auto &bad : {Json::array({Json{{"asset", "BTC"}, {"side", "hold"}, {"amount", "1"}, {"price", "1"}}}),
+                            Json::array({Json{{"asset", "BTC"}, {"side", "buy"}, {"amount", "0"}, {"price", "1"}}}),
+                            Json::array({Json{{"asset", "BTC"}, {"side", "buy"}, {"amount", "1"}}})}) {
+        bool rejected = false;
+        try {
+            (void)pnl_ledger(bad, "fifo");
+        } catch (const std::invalid_argument &) {
+            rejected = true;
+        }
+        require(rejected, "an invalid fill was accepted");
+    }
+    bool method_rejected = false;
+    try {
+        (void)pnl_ledger(ledger, "lifo");
+    } catch (const std::invalid_argument &) {
+        method_rejected = true;
+    }
+    require(method_rejected, "an unknown matching method was accepted");
+}

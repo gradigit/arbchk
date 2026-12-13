@@ -8,6 +8,7 @@
 #include "arb/account_limits.hpp"
 #include "arb/mixed_capacity.hpp"
 #include "arb/observe.hpp"
+#include "arb/pnl.hpp"
 #include "arb/options.hpp"
 #include "arb/research_store.hpp"
 #include "arb/schema.hpp"
@@ -683,6 +684,15 @@ int run(int argc, char **argv) {
                               entry.contains("size") ? numeric(entry, "size") : 1.0});
         }
         std::cout << analyze_options(quotes, as_of, rate, scenarios).dump(v.contains("--json") ? -1 : 2) << "\n";
+        return 0;
+    }
+    if (cmd == "pnl") {
+        auto v = parse(argc, argv, 2, {"--input", "--method", "--json"});
+        if (!v.contains("--input"))
+            throw std::invalid_argument("pnl requires --input FILE");
+        std::cout << pnl_ledger(read_config(value(v, "--input", "")), value(v, "--method", "fifo"))
+                         .dump(v.contains("--json") ? -1 : 2)
+                  << "\n";
         return 0;
     }
     const bool live = cmd == "live" || cmd == "tui" || cmd == "observe";
