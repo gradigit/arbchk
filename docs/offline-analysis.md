@@ -153,6 +153,25 @@ For a saved NDJSON archive this reports event counts and, per area:
 - `volatility`: per venue and market mid volatility in bps and return-sign
   persistence.
 
+## Execution receipts
+
+```sh
+arb-check evidence walk capture.ndjson --venue binance --market BTC/USDT --size 1.5 --fee-bps 10 --json
+arb-check evidence walk capture.ndjson --market BTC/USDT --size 1.5 --json
+arb-check evidence walk capture.ndjson --market BTC/USDT --size 10 --plan --json
+```
+
+`evidence walk` keeps the latest book per venue and market from a capture and
+fills a requested size level by level.
+
+- With `--venue` it returns one receipt: per-level `fills`, `filled` and
+  `remaining`, `notional`, `average_price`, `worst_price`, `slippage_bps`
+  against the mid, and with `--fee-bps` the `fee_quote` and `net_quote`.
+- Without `--venue` it walks every saved book for the market and ranks the
+  receipts best price first (cheapest to buy, richest to sell) under `venues`.
+- `--plan` allocates the size across all books, cheapest level first,
+  reporting each venue's fill and the combined `average_price` and `remaining`.
+
 ## Machine contracts
 
 `arb-check schema [NAME] [--list]` prints the JSON Schema for a command's
