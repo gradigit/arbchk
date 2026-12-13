@@ -55,7 +55,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check schema [NAME] [--list]
   arb-check fees [--volume N] [--fee-profile FILE] [--fee-group ID=GROUP] [--json]
   arb-check accounts --limits FILE [--legs FILE] [--opening FILE] [--at MILLIS] [--json]
-  arb-check options --input FILE [--as-of MILLIS] [--rate N] [--json]
+  arb-check options --input FILE [--as-of MILLIS] [--rate N] [--scenario SPOT_BPS[,VOL_BPS[,DAYS]]]... [--json]
   arb-check funding --input FILE [--json]
   arb-check keys [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
@@ -153,7 +153,8 @@ Values parse(int argc, char **argv, int begin, const std::set<string> &options) 
         if (!options.contains(key))
             throw std::invalid_argument("unexpected option: " + key);
         if (out.contains(key) && key != "--venue-fee" && key != "--venue-quote" &&
-            key != "--venue-maker-fee" && key != "--fee-currency" && key != "--fee-group")
+            key != "--venue-maker-fee" && key != "--fee-currency" && key != "--fee-group" &&
+            key != "--scenario")
             throw std::invalid_argument("duplicate option: " + key);
         if (flags.contains(key))
             out[key].push_back("true");
@@ -608,7 +609,7 @@ int run(int argc, char **argv) {
         return 0;
     }
     if (cmd == "options") {
-        auto v = parse(argc, argv, 2, {"--input", "--as-of", "--rate", "--json"});
+        auto v = parse(argc, argv, 2, {"--input", "--as-of", "--rate", "--scenario", "--json"});
         if (!v.contains("--input"))
             throw std::invalid_argument("options requires --input FILE");
         Millis as_of = now_ms();
@@ -652,6 +653,27 @@ int run(int argc, char **argv) {
             }
             throw std::invalid_argument(string("option ") + key + " is not a number");
         };
+        std::vector<OptionScenario> scenarios;
+        if (v.contains("--scenario"))
+            for (const auto &text : v.at("--scenario")) {
+                std::vector<string> pieces;
+                std::istringstream in(text);
+                for (string piece; std::getline(in, piece, ',');)
+                    pieces.push_back(piece);
+                if (text.empty() || text.back() == ',' || pieces.empty() || pieces.size() > 3)
+                    throw std::invalid_argument("--scenario expects SPOT_BPS[,VOL_BPS[,DAYS]]");
+                OptionScenario scenario;
+                int *fields[3] = {&scenario.spot_bps, &scenario.vol_bps, &scenario.days};
+                for (std::size_t i = 0; i < pieces.size(); ++i) {
+                    int parsed = 0;
+                    const auto [end, error] =
+                        std::from_chars(pieces[i].data(), pieces[i].data() + pieces[i].size(), parsed);
+                    if (error != std::errc{} || end != pieces[i].data() + pieces[i].size())
+                        throw std::invalid_argument("--scenario expects SPOT_BPS[,VOL_BPS[,DAYS]]");
+                    *fields[i] = parsed;
+                }
+                scenarios.push_back(scenario);
+            }
         std::vector<OptionQuote> quotes;
         for (const auto &entry : document) {
             if (!entry.is_object() || !entry.contains("contract") || !entry.at("contract").is_string() ||
@@ -662,7 +684,7 @@ int run(int argc, char **argv) {
                               static_cast<Millis>(numeric(entry, "expiry_ms")),
                               entry.contains("size") ? numeric(entry, "size") : 1.0});
         }
-        std::cout << analyze_options(quotes, as_of, rate).dump(v.contains("--json") ? -1 : 2) << "\n";
+        std::cout << analyze_options(quotes, as_of, rate, scenarios).dump(v.contains("--json") ? -1 : 2) << "\n";
         return 0;
     }
     if (cmd == "funding") {
