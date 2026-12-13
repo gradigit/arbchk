@@ -9,8 +9,9 @@ namespace arb {
 namespace {
 struct Group {
     string asset, quote;
-    mpq_class realized = 0, fees = 0, closed = 0, bought = 0, sold = 0;
+    mpq_class realized = 0, fees = 0, closed = 0, bought = 0, sold = 0, funding = 0;
     mpq_class peak = 0, max_drawdown = 0;
+    std::size_t funding_events = 0;
     std::size_t fills = 0;
     // FIFO lots: positive amount is long, negative is short; price is the lot entry.
     std::deque<std::pair<mpq_class, mpq_class>> lots;
@@ -110,6 +111,18 @@ Json pnl_ledger(const Json &document, const string &method) {
         throw std::invalid_argument("pnl needs a nonempty fills array");
     std::map<std::pair<string, string>, Group> groups;
     for (const auto &fill : fills) {
+        if (fill.is_object() && fill.value("kind", string{}) == "funding") {
+            if (!fill.contains("asset") || !fill.at("asset").is_string() || !fill.contains("amount"))
+                throw std::invalid_argument("funding entry needs asset and amount");
+            const string asset = fill.at("asset").get<string>();
+            const string quote = fill.value("quote", string{});
+            auto &group = groups[{asset, quote}];
+            group.asset = asset;
+            group.quote = quote;
+            group.funding += parse_decimal(scalar(fill.at("amount")));
+            ++group.funding_events;
+            continue;
+        }
         require_fill(fill);
         const string asset = fill.at("asset").get<string>();
         const string quote = fill.value("quote", string{});
@@ -164,7 +177,9 @@ Json pnl_ledger(const Json &document, const string &method) {
                         {"closed", decimal_text(group.closed)},
                         {"realized_pnl", decimal_text(group.realized)},
                         {"fees", decimal_text(group.fees)},
-                        {"net_pnl", decimal_text(group.realized - group.fees)},
+                        {"funding", decimal_text(group.funding)},
+                        {"funding_events", group.funding_events},
+                        {"net_pnl", decimal_text(group.realized + group.funding - group.fees)},
                         {"max_drawdown", decimal_text(group.max_drawdown)},
                         {"open_amount", decimal_text(open_amount)},
                         {"open_cost", decimal_text(open_cost)},

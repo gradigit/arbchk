@@ -68,6 +68,15 @@ void test_pnl() {
     }
     require(fee_asset_rejected, "a third-asset fee was accepted");
 
+    // Funding payments adjust net P&L without touching inventory.
+    const auto funded =
+        pnl_ledger(Json::array({fill("buy", "1", "100"),
+                                Json{{"asset", "BTC"}, {"quote", "USDT"}, {"kind", "funding"}, {"amount", "-2"}},
+                                fill("sell", "1", "120")}),
+                   "fifo").at("ledger").at(0);
+    require(funded.at("realized_pnl") == "20" && funded.at("funding") == "-2" &&
+                funded.at("net_pnl") == "18" && funded.at("open_amount") == "0",
+            "funding payment changed");
     // Realized P&L peaked at 20, gave back 20 on the short cover, so the
     // max drawdown is 20 even though the final realized P&L is zero.
     const auto drawdown = pnl_ledger(Json::array({fill("buy", "1", "100"), fill("sell", "1", "120"),
@@ -85,7 +94,8 @@ void test_pnl() {
 
     for (const auto &bad : {Json::array({Json{{"asset", "BTC"}, {"side", "hold"}, {"amount", "1"}, {"price", "1"}}}),
                             Json::array({Json{{"asset", "BTC"}, {"side", "buy"}, {"amount", "0"}, {"price", "1"}}}),
-                            Json::array({Json{{"asset", "BTC"}, {"side", "buy"}, {"amount", "1"}}})}) {
+                            Json::array({Json{{"asset", "BTC"}, {"side", "buy"}, {"amount", "1"}}}),
+                            Json::array({Json{{"asset", "BTC"}, {"kind", "funding"}}})}) {
         bool rejected = false;
         try {
             (void)pnl_ledger(bad, "fifo");
