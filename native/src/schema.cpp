@@ -76,6 +76,11 @@ Json output_schema(const string &name, bool list) {
                                       "time_to_expiry_years", "implied_vol", "delta", "gamma", "vega", "theta"})},
             {"properties", option_properties}}}}}};
 
+    Json funding_properties = {{"schema_version", version},
+                               {"asset", {{"type", Json::array({"string", "null"})}}},
+                               {"venues", array_type},
+                               {"basket", object_type}};
+
     const std::map<string, Json> schemas = {
         {"venues", object("arb-check venues", Json::array({"schema_version", "venues"}),
                           std::move(venues_properties))},
