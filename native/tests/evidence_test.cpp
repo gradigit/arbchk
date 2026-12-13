@@ -558,6 +558,11 @@ void capture_walk(const Scratch &scratch) {
                 inspected["bids"][0]["cumulative"] == "2" && inspected["asks"].size() == 2 &&
                 inspected["asks"][0]["price"] == "101" && inspected["asks"][1]["cumulative"] == "6",
             "book inspection changed");
+    const auto overview = run({"book", path, "--all"});
+    require(overview["books"].size() == 3 && overview["books"][0]["venue"] == "a" &&
+                overview["books"][0]["market"] == "BTC/USD" && overview["books"][1]["mid"] == "50.5" &&
+                overview["books"][2]["venue"] == "binance",
+            "book overview changed");
     const auto capped = run({"book", path, "--venue", "a", "--market", "BTC/USD", "--levels", "1"});
     require(capped["asks"].size() == 1, "level limit ignored");
     fails({"book", path, "--venue", "a", "--market", "NOPE"}, 1, "no book for a NOPE");

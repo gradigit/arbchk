@@ -53,6 +53,7 @@ struct Options {
     Mode mode = Mode::summary;
     string file, event, venue, market, side = "buy", pointer, hash;
     std::size_t levels = 10, prints = 10;
+    bool all = false;
     string size = "1", fee_bps, maker_fee_bps;
     string budget, report_quote = "USD", asset, format = "csv", local_quote = "KRW", reference_quote = "USDT";
     std::vector<string> sweep;
@@ -116,6 +117,10 @@ Options options(const std::vector<string> &args) {
         }
         if (key == "--fees" && o.mode == Mode::walk) {
             o.fees = true;
+            continue;
+        }
+        if (key == "--all" && o.mode == Mode::book) {
+            o.all = true;
             continue;
         }
         if (key == "--mixed") {
@@ -2283,17 +2288,19 @@ Json inspect_tape(Source &source, const Options &o, const std::filesystem::path 
 }
 
 Json inspect_book(Source &source, const Options &o, const std::filesystem::path &path) {
-    if (o.venue.empty())
+    if (!o.all && o.venue.empty())
         throw std::invalid_argument("evidence book needs --venue ID");
-    if (o.market.empty())
+    if (!o.all && o.market.empty())
         throw std::invalid_argument("evidence book needs --market NAME");
     const auto text_field = [](const Json &record, const char *key) {
         const auto found = record.find(key);
         return found != record.end() && found->is_string() ? found->get<string>() : string{};
     };
-    Json bids = Json::array(), asks = Json::array();
-    bool found = false;
-    Millis received = 0;
+    struct Saved {
+        Json bids = Json::array(), asks = Json::array();
+        Millis received = 0;
+    };
+    std::map<std::pair<string, string>, Saved> saved;
     std::uint64_t lines = 0;
     Line line;
     while (source.next(line, lines + 1)) {
@@ -2305,24 +2312,35 @@ Json inspect_book(Source &source, const Options &o, const std::filesystem::path 
         } catch (const std::exception &) {
             continue;
         }
-        if (!record.is_object() || text_field(record, "event") != "book" ||
-            text_field(record, "venue") != o.venue)
+        if (!record.is_object() || text_field(record, "event") != "book")
+            continue;
+        const string venue = text_field(record, "venue");
+        if (!o.all && venue != o.venue)
             continue;
         string market = text_field(record, "product");
         if (market.empty())
             market = text_field(record, "native_market_id");
-        if (market != o.market)
+        if (!o.all && market != o.market)
             continue;
+        auto &book = saved[{venue, market}];
         if (record.contains("bids") && record.at("bids").is_array())
-            bids = record.at("bids");
+            book.bids = record.at("bids");
         if (record.contains("asks") && record.at("asks").is_array())
-            asks = record.at("asks");
+            book.asks = record.at("asks");
         if (record.contains("received_ms") && record.at("received_ms").is_number_integer())
-            received = record.at("received_ms").get<Millis>();
-        found = true;
+            book.received = record.at("received_ms").get<Millis>();
     }
-    if (!found)
-        throw std::runtime_error("no book for " + o.venue + " " + o.market + " in " + path.string());
+    if (saved.empty())
+        throw std::runtime_error(o.all ? "no books in " + path.string()
+                                       : "no book for " + o.venue + " " + o.market + " in " + path.string());
+    const auto best_price = [](const Json &levels) {
+        try {
+            if (!levels.empty() && levels.front().is_array())
+                return parse_decimal(scalar(levels.front().at(0)));
+        } catch (const std::exception &) {
+        }
+        return mpq_class(0);
+    };
     const auto ladder = [&](const Json &levels) {
         Json rows = Json::array();
         mpq_class cumulative = 0;
@@ -2349,27 +2367,32 @@ Json inspect_book(Source &source, const Options &o, const std::filesystem::path 
         }
         return rows;
     };
-    mpq_class best_bid = 0, best_ask = 0;
-    try {
-        if (!bids.empty() && bids.front().is_array())
-            best_bid = parse_decimal(scalar(bids.front().at(0)));
-        if (!asks.empty() && asks.front().is_array())
-            best_ask = parse_decimal(scalar(asks.front().at(0)));
-    } catch (const std::exception &) {
+    const auto summary = [&](const string &venue, const string &market, const Saved &book) {
+        const mpq_class best_bid = best_price(book.bids), best_ask = best_price(book.asks);
+        const mpq_class mid = best_bid > 0 && best_ask > 0 ? (best_bid + best_ask) / 2 : mpq_class(0);
+        const mpq_class spread = mid > 0 ? (best_ask - best_bid) / mid * 10000 : mpq_class(0);
+        return Json{{"venue", venue},
+                    {"market", market},
+                    {"received_ms", book.received},
+                    {"best_bid", best_bid > 0 ? Json(decimal_text(best_bid)) : Json(nullptr)},
+                    {"best_ask", best_ask > 0 ? Json(decimal_text(best_ask)) : Json(nullptr)},
+                    {"mid", mid > 0 ? Json(decimal_text(mid)) : Json(nullptr)},
+                    {"spread_bps", mid > 0 ? Json(decimal_text(spread)) : Json(nullptr)},
+                    {"bid_levels", book.bids.size()},
+                    {"ask_levels", book.asks.size()}};
+    };
+    if (o.all) {
+        Json rows = Json::array();
+        for (const auto &[key, book] : saved)
+            rows.push_back(summary(key.first, key.second, book));
+        return Json{{"schema_version", 1}, {"source", path.string()}, {"books", std::move(rows)}};
     }
-    const mpq_class mid = best_bid > 0 && best_ask > 0 ? (best_bid + best_ask) / 2 : mpq_class(0);
-    const mpq_class spread = mid > 0 ? (best_ask - best_bid) / mid * 10000 : mpq_class(0);
-    return Json{{"schema_version", 1},
-                {"source", path.string()},
-                {"venue", o.venue},
-                {"market", o.market},
-                {"received_ms", received},
-                {"best_bid", best_bid > 0 ? Json(decimal_text(best_bid)) : Json(nullptr)},
-                {"best_ask", best_ask > 0 ? Json(decimal_text(best_ask)) : Json(nullptr)},
-                {"mid", mid > 0 ? Json(decimal_text(mid)) : Json(nullptr)},
-                {"spread_bps", mid > 0 ? Json(decimal_text(spread)) : Json(nullptr)},
-                {"bids", ladder(bids)},
-                {"asks", ladder(asks)}};
+    const auto &book = saved.begin()->second;
+    Json result = summary(o.venue, o.market, book);
+    result.update(Json{{"schema_version", 1}, {"source", path.string()}});
+    result["bids"] = ladder(book.bids);
+    result["asks"] = ladder(book.asks);
+    return result;
 }
 
 Json walk_book(Source &source, const Options &o, const std::filesystem::path &path) {
