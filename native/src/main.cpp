@@ -8,6 +8,7 @@
 #include "arb/account_limits.hpp"
 #include "arb/mixed_capacity.hpp"
 #include "arb/observe.hpp"
+#include "arb/funding_basket.hpp"
 #include "arb/options.hpp"
 #include "arb/research_store.hpp"
 #include "arb/schema.hpp"
@@ -55,6 +56,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check fees [--volume N] [--fee-profile FILE] [--fee-group ID=GROUP] [--json]
   arb-check accounts --limits FILE [--legs FILE] [--opening FILE] [--at MILLIS] [--json]
   arb-check options --input FILE [--as-of MILLIS] [--rate N] [--json]
+  arb-check funding --input FILE [--json]
   arb-check keys [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
   arb-check live ASSET [live options]
@@ -661,6 +663,14 @@ int run(int argc, char **argv) {
                               entry.contains("size") ? numeric(entry, "size") : 1.0});
         }
         std::cout << analyze_options(quotes, as_of, rate).dump(v.contains("--json") ? -1 : 2) << "\n";
+        return 0;
+    }
+    if (cmd == "funding") {
+        auto v = parse(argc, argv, 2, {"--input", "--json"});
+        if (!v.contains("--input"))
+            throw std::invalid_argument("funding requires --input FILE");
+        std::cout << funding_basket(read_config(value(v, "--input", ""))).dump(v.contains("--json") ? -1 : 2)
+                  << "\n";
         return 0;
     }
     const bool live = cmd == "live" || cmd == "tui" || cmd == "observe";
