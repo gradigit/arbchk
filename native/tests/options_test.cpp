@@ -38,6 +38,14 @@ void test_options() {
     require(close(net.at("delta"), 2 * 0.539827837277029 - 0.460172162722971, 1e-9), "net delta changed");
     require(close(net.at("gamma"), 3 * 0.01984762737385059, 1e-9), "net gamma changed");
     require(close(net.at("vega"), 3 * 0.39695254747701175, 1e-9), "net vega changed");
+    // The smile summary groups by expiry and picks the strike nearest the underlying.
+    const auto &smile = report.at("surface").at(0);
+    require(report.at("surface").size() == 1 && smile.at("atm_strike") == "100" &&
+                smile.at("strikes").size() == 1,
+            "surface grouping changed");
+    require(smile.at("atm_iv") == "0.2" && smile.at("strikes").at(0).at("call_iv") == "0.2" &&
+                smile.at("strikes").at(0).at("put_iv") == "0.2",
+            "surface iv changed");
     // Re-pricing scenarios: a 10% spot rally, a 10% vol rally and one year of decay.
     const std::vector<OptionScenario> scenarios{{1000, 0, 0}, {0, 1000, 0}, {0, 0, 365}};
     const auto shocked = analyze_options(quotes, as_of, 0.0, scenarios);
