@@ -474,6 +474,13 @@ void capture_statistics(const Scratch &scratch) {
     require(tape["matched"] == 2 && tape["trades"].size() == 1 && tape["trades"][0]["side"] == "sell" &&
                 tape["trades"][0]["price"] == "12",
             "tape inspection changed");
+    // An epoch change means the feed reconnected and older books are invalid.
+    const auto epochs = scratch.input("epochs.ndjson", R"({"event":"start","seq":1}
+{"event":"book","seq":2,"venue":"a","product":"BTC/USD","epoch":1,"received_ms":100,"bids":[["1","1"]],"asks":[["2","1"]]}
+{"event":"book","seq":3,"venue":"a","product":"BTC/USD","epoch":1,"received_ms":200,"bids":[["1","1"]],"asks":[["2","1"]]}
+{"event":"book","seq":4,"venue":"a","product":"BTC/USD","epoch":2,"received_ms":300,"bids":[["1","1"]],"asks":[["2","1"]]}
+{"event":"book","seq":5,"venue":"b","product":"BTC/USD","epoch":1,"received_ms":400,"bids":[["1","1"]],"asks":[["2","1"]]})");
+    require(run({"stats", epochs})["books"]["epoch_changes"] == 1, "epoch changes changed");
     const auto snapshot = scratch.input(
         "stats-snapshot.json",
         R"({"asset":"BTC","as_of_ms":1,"spot_spreads":[{"gross_bps":"2"},{"gross_bps":"5"}]})");
