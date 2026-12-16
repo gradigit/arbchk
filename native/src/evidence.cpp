@@ -1538,6 +1538,8 @@ Json statistics(Source &source, const std::filesystem::path &path,
     std::map<string, MidTrack> mids;
     std::optional<std::int64_t> last_sequence;
     std::size_t sequence_gaps = 0, sequence_out_of_order = 0, sequence_duplicates = 0;
+    std::map<string, std::int64_t> last_epoch;
+    std::size_t epoch_changes = 0;
     Measure gross, net, durations, transit, skew, spread, microprice, effective, trade_size, mid_age;
     struct TradeVenue {
         std::size_t count = 0, buys = 0, sells = 0;
@@ -1586,6 +1588,14 @@ Json statistics(Source &source, const std::filesystem::path &path,
             continue;
         }
         ++records;
+        if (record.contains("epoch") && record.at("epoch").is_number_integer()) {
+            const auto epoch = record.at("epoch").get<std::int64_t>();
+            const string feed = string(word(record, "venue"));
+            if (const auto previous = last_epoch.find(feed);
+                previous != last_epoch.end() && previous->second != epoch)
+                ++epoch_changes;
+            last_epoch[feed] = epoch;
+        }
         if (record.contains("seq") && record.at("seq").is_number_integer()) {
             const std::int64_t seq = record.at("seq").get<std::int64_t>();
             if (!last_sequence)
@@ -1854,7 +1864,8 @@ Json statistics(Source &source, const std::filesystem::path &path,
                    {"exchange_to_receive_by_venue", std::move(venue_transit_out)},
                    {"by_venue", std::move(venue_quality)},
                    {"missing_exchange_time", missing_exchange},
-                   {"crossed_books", crossed}, {"sequence_gaps", sequence_gaps},
+                   {"crossed_books", crossed}, {"epoch_changes", epoch_changes},
+                   {"sequence_gaps", sequence_gaps},
                    {"sequence_out_of_order", sequence_out_of_order},
                    {"sequence_duplicates", sequence_duplicates},
                    {"spread_bps", spread.report(quantiles)},
