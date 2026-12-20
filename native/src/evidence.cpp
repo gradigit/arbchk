@@ -1539,6 +1539,7 @@ Json statistics(Source &source, const std::filesystem::path &path,
     std::optional<std::int64_t> last_sequence;
     std::size_t sequence_gaps = 0, sequence_out_of_order = 0, sequence_duplicates = 0;
     std::map<string, std::int64_t> last_epoch;
+    std::map<string, std::size_t> venue_epoch_changes;
     std::size_t epoch_changes = 0;
     Measure gross, net, durations, transit, skew, spread, microprice, effective, trade_size, mid_age;
     struct TradeVenue {
@@ -1592,8 +1593,10 @@ Json statistics(Source &source, const std::filesystem::path &path,
             const auto epoch = record.at("epoch").get<std::int64_t>();
             const string feed = string(word(record, "venue"));
             if (const auto previous = last_epoch.find(feed);
-                previous != last_epoch.end() && previous->second != epoch)
+                previous != last_epoch.end() && previous->second != epoch) {
                 ++epoch_changes;
+                ++venue_epoch_changes[feed];
+            }
             last_epoch[feed] = epoch;
         }
         if (record.contains("seq") && record.at("seq").is_number_integer()) {
@@ -1828,6 +1831,7 @@ Json statistics(Source &source, const std::filesystem::path &path,
         venue_quality[venue] = {
             {"spread_bps", values.report(quantiles)},
             {"update_interval_ms", cadence == venue_cadence.end() ? Json{{"count", 0}} : cadence->second.report(quantiles)},
+            {"epoch_changes", venue_epoch_changes.contains(venue) ? venue_epoch_changes.at(venue) : 0},
             {"mean_top_imbalance",
              counted == venue_imbalance_count.end() || counted->second == 0
                  ? Json(nullptr)
