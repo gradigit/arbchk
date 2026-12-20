@@ -481,6 +481,9 @@ void capture_statistics(const Scratch &scratch) {
 {"event":"book","seq":4,"venue":"a","product":"BTC/USD","epoch":2,"received_ms":300,"bids":[["1","1"]],"asks":[["2","1"]]}
 {"event":"book","seq":5,"venue":"b","product":"BTC/USD","epoch":1,"received_ms":400,"bids":[["1","1"]],"asks":[["2","1"]]})");
     require(run({"stats", epochs})["books"]["epoch_changes"] == 1, "epoch changes changed");
+    require(run({"stats", epochs})["books"]["by_venue"]["a"]["epoch_changes"] == 1 &&
+                run({"stats", epochs})["books"]["by_venue"]["b"]["epoch_changes"] == 0,
+            "per-venue epoch changes changed");
     const auto snapshot = scratch.input(
         "stats-snapshot.json",
         R"({"asset":"BTC","as_of_ms":1,"spot_spreads":[{"gross_bps":"2"},{"gross_bps":"5"}]})");

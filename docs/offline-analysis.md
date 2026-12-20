@@ -167,7 +167,7 @@ For a saved NDJSON archive this reports event counts and, per area:
 - `books`: count per venue, exchange-to-receive latency quantiles (global and
   per venue), crossed and stale books, feed epoch changes (a reconnect
   invalidates older books), a per-venue `by_venue` table (spread quantiles,
-  mean top imbalance and update cadence), microprice distance from the mid,
+  mean top imbalance, update cadence and epoch changes), microprice distance from the mid,
   mean top imbalance, resting depth within 10, 25 and 50 bps, and sequence
   gaps, repeats or reordering across the capture stream.
 - `volatility`: per venue and market mid volatility in bps and return-sign
