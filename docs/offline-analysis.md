@@ -165,10 +165,11 @@ For a saved NDJSON archive this reports event counts and, per area:
   (round-trip cost in bps), the age of that mid at the trade, and a per-venue
   `by_venue` table (count, sides, volume, notional, VWAP).
 - `books`: count per venue, exchange-to-receive latency quantiles (global and
-  per venue), crossed and stale books, a per-venue `by_venue` table (spread
-  quantiles and mean top imbalance), microprice distance from the mid, mean
-  top imbalance, resting depth within 10, 25 and 50 bps, and sequence gaps,
-  repeats or reordering across the capture stream.
+  per venue), crossed and stale books, feed epoch changes (a reconnect
+  invalidates older books), a per-venue `by_venue` table (spread quantiles,
+  mean top imbalance and update cadence), microprice distance from the mid,
+  mean top imbalance, resting depth within 10, 25 and 50 bps, and sequence
+  gaps, repeats or reordering across the capture stream.
 - `volatility`: per venue and market mid volatility in bps and return-sign
   persistence.
 
@@ -198,11 +199,15 @@ ranking and the plan compare fee-adjusted prices, and every row reports
 
 ```sh
 arb-check evidence book capture.ndjson --venue binance --market BTC/USDT --levels 5 --json
+arb-check evidence book capture.ndjson --all --json
+arb-check evidence tape capture.ndjson --venue binance --market BTC/USDT --trades 20 --json
 ```
 
 `evidence book` prints the latest saved ladder for one venue and market -
 best bid and ask, mid, spread and cumulative base depth per level (capped by
-`--levels`, default 10) - so a receipt can be read against its book.
+`--levels`, default 10) - so a receipt can be read against its book. `--all`
+lists a compact row per saved book instead. `evidence tape` prints the latest
+trades for one venue and market plus the total `matched` count.
 
 ## Fees
 

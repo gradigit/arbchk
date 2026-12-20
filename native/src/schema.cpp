@@ -122,6 +122,23 @@ Json output_schema(const string &name, bool list) {
         {"truncated", {{"type", "boolean"}}},
         {"value", object_type}};
     Json keys_properties = {{"schema_version", version}, {"path", text}, {"venues", object_type}};
+    const Json nullable_text = {{"type", Json::array({"string", "null"})}};
+    Json book_properties = {{"schema_version", version},
+                            {"source", text},
+                            {"venue", text},
+                            {"market", text},
+                            {"received_ms", integer},
+                            {"best_bid", nullable_text},
+                            {"best_ask", nullable_text},
+                            {"mid", nullable_text},
+                            {"spread_bps", nullable_text},
+                            {"bid_levels", integer},
+                            {"ask_levels", integer},
+                            {"bids", array_type},
+                            {"asks", array_type}};
+    Json book_all_properties = {{"schema_version", version}, {"source", text}, {"books", array_type}};
+    Json tape_properties = {{"schema_version", version}, {"source", text},       {"venue", text},
+                            {"market", text},           {"matched", integer}, {"trades", array_type}};
 
     const std::map<string, Json> schemas = {
         {"venues", object("arb-check venues", Json::array({"schema_version", "venues"}),
@@ -141,6 +158,17 @@ Json output_schema(const string &name, bool list) {
          object("arb-check evidence walk",
                 Json::array({"schema_version", "source", "market", "side", "size"}),
                 std::move(walk_properties))},
+        {"evidence-book",
+         object("arb-check evidence book",
+                Json::array({"schema_version", "source", "venue", "market", "bids", "asks"}),
+                std::move(book_properties))},
+        {"evidence-book-all",
+         object("arb-check evidence book --all",
+                Json::array({"schema_version", "source", "books"}), std::move(book_all_properties))},
+        {"evidence-tape",
+         object("arb-check evidence tape",
+                Json::array({"schema_version", "source", "venue", "market", "matched", "trades"}),
+                std::move(tape_properties))},
         {"pnl",
          object("arb-check pnl", Json::array({"schema_version", "method", "ledger"}),
                 std::move(pnl_properties))},
