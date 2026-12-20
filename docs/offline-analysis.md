@@ -52,11 +52,18 @@ unit, then sums them size-weighted per underlying in `net`.
   underlying position delta and reports the buy or sell that neutralizes it.
   All contracts must share one underlying.
 - `--rate N` is a continuously compounded annual rate (default 0).
+- `--expiry TIME` (repeatable) keeps only the selected expiries; `expiries`
+  always lists the distinct expiries priced and an empty chain is rejected.
+- Each contract also reports `intrinsic`, `time_value` and `breakeven`.
 
 The `surface` section groups priced contracts per expiry: the ATM strike and
 its averaged IV, every strike's call and put IV, the strikes nearest 25 delta
-on each wing and the resulting `skew_25d`. The `payoff` section evaluates the
-sized chain at expiry on a grid from zero to twice the underlying, with
+on each wing and the resulting `skew_25d`. The `parity` section pairs calls
+and puts quoted at the same strike and expiry, derives each pair's implied
+forward (`K + (C - P) e^(rT)`), reports its deviation from the mean in bps,
+and gives the expiry's mean forward and dispersion across strikes so a
+put-call parity break is visible. The `payoff` section evaluates the sized
+chain at expiry on a grid from zero to twice the underlying, with
 interpolated breakevens and the best and worst P&L on the grid.
 
 ## Positions

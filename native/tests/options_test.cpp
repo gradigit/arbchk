@@ -26,6 +26,10 @@ void test_options() {
     require(call.at("time_to_expiry_years").get<string>() == "1", "year fraction changed");
     require(report.at("expiries").size() == 1 && report.at("expiries").at(0) == year,
             "expiry summary changed");
+    const auto &parity = report.at("parity").at(0);
+    require(parity.at("pairs").size() == 1 && parity.at("implied_forward") == "100" &&
+                parity.at("dispersion_bps").is_null(),
+            "single-strike parity changed");
     require(close(call.at("implied_vol"), 0.2, 1e-6), "implied vol changed");
     require(close(call.at("delta"), 0.539827837277029, 1e-8), "delta changed");
     require(close(call.at("gamma"), 0.01984762737385059, 1e-8), "gamma changed");
@@ -122,6 +126,29 @@ void test_options() {
         empty_rejected = true;
     }
     require(empty_rejected, "an empty chain was priced");
+    // Two strikes agreeing on the forward show no dispersion; a 5-cent put
+    // disagreement at the upper strike shifts it and both deviations.
+    const std::vector<OptionQuote> crossed{
+        {"C95", "call", 100, 95, 7.0, year, 1},   {"P95", "put", 100, 95, 2.0, year, 1},
+        {"C105", "call", 100, 105, 3.2, year, 1}, {"P105", "put", 100, 105, 8.25, year, 1}};
+    const auto cross = analyze_options(crossed, as_of);
+    const auto &cross_parity = cross.at("parity").at(0);
+    require(cross_parity.at("pairs").size() == 2 &&
+                close(cross_parity.at("pairs").at(0).at("implied_forward"), 100.0, 1e-9) &&
+                close(cross_parity.at("pairs").at(1).at("implied_forward"), 99.95, 1e-9),
+            "per-strike implied forward changed");
+    require(close(cross_parity.at("implied_forward"), 99.975, 1e-9), "mean implied forward changed");
+    require(close(cross_parity.at("dispersion_bps"), 5.001250312578144, 1e-6),
+            "parity dispersion changed");
+    require(close(cross_parity.at("pairs").at(0).at("deviation_bps"), 2.500625156289072, 1e-6),
+            "parity strike deviation changed");
+    bool duplicate_rejected = false;
+    try {
+        (void)analyze_options({quotes.at(0), quotes.at(0)}, as_of);
+    } catch (const std::invalid_argument &) {
+        duplicate_rejected = true;
+    }
+    require(duplicate_rejected, "a duplicate call was accepted");
     // 25-delta wings pick the strike nearest each delta: call 110 (0.36 beats
     // 0.72) and put 90 (-0.28 beats -0.64).
     const std::vector<OptionQuote> wings{{"C90", "call", 100, 90, 13.589108116054796, year},
