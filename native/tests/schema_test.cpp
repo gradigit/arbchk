@@ -36,6 +36,9 @@ void test_schema() {
     require(options.at("properties").contains("contracts") &&
                 options.at("properties").at("contracts").contains("items"),
             "options schema changed");
+    require(options.at("properties").contains("parity") &&
+                options.at("properties").contains("expiries"),
+            "options parity schema changed");
     bool rejected = false;
     try {
         (void)output_schema("nope", false);

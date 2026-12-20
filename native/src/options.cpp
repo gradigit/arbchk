@@ -115,6 +115,12 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
     };
     std::map<Millis, std::map<double, SmilePoint>> smiles;
     std::map<Millis, double> smile_underlying;
+    // Calls and puts quoted at the same strike imply a forward; disagreements
+    // between strikes at one expiry expose put-call parity violations.
+    struct ParityQuote {
+        std::optional<double> call, put;
+    };
+    std::map<std::pair<Millis, double>, std::map<double, ParityQuote>> parity_quotes;
     std::vector<std::optional<double>> ivs(quotes.size());
     std::vector<double> times(quotes.size());
     Json rows = Json::array();
@@ -129,6 +135,13 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
         if (quote.expiry_ms <= as_of_ms)
             throw std::invalid_argument("option expiry must be after the valuation time");
         const bool call = quote.type == "call";
+        {
+            auto &pair = parity_quotes[{quote.expiry_ms, quote.underlying}][quote.strike];
+            auto &slot = call ? pair.call : pair.put;
+            if (slot)
+                throw std::invalid_argument("duplicate " + quote.type + " at one strike and expiry");
+            slot = quote.mark;
+        }
         const double years = static_cast<double>(quote.expiry_ms - as_of_ms) / year_ms;
         const double sqrt_t = std::sqrt(years);
         const auto iv = implied_vol(quote.mark, call, quote.underlying, quote.strike, rate, years);
@@ -286,6 +299,51 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
     Json expiries = Json::array();
     for (const auto &[expiry, strikes] : smiles)
         expiries.push_back(expiry);
+    Json parity = Json::array();
+    for (const auto &[key, strikes] : parity_quotes) {
+        const auto &[expiry, underlying] = key;
+        const double growth = std::exp(rate * static_cast<double>(expiry - as_of_ms) / year_ms);
+        struct PairRow {
+            double strike, call, put, forward;
+        };
+        std::vector<PairRow> forwards;
+        for (const auto &[strike, quote] : strikes) {
+            if (!quote.call || !quote.put)
+                continue;
+            // C - P = e^(-rT) (F - K), so F = K + (C - P) e^(rT).
+            forwards.push_back({strike, *quote.call, *quote.put,
+                                strike + (*quote.call - *quote.put) * growth});
+        }
+        std::optional<double> mean_forward, dispersion;
+        if (!forwards.empty()) {
+            double sum = 0, low = forwards.front().forward, high = forwards.front().forward;
+            for (const auto &row : forwards) {
+                sum += row.forward;
+                low = std::min(low, row.forward);
+                high = std::max(high, row.forward);
+            }
+            mean_forward = sum / static_cast<double>(forwards.size());
+            if (forwards.size() > 1 && *mean_forward > 0)
+                dispersion = (high - low) / *mean_forward * 10000.0;
+        }
+        Json pairs = Json::array();
+        for (const auto &row : forwards) {
+            const bool deviation = mean_forward && *mean_forward > 0;
+            pairs.push_back(Json{{"strike", number_text(row.strike)},
+                                 {"call_mark", number_text(row.call)},
+                                 {"put_mark", number_text(row.put)},
+                                 {"implied_forward", number_text(row.forward)},
+                                 {"deviation_bps",
+                                  deviation ? Json(number_text((row.forward - *mean_forward) /
+                                                               *mean_forward * 10000.0))
+                                            : Json(nullptr)}});
+        }
+        parity.push_back(Json{{"expiry_ms", expiry},
+                              {"underlying", number_text(underlying)},
+                              {"implied_forward", mean_forward ? Json(number_text(*mean_forward)) : Json(nullptr)},
+                              {"dispersion_bps", dispersion ? Json(number_text(*dispersion)) : Json(nullptr)},
+                              {"pairs", std::move(pairs)}});
+    }
     Json report = {{"schema_version", 1},
                    {"as_of_ms", as_of_ms},
                    {"rate", number_text(rate)},
@@ -293,6 +351,7 @@ Json analyze_options(const std::vector<OptionQuote> &quotes, Millis as_of_ms, do
                    {"contracts", std::move(rows)},
                    {"net", std::move(net)},
                    {"surface", std::move(surface)},
+                   {"parity", std::move(parity)},
                    {"payoff", std::move(payoff)}};
     if (!scenarios.empty()) {
         Json results = Json::array();
