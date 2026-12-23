@@ -135,8 +135,11 @@ void stalled_pipe(bool drip) {
         const int flags = fcntl(p.fds[0], F_GETFL);
         require(fcntl(p.fds[0], F_SETFL, flags | O_NONBLOCK) != -1, "test reader flags");
         reader = std::thread([&] {
+            // Keep reading for as long as the producer may take: it writes
+            // nothing until the row is serialized.
             char buf[8192];
-            for (int i = 0; i < 200 && !done.load(); ++i) {
+            const auto give_up = std::chrono::steady_clock::now() + stall_limit;
+            while (!done.load() && std::chrono::steady_clock::now() < give_up) {
                 std::this_thread::sleep_for(10ms);
                 if (read(p.fds[0], buf, sizeof buf) > 0)
                     ++positive_reads;
