@@ -65,3 +65,16 @@ ENV PKG_CONFIG_PATH=/opt/arbchk/lib/pkgconfig CMAKE_PREFIX_PATH=/opt/arbchk
 # Builds run as the invoking user, not root; give it a writable home.
 ENV HOME=/tmp/home CCACHE_DIR=/ccache
 RUN mkdir -p /tmp/home /ccache && chmod 1777 /tmp/home /ccache
+
+# liburing, built as a static archive beside the other bundled libraries: the
+# daemon's event loop is written against io_uring.
+ARG LIBURING_VERSION=2.15
+ARG LIBURING_SHA256=8d052f2622dcb3678cbaee5ff582a87572672a6c0a56533cdda5b65cb636120a
+ADD --checksum=sha256:${LIBURING_SHA256} \
+    https://github.com/axboe/liburing/archive/refs/tags/liburing-${LIBURING_VERSION}.tar.gz \
+    /tmp/liburing.tar.gz
+RUN mkdir /tmp/liburing && tar -xzf /tmp/liburing.tar.gz -C /tmp/liburing --strip-components=1 \
+ && cd /tmp/liburing \
+ && ./configure --prefix=/opt/arbchk \
+ && make -j"$(nproc)" -C src ENABLE_SHARED=0 CFLAGS="-O2 -g0 -fPIC" install \
+ && cd / && rm -rf /tmp/liburing /tmp/liburing.tar.gz

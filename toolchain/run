@@ -4,22 +4,29 @@
 #
 #   toolchain/run cmake --preset release
 #   toolchain/run cmake --build --preset release
-#   toolchain/run --offline ctest --preset release
+#   toolchain/run --offline --io-uring ctest --preset release
 #
 # --offline removes the network (loopback only), which is how the test suite
 # is meant to run. Configure needs the network once to fetch pinned sources.
+# --io-uring lifts the container's system-call filter, because Docker's default
+# one refuses io_uring; the tests of the shared server are skipped without it.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # The tag follows the Dockerfile, so changing a pin rebuilds the image.
 image=${ARBCHK_TOOLCHAIN_IMAGE:-arbchk-toolchain:$(sha256sum "$root/toolchain/Dockerfile" | cut -c1-12)}
 network=()
-if [[ ${1:-} == --offline ]]; then
-    network=(--network none)
+syscalls=()
+while [[ ${1:-} == --offline || ${1:-} == --io-uring ]]; do
+    if [[ $1 == --offline ]]; then
+        network=(--network none)
+    else
+        syscalls=(--security-opt seccomp=unconfined)
+    fi
     shift
-fi
+done
 if [[ $# -eq 0 ]]; then
-    echo "usage: toolchain/run [--offline] COMMAND [ARG...]" >&2
+    echo "usage: toolchain/run [--offline] [--io-uring] COMMAND [ARG...]" >&2
     exit 2
 fi
 if ! docker image inspect "$image" >/dev/null 2>&1; then
@@ -30,7 +37,7 @@ mkdir -p "$cache"
 tty=()
 [[ -t 0 && -t 1 ]] && tty=(--interactive --tty)
 # SYS_PTRACE lets LeakSanitizer stop the process it is checking.
-exec docker run --rm --init --cap-add SYS_PTRACE "${tty[@]}" "${network[@]}" \
+exec docker run --rm --init --cap-add SYS_PTRACE "${tty[@]}" "${network[@]}" "${syscalls[@]}" \
     --user "$(id -u):$(id -g)" \
     --volume "$root:$root" --workdir "$root" \
     --volume "$cache:/ccache" \

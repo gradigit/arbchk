@@ -34,7 +34,7 @@ jobs:
       - name: Compile
         run: toolchain/run cmake --build --preset release
       - name: Run deterministic suites without network access
-        run: toolchain/run --offline ctest --preset release
+        run: toolchain/run --offline --io-uring ctest --preset release
       - name: Smoke-test the installed CLI and both skills
         run: |
           toolchain/run cmake --install build/release --prefix "$PWD/build/install" --component arbchk
@@ -71,4 +71,4 @@ jobs:
         # Keep this job on ephemeral runners: the sysctl would persist on self-hosted machines.
         run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Run deterministic suites under sanitizers
-        run: toolchain/run --offline ctest --preset asan
+        run: toolchain/run --offline --io-uring ctest --preset asan

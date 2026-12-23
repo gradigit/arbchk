@@ -38,6 +38,12 @@ target_include_directories(arb_curl SYSTEM INTERFACE ${CURL_INCLUDE_DIRS})
 target_compile_definitions(arb_curl INTERFACE CURL_STATICLIB)
 target_link_libraries(arb_curl INTERFACE "${ARB_CURL_ARCHIVE}" "${ARB_NGHTTP2_ARCHIVE}"
   OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB "${ARB_ZSTD_ARCHIVE}")
+# io_uring runs the shared server's socket loop. The image builds liburing as a static archive.
+find_library(ARB_URING_ARCHIVE NAMES liburing.a PATHS "${ARB_CURL_LIBDIR}" NO_DEFAULT_PATH REQUIRED)
+find_path(ARB_URING_INCLUDE NAMES liburing.h PATHS "${ARB_CURL_LIBDIR}/../include" NO_DEFAULT_PATH REQUIRED)
+add_library(arb_uring INTERFACE)
+target_include_directories(arb_uring SYSTEM INTERFACE "${ARB_URING_INCLUDE}")
+target_link_libraries(arb_uring INTERFACE "${ARB_URING_ARCHIVE}")
 add_link_options(-static-libstdc++ -static-libgcc -Wl,--as-needed -Wl,--gc-sections)
 # Exact integers and rationals. Header-only; only these two Boost libraries are used.
 set(ARB_BOOST_VERSION 1.93.0)
@@ -113,7 +119,7 @@ set(ARB_MODULES transport book_side pricing conversion western asian korean glob
   evidence archive_parts transfer route_research capacity mixed_capacity size_closure account_limits fee_profile research_store desk_decision tui_catalog tui_chat tui_routes observe
   opportunity tui_opportunities tui_screener schema fee_defaults keys signing funding_basket options pnl portfolio
   wire wire_korea_ab wire_korea_cd wire_binance wire_okx_bybit wire_bitget_gate wire_kucoin_htx wire_mexc
-  wire_cryptocom_bitfinex wire_bingx_xt wire_regionals wire_lbank_bitstamp wire_fast mcp brief)
+  wire_cryptocom_bitfinex wire_bingx_xt wire_regionals wire_lbank_bitstamp wire_fast mcp brief uring_server daemon)
 set(ARB_SOURCES ${ARB_MODULES})
 list(TRANSFORM ARB_SOURCES PREPEND "native/src/")
 list(TRANSFORM ARB_SOURCES APPEND ".cpp")
@@ -124,7 +130,7 @@ target_compile_definitions(arbcore PUBLIC ARB_LOCAL_ONLY=1)
 target_include_directories(arbcore PUBLIC native/include)
 # stdc++exp holds the standard handler that reports a violated contract.
 target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json arb_boost Threads::Threads stdc++exp
-                      PRIVATE arb_curl arb_simdjson arb_glaze ixwebsocket)
+                      PRIVATE arb_curl arb_simdjson arb_glaze arb_uring ixwebsocket)
 # ccache does not know that #embed reads a file, so it would hand back the object
 # built from the old licence texts. This one small file is compiled without it.
 add_library(arb_notices OBJECT native/src/notices.cpp)
@@ -165,6 +171,9 @@ if(BUILD_TESTING)
   foreach(module IN LISTS ARB_MODULES)
     add_test(NAME ${module} COMMAND arb-tests ${module})
   endforeach()
+  # Docker's default seccomp profile refuses io_uring: `toolchain/run --io-uring` allows it,
+  # and without that these two report themselves as skipped rather than passed.
+  set_tests_properties(uring_server daemon PROPERTIES SKIP_REGULAR_EXPRESSION "skipped: io_uring is not permitted")
   add_test(NAME live_queue COMMAND arb-tests live_queue)
   add_test(NAME ladder COMMAND arb-tests ladder)
   if(UNIX)
@@ -214,7 +223,7 @@ if(BUILD_TESTING)
   # The licence, the NOTICE file and the third-party notices, in that order.
   add_test(NAME cli-notices COMMAND arb-check notices)
   set_tests_properties(cli-notices PROPERTIES PASS_REGULAR_EXPRESSION
-    "Apache License.*Exact arithmetic uses the Boost.*Third-party notices for arb-check.*Glaze 9")
+    "Apache License.*Exact arithmetic uses the Boost.*Third-party notices for arb-check.*Glaze 9.*liburing 2")
   add_test(NAME cli-coverage COMMAND arb-check coverage --json)
   add_test(NAME cli-clock-units COMMAND arb-check scan BTC --max-skew 1 --max-skew-ms 100)
   set_tests_properties(cli-clock-units PROPERTIES WILL_FAIL TRUE)

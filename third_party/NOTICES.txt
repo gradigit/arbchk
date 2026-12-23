@@ -1,8 +1,8 @@
 Third-party notices for arb-check
 
 The native build includes nlohmann/json, Glaze, Boost.Multiprecision and
-Boost.Config headers and simdjson and IXWebSocket code. The executable also contains libcurl, OpenSSL,
-zlib, Zstandard and nghttp2, linked statically from the pinned build image
+Boost.Config headers and simdjson and IXWebSocket code. The executable also
+contains libcurl, OpenSSL, zlib, Zstandard, nghttp2 and liburing, linked statically from the pinned build image
 (toolchain/Dockerfile), and the GCC runtime libraries under the GCC Runtime
 Library Exception. The C library is linked dynamically and comes from the
 host. Because the TLS code is inside the executable, security fixes to it
@@ -89,6 +89,35 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+-----------------------------------------------------------------------
+
+liburing 2.15
+https://github.com/axboe/liburing/tree/liburing-2.15
+
+liburing is offered under the GNU Lesser General Public License or the MIT
+license. It is used here under the MIT license:
+
+Copyright 2020 Jens Axboe
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be included
+in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
+OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 -----------------------------------------------------------------------
 

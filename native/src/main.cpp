@@ -16,6 +16,7 @@
 #include "arb/schema.hpp"
 #include "arb/live_output.hpp"
 #include "arb/brief.hpp"
+#include "arb/daemon.hpp"
 #include "arb/mcp.hpp"
 #include "arb/tui.hpp"
 #include "arb/watch.hpp"
@@ -73,6 +74,8 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check keys [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
   arb-check mcp             Serve these commands as Model Context Protocol tools on stdin/stdout
+  arb-check serve [--socket PATH]
+                            Keep one warm server for every session; `arb-check mcp` then connects to it
   arb-check notices         Print this program's licence and the notices of the libraries built into it
   arb-check live ASSET [live options]
   arb-check observe ASSET [live options]
@@ -422,38 +425,45 @@ void set_live_quotes(const Values &v, const ScanOptions &scan, std::vector<Adapt
     }
 }
 
-void require_market_data_opt_in() {
+bool market_data_opted_in() {
     const char *enabled = std::getenv("ARBCHK_MARKET_DATA");
-    if (!enabled || std::string_view(enabled) != "1")
+    return enabled && std::string_view(enabled) == "1";
+}
+
+void require_market_data_opt_in() {
+    if (!market_data_opted_in())
         throw std::invalid_argument("market data access disabled. Check venue terms for your use, then set ARBCHK_MARKET_DATA=1 for this command");
 }
 
-int run(int argc, char **argv) {
+// Runs one command, writing its result to `out` and diagnostics to `err`. It
+// touches neither global stream, so a long-lived process can run commands for
+// several clients without their output meeting.
+int run(int argc, char **argv, std::ostream &out, std::ostream &err) {
     if (argc == 2 && string(argv[1]) == "--version") {
-        std::cout << "arb-check " << ARB_VERSION << "\n";
+        out << "arb-check " << ARB_VERSION << "\n";
         return 0;
     }
     if (argc <= 1 || string(argv[1]) == "--help" || string(argv[1]) == "-h") {
-        std::cout << usage;
+        out << usage;
         return 0;
     }
     const string cmd = argv[1];
     if (cmd == "help") {
-        std::cout << usage;
+        out << usage;
         return 0;
     }
     if (argc >= 3 && string(argv[2]) == "--help") {
-        std::cout << usage;
+        out << usage;
         return 0;
     }
     if (cmd == "evidence")
-        return run_evidence(std::vector<string>(argv + 2, argv + argc), std::cout, std::cerr);
+        return run_evidence(std::vector<string>(argv + 2, argv + argc), out, err);
     if (cmd == "gaps") {
         const auto v = parse(argc, argv, 2, {"--asset", "--limit", "--json", "--state-dir"});
         const auto asset = v.contains("--asset") ? ticker(value(v, "--asset", ""), true) : "";
         const auto root = v.contains("--state-dir") ? std::filesystem::path(value(v, "--state-dir", ""))
                                                     : std::filesystem::path{};
-        std::cout << recent_research_gaps(asset, number(v, "--limit", 5, 1, 20), root).dump() << "\n";
+        out << recent_research_gaps(asset, number(v, "--limit", 5, 1, 20), root).dump() << "\n";
         return 0;
     }
     auto adapters = all_adapters();
@@ -472,30 +482,30 @@ int run(int argc, char **argv) {
             rows.push_back(std::move(row));
         }
         if (v.contains("--json"))
-            std::cout << Json{{"schema_version", 1}, {"venues", rows}}.dump() << "\n";
+            out << Json{{"schema_version", 1}, {"venues", rows}}.dump() << "\n";
         else
             for (const auto &row : rows)
-                std::cout << row.at("id").get<string>() << "\t" << row.at("operator").get<string>() << "\n";
+                out << row.at("id").get<string>() << "\t" << row.at("operator").get<string>() << "\n";
         return 0;
     }
     if (cmd == "keys") {
         auto v = parse(argc, argv, 2, {"--json"});
         const auto report = describe_api_keys();
         if (v.contains("--json")) {
-            std::cout << report.dump() << "\n";
+            out << report.dump() << "\n";
         } else {
-            std::cout << "Key file: " << report.at("path").get<string>() << "\n";
+            out << "Key file: " << report.at("path").get<string>() << "\n";
             if (report.at("venues").empty())
-                std::cout << "No API keys configured.\n";
+                out << "No API keys configured.\n";
             for (const auto &[venue, entry] : report.at("venues").items())
-                std::cout << venue << "\t****" << entry.at("api_key_last4").get<string>() << "\tpassphrase "
+                out << venue << "\t****" << entry.at("api_key_last4").get<string>() << "\tpassphrase "
                           << (entry.at("passphrase").get<bool>() ? "set" : "-") << "\n";
         }
         return 0;
     }
     if (cmd == "notices") {
         (void)parse(argc, argv, 2, {});
-        std::cout << license_text() << "\n" << string(72, '=') << "\n\n"
+        out << license_text() << "\n" << string(72, '=') << "\n\n"
                   << notice_text() << "\n" << string(72, '=') << "\n\n"
                   << third_party_notices();
         return 0;
@@ -503,7 +513,7 @@ int run(int argc, char **argv) {
     if (cmd == "schema") {
         const bool named = argc >= 3 && !string(argv[2]).starts_with("--");
         auto v = parse(argc, argv, named ? 3 : 2, {"--json", "--list"});
-        std::cout << output_schema(named ? argv[2] : "", v.contains("--list")).dump(2) << "\n";
+        out << output_schema(named ? argv[2] : "", v.contains("--list")).dump(2) << "\n";
         return 0;
     }
     if (cmd == "coverage") {
@@ -513,18 +523,18 @@ int run(int argc, char **argv) {
         if (summary_only)
             report.erase("venues");
         if (v.contains("--json"))
-            std::cout << report.dump() << "\n";
+            out << report.dump() << "\n";
         else {
-            std::cout << report.at("evidence").get<string>() << "\n" << report.at("summary").dump(2) << "\n";
+            out << report.at("evidence").get<string>() << "\n" << report.at("summary").dump(2) << "\n";
             if (!summary_only) {
-                std::cout << "Operator\tAdapter\tCatalog\tSpot lookup\tBook\tTape\tLive book\tLive tape\n";
+                out << "Operator\tAdapter\tCatalog\tSpot lookup\tBook\tTape\tLive book\tLive tape\n";
                 for (const auto &venue : report.at("venues")) {
                     for (const auto &surface : venue.at("native_surfaces")) {
-                        std::cout << venue.at("operator_id").get<string>() << "\t" << surface.at("id").get<string>();
+                        out << venue.at("operator_id").get<string>() << "\t" << surface.at("id").get<string>();
                         for (const auto *capability :
                              {"catalog", "spot_catalog", "book", "tape", "live_book", "live_tape"})
-                            std::cout << "\t" << (surface.at(capability).get<bool>() ? "yes" : "-");
-                        std::cout << "\n";
+                            out << "\t" << (surface.at(capability).get<bool>() ? "yes" : "-");
+                        out << "\n";
                     }
                 }
             }
@@ -584,18 +594,18 @@ int run(int argc, char **argv) {
                             {"volume", volume},
                             {"venues", std::move(rows)}};
         if (v.contains("--json")) {
-            std::cout << table.dump() << "\n";
+            out << table.dump() << "\n";
         } else {
-            std::cout << "Venue\tTaker\tMaker\tCurrency\tSource\tTier volume\n";
+            out << "Venue\tTaker\tMaker\tCurrency\tSource\tTier volume\n";
             for (const auto &[venue, row] : table.at("venues").items()) {
-                std::cout << venue << "\t" << row.at("taker_bps").get<string>() << "\t"
+                out << venue << "\t" << row.at("taker_bps").get<string>() << "\t"
                           << (row.at("maker_bps").is_null() ? "-" : row.at("maker_bps").get<string>()) << "\t"
                           << row.at("fee_currency").get<string>() << "\t" << row.at("origin").get<string>() << "\t"
                           << (row.contains("tier_min_volume") ? row.at("tier_min_volume").get<string>() : "-")
                           << "\n";
                 if (row.contains("tiers"))
                     for (const auto &tier : row.at("tiers"))
-                        std::cout << "  tier >= " << tier.at("min_volume").get<string>() << "\tmaker "
+                        out << "  tier >= " << tier.at("min_volume").get<string>() << "\tmaker "
                                   << tier.at("maker_bps").get<string>() << "\ttaker "
                                   << tier.at("taker_bps").get<string>() << "\n";
             }
@@ -650,7 +660,7 @@ int run(int argc, char **argv) {
             }
             result["opening_balances"] = assess_opening_balances(&limits, debits, evaluated);
         }
-        std::cout << result.dump(v.contains("--json") ? -1 : 2) << "\n";
+        out << result.dump(v.contains("--json") ? -1 : 2) << "\n";
         return 0;
     }
     if (cmd == "positions") {
@@ -684,7 +694,7 @@ int run(int argc, char **argv) {
                     throw std::invalid_argument("--stress must be a basis-point shock above -10000");
                 stress.push_back(shock);
             }
-        std::cout << assess_portfolio(read_config(value(v, "--input", "")), equity, stress, venue_equity)
+        out << assess_portfolio(read_config(value(v, "--input", "")), equity, stress, venue_equity)
                          .dump(v.contains("--json") ? -1 : 2)
                   << "\n";
         return 0;
@@ -774,14 +784,14 @@ int run(int argc, char **argv) {
         if (v.contains("--hedge"))
             report["hedge"] =
                 hedge_delta(quotes, as_of, rate, to_double(parse_decimal(value(v, "--hedge", ""))));
-        std::cout << report.dump(v.contains("--json") ? -1 : 2) << "\n";
+        out << report.dump(v.contains("--json") ? -1 : 2) << "\n";
         return 0;
     }
     if (cmd == "pnl") {
         auto v = parse(argc, argv, 2, {"--input", "--method", "--by-venue", "--detail", "--json"});
         if (!v.contains("--input"))
             throw std::invalid_argument("pnl requires --input FILE");
-        std::cout << pnl_ledger(read_config(value(v, "--input", "")), value(v, "--method", "fifo"),
+        out << pnl_ledger(read_config(value(v, "--input", "")), value(v, "--method", "fifo"),
                                 v.contains("--by-venue"), v.contains("--detail"))
                          .dump(v.contains("--json") ? -1 : 2)
                   << "\n";
@@ -798,7 +808,7 @@ int run(int argc, char **argv) {
                 throw std::invalid_argument("--capital must be positive");
             capital = parsed;
         }
-        std::cout << funding_basket(read_config(value(v, "--input", "")), capital)
+        out << funding_basket(read_config(value(v, "--input", "")), capital)
                          .dump(v.contains("--json") ? -1 : 2)
                   << "\n";
         return 0;
@@ -819,7 +829,7 @@ int run(int argc, char **argv) {
         select_adapters(adapters, "all", {argv[2]}, allowed(v));
         require_market_data_opt_in();
         return stream_tape(argv[2], argv[3], number(v, "--seconds", 0, 0, 86400),
-                           number(v, "--events", 0, 0, 10000000), std::cout);
+                           number(v, "--events", 0, 0, 10000000), out);
     }
     std::set<string> options = {"--json",     "--preset",      "--venues",        "--allowlist",
                                 "--size",     "--fee-bps",     "--venue-fee",     "--max-age",
@@ -1146,13 +1156,13 @@ int run(int argc, char **argv) {
             position["hedge"] = {{"spot_side", value(v, "--hedge-spot", "")},
                                  {"hold_hours", value(v, "--hold-hours", "24")}};
         const auto report = carry_offline(read_config(value(v, "--input", "")), position);
-        std::cout << report.dump(v.contains("--json") ? -1 : 2) << "\n";
+        out << report.dump(v.contains("--json") ? -1 : 2) << "\n";
         return report.at("observations").empty() ? 1 : 0;
     }
     require_market_data_opt_in();
     if (cmd == "watch")
         return watch(selected, opts, number(v, "--interval", 10, 1, 3600),
-                     number(v, "--cycles", 6, 1, 1000000), std::cout);
+                     number(v, "--cycles", 6, 1, 1000000), out);
     if (live) {
         if (cmd == "tui") {
             TuiWorkspaceOptions workspace;
@@ -1174,36 +1184,36 @@ int run(int argc, char **argv) {
             return run_tui(selected, opts, session, number(v, "--fps", 60, 1, 120), workspace);
         }
         if (cmd == "observe")
-            return observe(selected, opts, session, std::cout, std::cerr);
+            return observe(selected, opts, session, out, err);
         return stream_live(selected, opts, session);
     }
     if (cmd == "quotes")
         return stream_quotes(selected, opts, number(v, "--seconds", 0, 0, 86400),
-                             number(v, "--events", 0, 0, 10000000), std::cout);
+                             number(v, "--events", 0, 0, 10000000), out);
     if (cmd == "carry") {
         auto report = carry(selected, opts);
         if (v.contains("--json"))
-            std::cout << report.dump() << "\n";
+            out << report.dump() << "\n";
         else
-            show_carry(report, std::cout);
+            show_carry(report, out);
         return report.at("usable_observations") == 0 ? 1 : 0;
     }
     if (screen)
-        return detail::run_spot_screen(selected, opts, request, std::cout);
+        return detail::run_spot_screen(selected, opts, request, out);
     auto report = scan(selected, opts);
     if (opts.routes) {
         const auto archive = archive_route_report(report);
         const auto receipt = v.contains("--decision") ? route_decision_receipt(report, archive, now_ms(), false)
                                                      : route_brief(report, archive);
-        std::cout << receipt.dump() << "\n";
+        out << receipt.dump() << "\n";
         return report.at("acquisition").at("books_received") == 0 ? 1 : 0;
     }
     if (v.contains("--brief"))
-        std::cout << brief_json(scan_brief(report, archive_scan_report(report))) << "\n";
+        out << brief_json(scan_brief(report, archive_scan_report(report))) << "\n";
     else if (v.contains("--json"))
-        std::cout << report.dump() << "\n";
+        out << report.dump() << "\n";
     else
-        show_scan(report, std::cout);
+        show_scan(report, out);
     const auto &venues = report.at("venues");
     return std::all_of(venues.begin(), venues.end(), [](const auto &r) { return r.at("listed").is_null(); })
                ? 1
@@ -1234,20 +1244,25 @@ int run_captured(const std::vector<string> &arguments, std::ostream &out, std::o
     std::vector<char *> argv;
     for (auto &word : words)
         argv.push_back(word.data());
-    auto *const saved_out = std::cout.rdbuf(out.rdbuf());
-    auto *const saved_err = std::cerr.rdbuf(err.rdbuf());
     int status = 2;
     try {
-        status = run(static_cast<int>(argv.size()), argv.data());
+        status = run(static_cast<int>(argv.size()), argv.data(), out, err);
     } catch (const std::exception &e) {
         err << arb::detail::diagnostic_text(e.what());
     }
-    std::cout.flush();
-    std::cerr.flush();
-    std::cout.rdbuf(saved_out);
-    std::cerr.rdbuf(saved_err);
+    out.flush();
+    err.flush();
     return status;
 }
+
+// One process serves many calls: it keeps what stays true between them, and
+// keeps the books of recently scanned markets streaming for two minutes.
+struct KeptWarm {
+    KeptWarm() { scan_reuse({.listing_seconds = 300, .transfer_seconds = 60, .live_book_idle_ms = 120000}); }
+    ~KeptWarm() { scan_reuse({}); } // close the streams before the process starts to exit
+    KeptWarm(const KeptWarm &) = delete;
+    KeptWarm &operator=(const KeptWarm &) = delete;
+};
 
 // Serves MCP on the descriptors this process started with. Standard output is
 // then pointed at standard error, so a stray write cannot corrupt a message.
@@ -1268,21 +1283,46 @@ int run_mcp_server() {
             written += static_cast<std::size_t>(count);
         }
     };
-    // One process serves many calls: keep what stays true between them, and
-    // keep the books of recently scanned markets streaming for two minutes.
-    scan_reuse({.listing_seconds = 300, .transfer_seconds = 60, .live_book_idle_ms = 120000});
-    const auto status = serve_mcp(std::cin, send, run_captured, ARB_VERSION);
-    scan_reuse({}); // close the streams before the process starts to exit
-    return status;
+    const KeptWarm warm;
+    return serve_mcp(std::cin, send, run_captured, ARB_VERSION);
+}
+
+// `arb-check serve`: the same tools for every session of this user, from one
+// process that stays up between them.
+int run_daemon(int argc, char **argv) {
+    // Its whole purpose is to keep exchange connections open, so it asks for the same consent they do.
+    require_market_data_opt_in();
+    auto socket = daemon_socket(ARB_VERSION);
+    for (int index = 2; index < argc; ++index) {
+        if (string(argv[index]) == "--socket" && index + 1 < argc)
+            socket = argv[++index];
+        else
+            throw std::invalid_argument("usage: arb-check serve [--socket PATH]");
+    }
+    Daemon daemon(socket, run_captured, ARB_VERSION, true);
+    const KeptWarm warm;
+    std::cerr << "arb-check " ARB_VERSION ": serving MCP on " << daemon.socket().string()
+              << " (`arb-check mcp` connects to it; Ctrl-C stops)\n";
+    daemon.run();
+    return 0;
 }
 } // namespace
 
 int main(int argc, char **argv) {
     use_system_certificates();
     try {
-        if (argc == 2 && string(argv[1]) == "mcp")
+        if (argc == 2 && string(argv[1]) == "mcp") {
+            // A running `arb-check serve` of this version answers instead, already warm. A session
+            // that was not given market data access stays in its own process, where that holds.
+            const char *shared = std::getenv("ARBCHK_DAEMON");
+            if (market_data_opted_in() && (!shared || string(shared) != "0"))
+                if (const auto status = relay_to_daemon(daemon_socket(ARB_VERSION), STDIN_FILENO, STDOUT_FILENO))
+                    return *status;
             return run_mcp_server();
-        return run(argc, argv);
+        }
+        if (argc >= 2 && string(argv[1]) == "serve")
+            return run_daemon(argc, argv);
+        return run(argc, argv, std::cout, std::cerr);
     } catch (const std::exception &e) {
         std::cerr << "arb-check: " << arb::detail::diagnostic_text(e.what()) << "\n";
         return 2;
