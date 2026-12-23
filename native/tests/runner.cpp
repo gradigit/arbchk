@@ -65,6 +65,7 @@ void test_wire_korea_cd();
 void test_wire_binance();
 void test_wire_fast();
 void test_mcp();
+void test_brief();
 void test_wire_okx_bybit();
 void test_wire_bitget_gate();
 void test_wire_kucoin_htx();
@@ -111,7 +112,7 @@ int main(int argc, char **argv) {
         {"wire", test_wire},
         {"wire_korea_ab", test_wire_korea_ab},
         {"wire_korea_cd", test_wire_korea_cd},
-        {"wire_binance", test_wire_binance}, {"wire_fast", test_wire_fast}, {"mcp", test_mcp},
+        {"wire_binance", test_wire_binance}, {"wire_fast", test_wire_fast}, {"mcp", test_mcp}, {"brief", test_brief},
         {"wire_okx_bybit", test_wire_okx_bybit},
         {"wire_bitget_gate", test_wire_bitget_gate},
         {"wire_kucoin_htx", test_wire_kucoin_htx},

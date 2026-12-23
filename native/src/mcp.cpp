@@ -1,4 +1,5 @@
 #include "arb/mcp.hpp"
+#include "arb/brief.hpp"
 
 #include <algorithm>
 #include <condition_variable>
@@ -50,6 +51,10 @@ struct Tool {
     bool network = false;    // contacts exchanges
     bool saves = false;      // writes a snapshot under the local state directory
     bool lines = false;      // prints one JSON document per line
+    // A bounded result with a published shape: the option that asks the command
+    // for it in place of --json, and the JSON Schema of what it prints.
+    std::string_view bounded_option{};
+    const Json &(*output_schema)() = nullptr;
 };
 
 using Arguments = std::vector<Argument>;
@@ -152,11 +157,16 @@ const std::vector<Tool> &tools() {
         {"scan",
          "Scan one asset",
          "Fetch current order books for one asset across venues and compare executable buy and sell prices "
-         "at a size, with fees.",
+         "at a size, with fees. Returns each market's best bid and ask, the positive spreads and any issues; "
+         "the full capture is saved locally at `archive.path`, and `evidence_detail` reads any part of it by pointer.",
          {"scan"},
          asset + selection + scan_extras + pricing + freshness,
          true,
-         true},
+         true,
+         true,
+         false,
+         "--brief",
+         scan_brief_schema},
         {"routes",
          "Rank routes for one asset",
          "Plan buy-here, sell-there routes for one asset within a budget, including conversions between "
@@ -531,7 +541,9 @@ std::vector<string> command_line(const Tool &tool, const Json &arguments) {
         }
     }
     line.insert(line.end(), options.begin(), options.end());
-    if (tool.json_option)
+    if (!tool.bounded_option.empty())
+        line.emplace_back(tool.bounded_option);
+    else if (tool.json_option)
         line.emplace_back("--json");
     return line;
 }
@@ -614,6 +626,8 @@ Json mcp_tools() {
                         {"description", tool.description},
                         {"inputSchema", input_schema(tool)},
                         {"annotations", std::move(annotations)}});
+        if (tool.output_schema)
+            list.back()["outputSchema"] = tool.output_schema();
     }
     return list;
 }
@@ -651,11 +665,19 @@ Json McpSession::call_tool(const Json &params) {
     if (!value.is_object())
         value = Json{{"result", std::move(value)}};
     // Status 1 is a complete report with nothing usable in it; say so beside the data.
-    if (status == 1 && !trimmed(err.str()).empty())
-        value["note"] = trimmed(err.str());
-    return {{"content", Json::array({{{"type", "text"}, {"text", value.dump()}}})},
-            {"structuredContent", std::move(value)},
-            {"isError", false}};
+    const auto note = status == 1 ? trimmed(err.str()) : string();
+    Json content = Json::array();
+    if (tool->output_schema) {
+        // The result has a published shape: leave it exactly as the command wrote it.
+        content.push_back({{"type", "text"}, {"text", trimmed(output)}});
+        if (!note.empty())
+            content.push_back({{"type", "text"}, {"text", note}});
+    } else {
+        if (!note.empty())
+            value["note"] = note;
+        content.push_back({{"type", "text"}, {"text", value.dump()}});
+    }
+    return {{"content", std::move(content)}, {"structuredContent", std::move(value)}, {"isError", false}};
 }
 
 Json McpSession::respond(const Json &request) {

@@ -741,6 +741,28 @@ Json archive_route_report(const Json &report, fs::path root) {
             {"missing_path", (final / "missing.ndjson").string()},
             {"missing_records", count}};
 }
+Json archive_scan_report(const Json &report, fs::path root) {
+    root = store_root(std::move(root));
+    fs::create_directories(root);
+    auto pattern =
+        (root / (".pending-" + std::to_string(report.at("as_of_ms").get<Millis>()) + "-XXXXXX")).string();
+    if (!::mkdtemp(pattern.data()))
+        throw std::runtime_error("could not create private scan archive");
+    const fs::path temp(pattern);
+    // Named apart from route runs, which carry files a scan does not have.
+    const auto final = root / ("scan-" + temp.filename().string().substr(9));
+    try {
+        write_indexed_snapshot(report, temp / "snapshot.json");
+        if (fs::exists(final))
+            throw std::runtime_error("scan evidence name collision");
+        fs::rename(temp, final);
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove_all(temp, ignored);
+        throw;
+    }
+    return {{"path", (final / "snapshot.json").string()}};
+}
 Json route_decision_receipt(const Json &report, const Json &archive, Millis now, bool archived) {
     auto decision = detail::desk_decision(report, now);
     decision["schema_version"] = 1;

@@ -58,6 +58,8 @@ For an initial screen, compare the trade and return-cycle results at the same bu
 {"mcpServers": {"arbchk": {"command": "/path/to/arb-check", "args": ["mcp"], "env": {"ARBCHK_MARKET_DATA": "1"}}}}
 ```
 
+`scan` through that server, or `arb-check scan ASSET --brief` on the command line, answers with a bounded summary of a few kilobytes (each market's best bid and ask, the positive spreads, any issues) and saves the full capture locally; `evidence detail` reads any part of the capture by the pointers the summary carries. The summary's JSON and its JSON Schema (`arb-check schema scan-brief`, also the tool's `outputSchema`) are both generated from one set of C++ structs by C++26 reflection, so they cannot drift apart. Inside the server, connections stay open and venue listings are reused for up to five minutes, so a repeated scan takes less than half the time of the first.
+
 Use [the CLI skill](skills/arbitrage-checker/SKILL.md) for bounded observations and replay. Use [the independent research skill](skills/public-market-research/SKILL.md) to check sources without installing this tool. The [agent guide](docs/agent-research.md) explains how to keep raw records local and request only the fields needed. The [offline analysis guide](docs/offline-analysis.md) covers the file-driven commands for option chains, position books, funding reports and fill ledgers. This build disables external terminal chat.
 
 Evidence lookups validate an oversized archive's companion index against the snapshot. The locator checksum detects accidental mismatch and does not authenticate the producer. An indexed record has a nesting limit of 128 levels, with a separate 64-level limit for individual parsed projections. Trust the origin of files before relying on their contents.

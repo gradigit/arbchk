@@ -15,6 +15,7 @@
 #include "arb/research_store.hpp"
 #include "arb/schema.hpp"
 #include "arb/live_output.hpp"
+#include "arb/brief.hpp"
 #include "arb/mcp.hpp"
 #include "arb/tui.hpp"
 #include "arb/watch.hpp"
@@ -101,6 +102,9 @@ Scan options
   --timeout SECONDS         Deadline per REST request (default 8)
   --jobs N                  Maximum operators queried concurrently (default 8)
   --json                    Emit schema-versioned scan output
+  --brief                   (scan) Save the full output locally and print a bounded JSON summary:
+                            best bid and ask per market, positive spreads, issues, and the saved path.
+                            Read the rest with evidence detail FILE --line 1 --pointer POINTER
 
 Route, screen and tui options
   --budget DECIMAL          Fee-inclusive buy budget in the reporting currency
@@ -158,7 +162,7 @@ using Values = std::map<string, std::vector<string>>;
 Values parse(int argc, char **argv, int begin, const std::set<string> &options) {
     const std::set<string> flags = {"--json", "--no-transfers", "--require-identity", "--korea-overseas",
                                     "--decision", "--positive-only", "--full-only", "--summary-only",
-                                    "--maker", "--list", "--by-venue", "--detail"};
+                                    "--maker", "--list", "--by-venue", "--detail", "--brief"};
     Values out;
     for (int i = begin; i < argc; i++) {
         const string key = argv[i];
@@ -846,6 +850,8 @@ int run(int argc, char **argv) {
     options.insert("--max-skew-ms");
     if (cmd == "routes")
         options.insert("--decision");
+    if (cmd == "scan")
+        options.insert("--brief");
     if (screen)
         options.insert({"--sort", "--positive-only", "--full-only", "--limit"});
     if (cmd == "routes" || screen || cmd == "tui") {
@@ -1183,7 +1189,9 @@ int run(int argc, char **argv) {
         std::cout << receipt.dump() << "\n";
         return report.at("acquisition").at("books_received") == 0 ? 1 : 0;
     }
-    if (v.contains("--json"))
+    if (v.contains("--brief"))
+        std::cout << brief_json(scan_brief(report, archive_scan_report(report))) << "\n";
+    else if (v.contains("--json"))
         std::cout << report.dump() << "\n";
     else
         show_scan(report, std::cout);

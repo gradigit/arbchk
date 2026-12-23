@@ -61,6 +61,15 @@ add_library(arb_simdjson STATIC "${simdjson_SOURCE_DIR}/singleheader/simdjson.cp
 target_include_directories(arb_simdjson SYSTEM PUBLIC "${simdjson_SOURCE_DIR}/singleheader")
 target_compile_definitions(arb_simdjson PUBLIC SIMDJSON_EXCEPTIONS=0)
 target_compile_options(arb_simdjson PRIVATE -w -O3)
+# Glaze writes the agent results and their JSON Schemas from plain structs using
+# C++26 reflection (P2996). Header-only; only native/src/brief.cpp includes it.
+FetchContent_Declare(glaze
+  URL https://codeload.github.com/stephenberry/glaze/tar.gz/refs/tags/v9.1.0
+  URL_HASH SHA256=55f8a675397c505f9bee6c160e1c26b0085868f185d04d7a7727531fdbff4bd4
+  SOURCE_SUBDIR headers-only)
+FetchContent_MakeAvailable(glaze)
+add_library(arb_glaze INTERFACE)
+target_include_directories(arb_glaze SYSTEM INTERFACE "${glaze_SOURCE_DIR}/include")
 add_library(arb_boost INTERFACE)
 target_include_directories(arb_boost SYSTEM INTERFACE
   "${boost_multiprecision_SOURCE_DIR}/include" "${boost_config_SOURCE_DIR}/include")
@@ -101,7 +110,7 @@ set(ARB_MODULES transport book_side pricing conversion western asian korean glob
   evidence archive_parts transfer route_research capacity mixed_capacity size_closure account_limits fee_profile research_store desk_decision tui_catalog tui_chat tui_routes observe
   opportunity tui_opportunities tui_screener schema fee_defaults keys signing funding_basket options pnl portfolio
   wire wire_korea_ab wire_korea_cd wire_binance wire_okx_bybit wire_bitget_gate wire_kucoin_htx wire_mexc
-  wire_cryptocom_bitfinex wire_bingx_xt wire_regionals wire_lbank_bitstamp wire_fast mcp)
+  wire_cryptocom_bitfinex wire_bingx_xt wire_regionals wire_lbank_bitstamp wire_fast mcp brief)
 set(ARB_SOURCES ${ARB_MODULES})
 list(TRANSFORM ARB_SOURCES PREPEND "native/src/")
 list(TRANSFORM ARB_SOURCES APPEND ".cpp")
@@ -110,7 +119,7 @@ add_library(arbcore STATIC ${ARB_SOURCES} native/src/tui.cpp native/src/tui_dash
 arb_warnings(arbcore)
 target_compile_definitions(arbcore PUBLIC ARB_LOCAL_ONLY=1)
 target_include_directories(arbcore PUBLIC native/include)
-target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json arb_boost Threads::Threads PRIVATE arb_curl arb_simdjson ixwebsocket)
+target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json arb_boost Threads::Threads PRIVATE arb_curl arb_simdjson arb_glaze ixwebsocket)
 add_executable(arb-check native/src/main.cpp)
 arb_warnings(arb-check)
 target_compile_definitions(arb-check PRIVATE ARB_VERSION="${PROJECT_VERSION}")

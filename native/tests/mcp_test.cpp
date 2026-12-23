@@ -112,6 +112,12 @@ void handshake_and_listing() {
     for (const auto *expected :
          {"venues", "scan", "routes", "screen", "quotes", "evidence_summary", "evidence_walk"})
         require(names.contains(expected), string("missing tool ") + expected);
+    for (const auto &tool : tools)
+        if (tool.at("name") == "scan")
+            require(tool.at("outputSchema").at("type") == "object" &&
+                        tool.at("outputSchema").at("properties").contains("spreads") &&
+                        tool.at("annotations").at("readOnlyHint") == false,
+                    "scan does not publish the shape of its result");
     require(recorder.lines.empty(), "listing tools ran a command");
 }
 
@@ -131,7 +137,7 @@ void calls_become_command_lines() {
     require(
         joined(recorder.lines.at(0)) ==
             "scan BTC --venues kraken,coinbase --no-transfers --size 0.5 --fee-bps 10 --venue-fee kraken=26 "
-            "--max-age-ms 5000 --json",
+            "--max-age-ms 5000 --brief",
         "scan arguments became: " + joined(recorder.lines.at(0)));
     const auto &done = reply.at("result");
     require(done.at("isError") == false && done.at("structuredContent") == Json::parse(recorder.out) &&
@@ -172,6 +178,14 @@ void calls_become_command_lines() {
     require(reply.at("result").at("isError") == false &&
                 reply.at("result").at("structuredContent").at("note") == "no usable observations",
             "an empty report was treated as a failure or lost its note");
+    // A result with a published shape stays exactly as written; the note travels beside it.
+    recorder.out = "{\"venues\":[],\"asset\":\"BTC\"}\n";
+    reply = call(session, "scan", {{"asset", "BTC"}});
+    require(reply.at("result").at("isError") == false &&
+                !reply.at("result").at("structuredContent").contains("note") &&
+                reply.at("result").at("content").at(0).at("text") == "{\"venues\":[],\"asset\":\"BTC\"}" &&
+                reply.at("result").at("content").at(1).at("text") == "no usable observations",
+            "a bounded result was reworded or its note was put inside it");
     recorder.out.clear();
     recorder.err = "arb-check: market data access disabled. Check venue terms\n";
     recorder.status = 2;
