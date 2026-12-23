@@ -125,7 +125,12 @@ target_include_directories(arbcore PUBLIC native/include)
 # stdc++exp holds the standard handler that reports a violated contract.
 target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json arb_boost Threads::Threads stdc++exp
                       PRIVATE arb_curl arb_simdjson arb_glaze ixwebsocket)
-add_executable(arb-check native/src/main.cpp native/src/notices.cpp)
+# ccache does not know that #embed reads a file, so it would hand back the object
+# built from the old licence texts. This one small file is compiled without it.
+add_library(arb_notices OBJECT native/src/notices.cpp)
+arb_warnings(arb_notices)
+set_target_properties(arb_notices PROPERTIES C_COMPILER_LAUNCHER "" CXX_COMPILER_LAUNCHER "")
+add_executable(arb-check native/src/main.cpp $<TARGET_OBJECTS:arb_notices>)
 arb_warnings(arb-check)
 target_compile_definitions(arb-check PRIVATE ARB_VERSION="${PROJECT_VERSION}")
 target_link_libraries(arb-check PRIVATE arbcore)
