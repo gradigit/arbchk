@@ -25,6 +25,7 @@
 #include "arb/stream.hpp"
 #include "arb/universe.hpp"
 #include "arb/wire.hpp"
+#include "notices.hpp"
 #include "spot_screen.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -72,6 +73,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check keys [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
   arb-check mcp             Serve these commands as Model Context Protocol tools on stdin/stdout
+  arb-check notices         Print this program's licence and the notices of the libraries built into it
   arb-check live ASSET [live options]
   arb-check observe ASSET [live options]
   arb-check tui [ASSET] [live options] [--report-quote USDT] [--fps 60]
@@ -489,6 +491,13 @@ int run(int argc, char **argv) {
                 std::cout << venue << "\t****" << entry.at("api_key_last4").get<string>() << "\tpassphrase "
                           << (entry.at("passphrase").get<bool>() ? "set" : "-") << "\n";
         }
+        return 0;
+    }
+    if (cmd == "notices") {
+        (void)parse(argc, argv, 2, {});
+        std::cout << license_text() << "\n" << string(72, '=') << "\n\n"
+                  << notice_text() << "\n" << string(72, '=') << "\n\n"
+                  << third_party_notices();
         return 0;
     }
     if (cmd == "schema") {

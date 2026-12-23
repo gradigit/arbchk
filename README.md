@@ -66,4 +66,4 @@ Evidence lookups validate an oversized archive's companion index against the sna
 
 ## Distribution
 
-The [Apache License 2.0](LICENSE) applies to first-party work. See [NOTICE](NOTICE), [third-party terms](third_party/NOTICES.txt), [security reporting](SECURITY.md) and [contribution guidelines](CONTRIBUTING.md). No license to market data or exchange trademarks is granted. This project provides research tools and makes no promise of execution, settlement or returns.
+The [Apache License 2.0](LICENSE) applies to first-party work. See [NOTICE](NOTICE), [third-party terms](third_party/NOTICES.txt), [security reporting](SECURITY.md) and [contribution guidelines](CONTRIBUTING.md). The executable carries the three texts itself: `arb-check notices` prints them. No license to market data or exchange trademarks is granted. This project provides research tools and makes no promise of execution, settlement or returns.

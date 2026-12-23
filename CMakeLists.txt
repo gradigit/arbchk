@@ -125,7 +125,7 @@ target_include_directories(arbcore PUBLIC native/include)
 # stdc++exp holds the standard handler that reports a violated contract.
 target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json arb_boost Threads::Threads stdc++exp
                       PRIVATE arb_curl arb_simdjson arb_glaze ixwebsocket)
-add_executable(arb-check native/src/main.cpp)
+add_executable(arb-check native/src/main.cpp native/src/notices.cpp)
 arb_warnings(arb-check)
 target_compile_definitions(arb-check PRIVATE ARB_VERSION="${PROJECT_VERSION}")
 target_link_libraries(arb-check PRIVATE arbcore)
@@ -206,6 +206,10 @@ if(BUILD_TESTING)
   arb_test_warnings(arb-live-pricing-bench)
   target_link_libraries(arb-live-pricing-bench PRIVATE arbcore)
   add_test(NAME cli-help COMMAND arb-check --help)
+  # The licence, the NOTICE file and the third-party notices, in that order.
+  add_test(NAME cli-notices COMMAND arb-check notices)
+  set_tests_properties(cli-notices PROPERTIES PASS_REGULAR_EXPRESSION
+    "Apache License.*Exact arithmetic uses the Boost.*Third-party notices for arb-check.*Glaze 9")
   add_test(NAME cli-coverage COMMAND arb-check coverage --json)
   add_test(NAME cli-clock-units COMMAND arb-check scan BTC --max-skew 1 --max-skew-ms 100)
   set_tests_properties(cli-clock-units PROPERTIES WILL_FAIL TRUE)
