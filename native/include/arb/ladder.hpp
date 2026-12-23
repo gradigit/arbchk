@@ -58,10 +58,12 @@ class Ladder {
     int amount_scale() const noexcept {
         return amount_scale_;
     }
-    Decimal price(const Level &level) const noexcept {
+    Decimal price(const Level &level) const noexcept
+        pre(level.price_digits <= price_scale_) {
         return {level.price / pow10_i64[price_scale_ - level.price_digits], level.price_digits};
     }
-    Decimal amount(const Level &level) const noexcept {
+    Decimal amount(const Level &level) const noexcept
+        pre(level.amount_digits <= amount_scale_) {
         return {level.amount / pow10_i64[amount_scale_ - level.amount_digits], level.amount_digits};
     }
     void reserve(std::size_t count) {
@@ -78,7 +80,8 @@ class Ladder {
 
     // Append the next level of a best-first snapshot. Throws on a nonpositive
     // value or an ordering violation, with the same wording as the rational path.
-    [[nodiscard]] bool append(Decimal price, Decimal amount) {
+    [[nodiscard]] bool append(Decimal price, Decimal amount)
+        pre(price.scale <= Decimal::max_digits && amount.scale <= Decimal::max_digits) {
         if (price.mantissa <= 0 || amount.mantissa <= 0)
             throw std::invalid_argument("nonpositive price or quantity");
         Level level;
@@ -100,9 +103,9 @@ class Ladder {
 
     // Set the resting amount at a price; zero removes the level. The ladder
     // must have been constructed for a side.
-    [[nodiscard]] bool set(Decimal price, Decimal amount) {
-        if (order_ == Order::unknown)
-            throw std::logic_error("incremental update on a ladder without a side");
+    [[nodiscard]] bool set(Decimal price, Decimal amount)
+        pre(order() != Order::unknown)
+        pre(price.scale <= Decimal::max_digits && amount.scale <= Decimal::max_digits) {
         if (price.mantissa <= 0 || amount.mantissa < 0)
             throw std::invalid_argument("invalid level price or size");
         Level level;
@@ -114,6 +117,7 @@ class Ladder {
                                              return descending ? resting.price > key : resting.price < key;
                                          });
         const bool found = at != levels_.end() && at->price == level.price;
+        const auto index = static_cast<std::size_t>(at - levels_.begin());
         if (level.amount == 0) {
             if (found)
                 levels_.erase(at);
@@ -122,12 +126,15 @@ class Ladder {
         } else {
             levels_.insert(at, level);
         }
+        contract_assert(ordered_near(index));
         return true;
     }
 
     // Fill `requested` base from the best level down. Returns nullopt when the
     // arithmetic would leave 128 bits; the caller then walks exactly.
-    std::optional<LadderFill> walk(Decimal requested) const noexcept {
+    std::optional<LadderFill> walk(Decimal requested) const noexcept
+        pre(requested.scale <= Decimal::max_digits)
+        post(fill : !fill || (fill->notional >= 0 && fill->scale >= 0 && fill->scale <= 2 * Decimal::max_digits)) {
         if (requested.mantissa <= 0)
             return std::nullopt;
         const int scale = std::max<int>(amount_scale_, requested.scale);
@@ -149,6 +156,19 @@ class Ladder {
     }
 
   private:
+    // The levels next to `index` are positive and strictly in this side's order.
+    bool ordered_near(std::size_t index) const noexcept {
+        const std::size_t first = index == 0 ? 0 : index - 1, last = std::min(index + 2, levels_.size());
+        for (std::size_t i = first; i < last; ++i) {
+            if (levels_[i].price <= 0 || levels_[i].amount <= 0)
+                return false;
+            if (i + 1 < last && (order_ == Order::descending ? levels_[i].price <= levels_[i + 1].price
+                                                             : levels_[i].price >= levels_[i + 1].price))
+                return false;
+        }
+        return true;
+    }
+
     static bool lift(std::int64_t value, int by, std::int64_t &out) noexcept {
         return !__builtin_mul_overflow(value, pow10_i64[by], &out);
     }

@@ -143,6 +143,8 @@ SideFill walk_book(const BookSide &side, const Rational &requested, bool bids,
             return walk_book(*levels, requested, bids);
         return walk_book(side.json(), requested, bids);
     }
+    if (ladder->empty())
+        throw std::invalid_argument("missing levels"); // as the untyped walk words it
     if (requested <= 0)
         throw std::invalid_argument("nonpositive fill size");
     SideFill fill;

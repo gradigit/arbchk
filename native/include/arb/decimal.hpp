@@ -7,6 +7,10 @@
 // agree, and prints back to the same text. Anything outside that form (a sign,
 // an exponent, more than 18 digits) is not an error: parse_plain_decimal
 // declines it and the caller keeps the exact rational path in pricing.hpp.
+//
+// What a caller owes these functions is written as C++26 contracts. Bad market
+// data is never a contract violation (it is declined or thrown); a violated
+// contract means this program is wrong, and it stops rather than price on.
 #include "arb/rational.hpp"
 
 #include <array>
@@ -40,7 +44,8 @@ struct Decimal {
 
 // Accepts exactly the text write_decimal produces: digits[.digits] with no
 // sign, no exponent, no redundant leading zero and at most 18 digits in total.
-constexpr std::optional<Decimal> parse_plain_decimal(std::string_view text) noexcept {
+constexpr std::optional<Decimal> parse_plain_decimal(std::string_view text) noexcept
+    post(parsed : !parsed || (parsed->mantissa >= 0 && parsed->scale <= Decimal::max_digits)) {
     if (text.empty() || text.size() > Decimal::max_digits + 1)
         return std::nullopt;
     std::uint64_t mantissa = 0; // 19 digits cannot overflow; the count is checked below
@@ -64,7 +69,8 @@ constexpr std::optional<Decimal> parse_plain_decimal(std::string_view text) noex
 }
 
 // Numeric order of two values whatever scales they were written with.
-constexpr std::strong_ordering compare(Decimal left, Decimal right) noexcept {
+constexpr std::strong_ordering compare(Decimal left, Decimal right) noexcept
+    pre(left.scale <= Decimal::max_digits && right.scale <= Decimal::max_digits) {
     const int scale = left.scale > right.scale ? left.scale : right.scale;
     return static_cast<Int128>(left.mantissa) * pow10_i64[scale - left.scale] <=>
            static_cast<Int128>(right.mantissa) * pow10_i64[scale - right.scale];
@@ -74,7 +80,9 @@ inline constexpr std::size_t decimal_text_capacity = 24;
 
 // Writes a nonnegative value and returns one past the last character. The
 // buffer needs decimal_text_capacity bytes.
-constexpr char *write_decimal(char *out, Decimal value) noexcept {
+constexpr char *write_decimal(char *out, Decimal value) noexcept
+    pre(value.mantissa >= 0)
+    pre(value.scale <= Decimal::max_digits) {
     char digits[20];
     int count = 0;
     for (auto rest = static_cast<std::uint64_t>(value.mantissa); rest != 0; rest /= 10)
@@ -100,7 +108,8 @@ inline void append_decimal(std::string &out, Decimal value) {
 }
 
 // mantissa * 10^-scale as an exact rational, for the reporting edge.
-inline Rational to_rational(Int128 mantissa, int scale) {
+inline Rational to_rational(Int128 mantissa, int scale)
+    pre(scale >= 0) {
     return Rational(Integer(mantissa), power(10, static_cast<unsigned>(scale)));
 }
 

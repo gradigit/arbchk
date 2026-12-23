@@ -32,6 +32,7 @@ void test_live_pricing();
 void test_live_output();
 void test_live_queue();
 void test_ladder();
+void test_contract_violation();
 void test_tui_view();
 void test_evidence();
 void test_archive_parts();
@@ -90,7 +91,7 @@ int main(int argc, char **argv) {
         {"quotes", test_quotes},         {"regional", test_regional},
         {"carry", test_carry},
         {"live", test_live},             {"live_pricing", test_live_pricing},
-        {"live_output", test_live_output}, {"live_queue", test_live_queue}, {"ladder", test_ladder}, {"book_side", test_book_side},
+        {"live_output", test_live_output}, {"live_queue", test_live_queue}, {"ladder", test_ladder}, {"contract_violation", test_contract_violation}, {"book_side", test_book_side},
         {"tui_view", test_tui_view},
         {"evidence", test_evidence}, {"archive_parts", test_archive_parts}, {"observe", test_observe},
         {"transfer", test_transfer}, {"route_research", test_route_research},

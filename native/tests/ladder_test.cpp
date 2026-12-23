@@ -102,14 +102,26 @@ void incremental_updates() {
     append_levels_json(json, asks);
     same("after removal", R"([["100.50","4"],["101","2"]])", json);
     throws("zero price", [&] { (void)asks.set(dec("0"), dec("1")); });
-    Ladder unsided;
-    bool logic = false;
-    try {
-        (void)unsided.set(dec("1"), dec("1"));
-    } catch (const std::logic_error &) {
-        logic = true;
+    // Updating a ladder that was never given a side is a contract violation,
+    // not an error to catch: see test_contract_violation.
+}
+
+// A typed side emptied by removals is refused in the untyped walk's words.
+void empty_side_is_missing_levels() {
+    Ladder bids(true);
+    require(bids.set(dec("100"), dec("1")) && bids.set(dec("100"), dec("0")) && bids.empty(), "emptied side");
+    for (const bool typed : {true, false}) {
+        std::string said;
+        try {
+            if (typed)
+                (void)walk_book(BookSide(bids), Rational(1), true, dec("1"));
+            else
+                (void)walk_book(Json::array(), Rational(1), true);
+        } catch (const std::invalid_argument &refused) {
+            said = refused.what();
+        }
+        same(typed ? "typed empty side" : "untyped empty side", "missing levels", said);
     }
-    require(logic, "incremental update needs a side");
 }
 
 std::string decimal_literal(std::mt19937_64 &rng, int max_integer_digits, int max_fraction_digits) {
@@ -250,4 +262,12 @@ void test_ladder() {
     walk_matches_rational_path();
     incremental_matches_reference();
     walk_declines_overflow();
+    empty_side_is_missing_levels();
+}
+
+// Run on its own by the contracts-enforced test, which expects the process to
+// stop with the violated contract named.
+void test_contract_violation() {
+    Ladder unsided;
+    (void)unsided.set(dec("1"), dec("1"));
 }

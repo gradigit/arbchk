@@ -93,7 +93,10 @@ function(arb_warnings target)
   # Aggregate initialization with default member initializers is intentional
   # throughout the tree.
   target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
-  target_compile_options(${target} PRIVATE -freflection)
+  # C++26 reflection (the agent results in brief.cpp) and contracts (what the
+  # fixed-point book owes its callers). Contracts are enforced in every build:
+  # a violated one prints where and stops the process.
+  target_compile_options(${target} PRIVATE -freflection -fcontracts)
   if(ARB_WARNINGS_AS_ERRORS)
     target_compile_options(${target} PRIVATE -Werror)
   endif()
@@ -119,7 +122,9 @@ add_library(arbcore STATIC ${ARB_SOURCES} native/src/tui.cpp native/src/tui_dash
 arb_warnings(arbcore)
 target_compile_definitions(arbcore PUBLIC ARB_LOCAL_ONLY=1)
 target_include_directories(arbcore PUBLIC native/include)
-target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json arb_boost Threads::Threads PRIVATE arb_curl arb_simdjson arb_glaze ixwebsocket)
+# stdc++exp holds the standard handler that reports a violated contract.
+target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json arb_boost Threads::Threads stdc++exp
+                      PRIVATE arb_curl arb_simdjson arb_glaze ixwebsocket)
 add_executable(arb-check native/src/main.cpp)
 arb_warnings(arb-check)
 target_compile_definitions(arb-check PRIVATE ARB_VERSION="${PROJECT_VERSION}")
@@ -157,6 +162,14 @@ if(BUILD_TESTING)
   endforeach()
   add_test(NAME live_queue COMMAND arb-tests live_queue)
   add_test(NAME ladder COMMAND arb-tests ladder)
+  if(UNIX)
+    # A violated contract must say which one and abort the process (status 134).
+    # The shell reports the status because CTest fails any test that dies by a signal.
+    add_test(NAME contracts-enforced
+             COMMAND sh -c "\"$1\" contract_violation 2>&1; echo \"status=$?\"" sh "$<TARGET_FILE:arb-tests>")
+    set_tests_properties(contracts-enforced PROPERTIES
+      PASS_REGULAR_EXPRESSION "contract violation[^\n]*order\\(\\) != Order::unknown.*status=134")
+  endif()
   if(UNIX)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_test(NAME cli-live-selection COMMAND "${Python3_EXECUTABLE}"
