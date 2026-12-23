@@ -46,8 +46,8 @@ void decimal_text_round_trips() {
         same("rational value", parse_decimal(text).get_str(), to_mpq(*value).get_str());
     }
     // Outside the plain form: the exact rational path keeps these.
-    for (const char *text : {"", ".5", "5.", "+1", "-1", "01", "00.1", "1e3", "1E-8", "1.2.3", " 1", "1 ", "0x10",
-                             "1234567890123456789", "0.123456789012345678", "nan", "1,5"})
+    for (const char *text : {"", ".5", "5.", "+1", "-1", "01", "00.1", "1e3", "1E-8", "1.2.3", " 1", "1 ",
+                             "0x10", "1234567890123456789", "0.123456789012345678", "nan", "1,5"})
         require(!parse_plain_decimal(text).has_value(), std::string("accepted a non-plain decimal: ") + text);
 }
 
@@ -147,7 +147,8 @@ void walk_matches_rational_path() {
         while (static_cast<int>(rows.size()) < depth) {
             tick += (bids ? -1 : 1) * (1 + static_cast<std::int64_t>(rng() % 999));
             const int padding = static_cast<int>(rng() % 3);
-            const Decimal price{tick * pow10_i64[padding], static_cast<std::uint8_t>(price_fraction + padding)};
+            const Decimal price{tick * pow10_i64[padding],
+                                static_cast<std::uint8_t>(price_fraction + padding)};
             const auto amount_text = decimal_literal(rng, 6, amount_fraction);
             const auto amount = dec(amount_text);
             if (amount.mantissa == 0)
@@ -167,10 +168,12 @@ void walk_matches_rational_path() {
         }
         same("best price", expected.best.get_str(), to_mpq(ladder.price(ladder.levels().front())).get_str());
         if (expected.filled.has_value() != actual->complete)
-            fail("completeness", expected.filled ? "complete" : "partial", actual->complete ? "complete" : "partial");
+            fail("completeness", expected.filled ? "complete" : "partial",
+                 actual->complete ? "complete" : "partial");
         if (expected.filled) {
             ++complete;
-            same("filled notional", expected.filled->get_str(), to_mpq(actual->notional, actual->scale).get_str());
+            same("filled notional", expected.filled->get_str(),
+                 to_mpq(actual->notional, actual->scale).get_str());
         } else {
             ++partial;
         }

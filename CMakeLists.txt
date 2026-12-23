@@ -63,7 +63,7 @@ function(arb_test_warnings target)
   target_compile_options(${target} PRIVATE -Wno-dangling-reference)
 endfunction()
 include(native/cmake/ixwebsocket.cmake)
-set(ARB_MODULES transport pricing conversion western asian korean global_a global_b global_c extra_a extra_b extra_c
+set(ARB_MODULES transport book_side pricing conversion western asian korean global_a global_b global_c extra_a extra_b extra_c
   funding universe stream scanner display watch kraken_l2 coinbase_l2 quotes regional carry live live_pricing live_output tui_view
   evidence archive_parts transfer route_research capacity mixed_capacity size_closure account_limits fee_profile research_store desk_decision tui_catalog tui_chat tui_routes observe
   opportunity tui_opportunities tui_screener schema fee_defaults keys signing funding_basket options pnl portfolio
@@ -144,6 +144,11 @@ if(BUILD_TESTING)
   add_executable(arb-bench native/tests/bench.cpp)
   arb_test_warnings(arb-bench)
   target_link_libraries(arb-bench PRIVATE arbcore)
+  add_executable(arb-hotpath-bench native/tests/hotpath_bench.cpp)
+  arb_test_warnings(arb-hotpath-bench)
+  # It replaces operator new and delete with counting malloc/free wrappers.
+  target_compile_options(arb-hotpath-bench PRIVATE -Wno-mismatched-new-delete)
+  target_link_libraries(arb-hotpath-bench PRIVATE arbcore)
   add_executable(arb-live-pricing-bench EXCLUDE_FROM_ALL native/tests/live_pricing_bench.cpp)
   arb_test_warnings(arb-live-pricing-bench)
   target_link_libraries(arb-live-pricing-bench PRIVATE arbcore)

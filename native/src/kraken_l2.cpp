@@ -137,7 +137,7 @@ Book KrakenL2::apply_book(const Json &frame, Millis received_ms) {
     if (!bids_.empty() && !asks_.empty() && bids_.rbegin()->first >= asks_.begin()->first)
         throw std::runtime_error("crossed or locked Kraken book");
 
-    Book result{Json::array(), Json::array(), timestamp, {nullptr, received_ms, received_ms, {}}};
+    Json bid_rows = Json::array(), ask_rows = Json::array();
     uLong crc = crc32(0, nullptr, 0);
     auto append = [&](const Level &level, Json &side) {
         crc = crc32(crc, reinterpret_cast<const Bytef *>(level.checksum_digits.data()),
@@ -145,13 +145,13 @@ Book KrakenL2::apply_book(const Json &frame, Millis received_ms) {
         side.push_back({level.price, level.quantity});
     };
     for (const auto &[key, level] : asks_)
-        append(level, result.asks);
+        append(level, ask_rows);
     for (auto i = bids_.rbegin(); i != bids_.rend(); ++i)
-        append(i->second, result.bids);
+        append(i->second, bid_rows);
     if (static_cast<std::uint32_t>(crc) != expected)
         throw std::runtime_error("Kraken book CRC32 mismatch");
     synchronized_ = true;
-    return result;
+    return Book{std::move(bid_rows), std::move(ask_rows), timestamp, {nullptr, received_ms, received_ms, {}}};
 }
 
 std::optional<Book> KrakenL2::apply(const Json &frame, Millis received_ms) {

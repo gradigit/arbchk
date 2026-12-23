@@ -17,8 +17,8 @@
 
 namespace arb {
 struct Level {
-    std::int64_t price{}, amount{};                // at the ladder's scales
-    std::uint8_t price_digits{}, amount_digits{};  // fraction digits as written
+    std::int64_t price{}, amount{};               // at the ladder's scales
+    std::uint8_t price_digits{}, amount_digits{}; // fraction digits as written
 };
 
 // base filled for `notional * 10^-scale` quote
@@ -33,8 +33,7 @@ class Ladder {
     enum class Order : std::uint8_t { unknown, descending, ascending };
 
     Ladder() = default;
-    explicit Ladder(bool bids) : order_(bids ? Order::descending : Order::ascending) {
-    }
+    explicit Ladder(bool bids) : order_(bids ? Order::descending : Order::ascending) {}
 
     // Bids descend and asks ascend. A snapshot built without a side learns its
     // order from the first two levels; one level fits either side.

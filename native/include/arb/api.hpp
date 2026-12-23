@@ -1,4 +1,6 @@
 #pragma once
+#include "arb/book_side.hpp"
+
 #include <nlohmann/json.hpp>
 #include <atomic>
 #include <chrono>
@@ -34,7 +36,7 @@ struct Catalog {
     std::vector<string> issues;
 };
 struct Book {
-    Json bids, asks; // arrays of [price string, amount string]
+    BookSide bids, asks; // best first; typed ladders for plain decimal levels
     std::optional<Millis> exchange_ms;
     Response transport; // transport timestamps only; clear body before storing
     std::size_t zero_padded_bids{}, zero_padded_asks{};

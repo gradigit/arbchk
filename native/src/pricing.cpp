@@ -134,6 +134,50 @@ SideFill walk_book(const Json &levels, const mpq_class &requested, bool bids) {
     return side;
 }
 
+std::optional<Decimal> plain_decimal(const mpq_class &value) {
+    if (value < 0)
+        return std::nullopt;
+    // A repeating ratio prints as truncated text, so the round trip must be checked.
+    return parse_plain_decimal(decimal_text(value)).and_then([&](Decimal plain) -> std::optional<Decimal> {
+        return to_mpq(plain) == value ? std::optional(plain) : std::nullopt;
+    });
+}
+
+SideFill walk_book(const BookSide &side, const mpq_class &requested, bool bids,
+                   const std::optional<Decimal> &plain) {
+    const auto *ladder = side.ladder();
+    if (!ladder || !ladder->fits(bids)) {
+        if (const auto *levels = side.untyped())
+            return walk_book(*levels, requested, bids);
+        return walk_book(side.json(), requested, bids);
+    }
+    if (requested <= 0)
+        throw std::invalid_argument("nonpositive fill size");
+    SideFill fill;
+    const auto &best = ladder->levels().front();
+    fill.best = to_mpq(static_cast<Int128>(best.price), ladder->price_scale());
+    if (plain) {
+        if (const auto walked = ladder->walk(*plain)) {
+            if (walked->complete)
+                fill.filled = to_mpq(walked->notional, walked->scale);
+            return fill;
+        }
+    }
+    // The request or the sum does not fit 128 bits: walk the same levels exactly.
+    mpq_class remaining = requested, total = 0;
+    for (const auto &level : ladder->levels()) {
+        const mpq_class amount = to_mpq(static_cast<Int128>(level.amount), ladder->amount_scale());
+        const mpq_class quantity = std::min(remaining, amount);
+        total += quantity * to_mpq(static_cast<Int128>(level.price), ladder->price_scale());
+        remaining -= quantity;
+        if (remaining == 0)
+            break;
+    }
+    if (remaining == 0)
+        fill.filled = std::move(total);
+    return fill;
+}
+
 std::optional<ObservationWindow> observed_window(const Book &book, Millis as_of) {
     const auto requested = book.transport.requested_ms;
     const auto received = book.transport.received_ms;
@@ -271,8 +315,8 @@ string detail::SpreadPricing::qualify(PreparedSpotBook &p, const Market &market,
         return "invalid_book";
     if (book.bids.empty() || book.asks.empty())
         return "one_sided";
-    auto bids = walk_book(book.bids, size_, true);
-    auto asks = walk_book(book.asks, size_, false);
+    auto bids = walk_book(book.bids, size_, true, plain_size_);
+    auto asks = walk_book(book.asks, size_, false, plain_size_);
     if (bids.best >= asks.best)
         return "locked_or_crossed";
     if (!size_allowed(market.details, size_))
@@ -315,6 +359,7 @@ detail::SpreadPricing::SpreadPricing(const PricingOptions &opts)
     : options_(opts), size_(parse_decimal(opts.size)) {
     if (size_ <= 0 || opts.max_age_ms < 0 || opts.max_skew_ms < 0)
         throw std::invalid_argument("invalid spread size or clock budget");
+    plain_size_ = plain_decimal(size_);
     if (opts.fee_bps)
         default_fee_ = fee_rate(*opts.fee_bps);
     for (const auto &[venue, value] : opts.venue_fee_bps)

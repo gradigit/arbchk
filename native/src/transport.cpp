@@ -790,6 +790,12 @@ Book make_book(Response response, Json bids, Json asks, std::optional<Millis> ex
     if (exchange_ms && *exchange_ms <= 0)
         throw std::invalid_argument("invalid book timestamp");
     response.body = nullptr;
-    return {sorted_levels(bids, true), sorted_levels(asks, false), exchange_ms, std::move(response)};
+    auto side = [](const Json &rows, bool is_bids) -> BookSide {
+        if (auto ladder = sorted_ladder(rows, is_bids, book_depth))
+            return std::move(*ladder);
+        return sorted_levels(rows, is_bids);
+    };
+    auto typed_bids = side(bids, true); // bids are checked first, as before
+    return {std::move(typed_bids), side(asks, false), exchange_ms, std::move(response)};
 }
 } // namespace arb

@@ -5,7 +5,7 @@ FROM gcc:16.2.0@sha256:e2338072078aed0635b9e06de17d9fe2692adbd6d86515523e9f7cb63
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ccache pkg-config patch git jq python3 unzip ca-certificates \
+      ccache clang-format pkg-config patch git jq python3 unzip ca-certificates \
       libcurl4-openssl-dev libgmp-dev libssl-dev zlib1g-dev \
  && rm -rf /var/lib/apt/lists/*
 

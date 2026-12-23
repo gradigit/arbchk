@@ -165,7 +165,7 @@ void overseas_buy_shared_korean_asks() {
               closure.at("desk_supported") == false,
           "public return evidence does not establish desk eligibility");
 
-    books[1].book.asks[0][1] = "800000";
+    books[1].book.asks.edit([](Json &levels) { levels[0][1] = "800000"; });
     const auto shallow = price_mixed_capacity(books, opt, "ABC", "USDT", "1000000", {}, true);
     const auto &profitable = shallow.at("allocation");
     check(profitable.at("status") == "partial" &&
@@ -265,7 +265,7 @@ void smaller_candidate_respects_observed_chain_cap() {
 
     auto curved = books;
     curved[0].book.bids = Json::array({{"1500", "50"}, {"1100", "250"}});
-    curved[0].book.asks[0][0] = "1600";
+    curved[0].book.asks.edit([](Json &levels) { levels[0][0] = "1600"; });
     const auto depth = price_mixed_capacity(curved, options(), "ABC", "USDT", "100", funding, true);
     const auto &depth_candidate = depth.at("rebalance_candidate");
     check(depth_candidate.at("status") == "public_supported" &&

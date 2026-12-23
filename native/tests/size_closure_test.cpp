@@ -193,7 +193,7 @@ void test_size_closure() {
           "enabled chain direction leaves token identity an independent question");
 
     Fixture loss;
-    loss.books[1].book.bids[0][0] = "1.02";
+    loss.books[1].book.bids.edit([](Json &levels) { levels[0][0] = "1.02"; });
     loss.tranches.front().quote.orders[1].notional = parse_decimal("4.08");
     loss.tranches.front().quote.orders[1].fee = parse_decimal("0.0408");
     loss.tranches.front().quote.proceeds = parse_decimal("4.0392");

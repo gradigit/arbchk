@@ -7,10 +7,10 @@ namespace arb::depth {
 struct OrderPoint {
     mpq_class base, quote, price;
 };
-using BookSide = std::vector<OrderPoint>;
+using DepthIndex = std::vector<OrderPoint>;
 
-inline BookSide index_side(const Json &levels, bool bids) {
-    BookSide side;
+template <class Levels> DepthIndex index_side(const Levels &levels, bool bids) {
+    DepthIndex side;
     side.reserve(levels.size());
     mpq_class base, quote;
     visit_book_levels(levels, bids, [&](const mpq_class &price, const mpq_class &size) {
@@ -23,7 +23,7 @@ inline BookSide index_side(const Json &levels, bool bids) {
 
 // Return both cumulative quantities and the marginal price. The input may
 // specify either base quantity or gross quote value.
-inline std::optional<OrderPoint> fill_side(const BookSide &side, const mpq_class &amount, bool in_base) {
+inline std::optional<OrderPoint> fill_side(const DepthIndex &side, const mpq_class &amount, bool in_base) {
     const auto level = std::lower_bound(side.begin(), side.end(), amount,
                                         [in_base](const OrderPoint &point, const mpq_class &target) {
                                             return (in_base ? point.base : point.quote) < target;

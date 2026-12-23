@@ -60,11 +60,31 @@ template <class Visitor> void visit_book_levels(const Json &levels, bool bids, V
         previous = std::move(price);
     }
 }
+// A typed side was validated when it was built, so its levels are visited
+// directly; an untyped side takes the validating path above.
+template <class Visitor> void visit_book_levels(const BookSide &side, bool bids, Visitor &&visitor) {
+    if (const auto *ladder = side.ladder(); ladder && ladder->fits(bids)) {
+        for (const auto &level : ladder->levels())
+            visitor(to_mpq(static_cast<Int128>(level.price), ladder->price_scale()),
+                    to_mpq(static_cast<Int128>(level.amount), ladder->amount_scale()));
+        return;
+    }
+    if (const auto *levels = side.untyped())
+        return visit_book_levels(*levels, bids, std::forward<Visitor>(visitor));
+    const Json levels = side.json(); // a typed side offered as the wrong side: report its order
+    visit_book_levels(levels, bids, std::forward<Visitor>(visitor));
+}
 struct SideFill {
     mpq_class best{};
     std::optional<mpq_class> filled;
 };
 SideFill walk_book(const Json &levels, const mpq_class &requested, bool bids);
+// `plain` is `requested` as a fixed-point value when it has one; with it a
+// typed side is walked in 128-bit integers.
+SideFill walk_book(const BookSide &side, const mpq_class &requested, bool bids,
+                   const std::optional<Decimal> &plain = std::nullopt);
+// The fixed-point form of a rational that terminates within 18 digits.
+std::optional<Decimal> plain_decimal(const mpq_class &value);
 Json price_spreads(const std::vector<PriceInput> &inputs, const PricingOptions &options);
 
 namespace detail {
@@ -92,6 +112,7 @@ class SpreadPricing {
     string qualify(PreparedSpotBook &, const Market &, const Book &, Millis as_of) const;
     PricingOptions options_;
     mpq_class size_;
+    std::optional<Decimal> plain_size_;
     std::optional<mpq_class> default_fee_;
     std::map<string, mpq_class> rates_;
 };

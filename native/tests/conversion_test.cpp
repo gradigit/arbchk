@@ -129,7 +129,8 @@ void test_route_eligibility() {
     };
     excluded([](Fixture &f) { f.books[2].market.type = "swap"; }, "derivative FX book");
     excluded([](Fixture &f) { f.books[1].market.tradable = false; }, "restricted foreign book");
-    excluded([](Fixture &f) { f.books[2].book.bids[0][0] = "11"; }, "crossed FX book");
+    excluded([](Fixture &f) { f.books[2].book.bids.edit([](Json &levels) { levels[0][0] = "11"; }); },
+             "crossed FX book");
     excluded([](Fixture &f) { f.books[2].market.details["min_notional"] = "200"; },
              "local conversion minimum applies to actual local notional");
     excluded([](Fixture &f) { f.books[1].market.details["size_step"] = "3"; },

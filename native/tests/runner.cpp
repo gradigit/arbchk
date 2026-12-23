@@ -5,6 +5,7 @@
 
 void test_transport();
 void test_pricing();
+void test_book_side();
 void test_conversion();
 void test_western();
 void test_asian();
@@ -86,7 +87,7 @@ int main(int argc, char **argv) {
         {"quotes", test_quotes},         {"regional", test_regional},
         {"carry", test_carry},
         {"live", test_live},             {"live_pricing", test_live_pricing},
-        {"live_output", test_live_output}, {"live_queue", test_live_queue}, {"ladder", test_ladder},
+        {"live_output", test_live_output}, {"live_queue", test_live_queue}, {"ladder", test_ladder}, {"book_side", test_book_side},
         {"tui_view", test_tui_view},
         {"evidence", test_evidence}, {"archive_parts", test_archive_parts}, {"observe", test_observe},
         {"transfer", test_transfer}, {"route_research", test_route_research},

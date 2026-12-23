@@ -56,7 +56,7 @@ class MixedQuoteBooks {
     ~MixedQuoteBooks();
 
     const MixedBookInfo &info(std::size_t index) const;
-    const depth::BookSide &side(std::size_t index, bool buy) const;
+    const depth::DepthIndex &side(std::size_t index, bool buy) const;
     std::span<const std::size_t> fx_indices(std::size_t asset_index) const;
     MixedDirectionQuote quote(const MixedDepth &buy, const MixedDepth &sell, std::span<const MixedDepth> fx,
                               const mpq_class &budget, const MixedQuoteOptions &options = {}) const;

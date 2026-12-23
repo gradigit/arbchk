@@ -242,6 +242,23 @@ WireFeed make_wire_feed(const string &venue, const string &product, bool book, c
 Book wire_book(Json bids, Json asks, std::optional<Millis> exchange_ms, Millis received, std::size_t limit) {
     if (limit == 0)
         throw std::invalid_argument("zero wire book depth limit");
+    // Plainly written ladders become typed sides in one pass. Anything else
+    // takes the rational path below, which also words every rejection.
+    if (auto typed_bids = ladder_from_rows(bids, true)) {
+        if (auto typed_asks = ladder_from_rows(asks, false)) {
+            const auto &bid = typed_bids->levels().front();
+            const auto &ask = typed_asks->levels().front();
+            if (compare(typed_bids->price(bid), typed_asks->price(ask)) >= 0)
+                throw std::invalid_argument("locked or crossed wire book");
+            typed_bids->truncate(limit);
+            typed_asks->truncate(limit);
+            Book result{std::move(*typed_bids), std::move(*typed_asks), exchange_ms,
+                        {nullptr, received, received, std::nullopt}};
+            if (!observed_window(result, received))
+                throw std::invalid_argument("invalid wire book timestamp");
+            return result;
+        }
+    }
     const auto best_bid = normalize_levels(bids, true, limit);
     const auto best_ask = normalize_levels(asks, false, limit);
     if (best_bid >= best_ask)
