@@ -9,7 +9,9 @@
 # --offline removes the network (loopback only), which is how the test suite
 # is meant to run. Configure needs the network once to fetch pinned sources.
 # --io-uring lifts the container's system-call filter, because Docker's default
-# one refuses io_uring; the tests of the shared server are skipped without it.
+# one refuses io_uring; the tests of the shared server and of the WebSocket
+# client are skipped without it. The tsan preset needs it as well: under the
+# filter ThreadSanitizer cannot turn address randomization off and exits.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
