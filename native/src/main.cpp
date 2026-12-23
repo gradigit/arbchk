@@ -15,6 +15,7 @@
 #include "arb/research_store.hpp"
 #include "arb/schema.hpp"
 #include "arb/live_output.hpp"
+#include "arb/mcp.hpp"
 #include "arb/tui.hpp"
 #include "arb/watch.hpp"
 #include "arb/scanner.hpp"
@@ -25,11 +26,13 @@
 #include "arb/wire.hpp"
 #include "spot_screen.hpp"
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <system_error>
+#include <unistd.h>
 #include <map>
 #include <set>
 #include <sstream>
@@ -67,6 +70,7 @@ constexpr auto usage = R"(arb-check — public cross-exchange market data
   arb-check funding --input FILE [--capital QUOTE] [--json]
   arb-check keys [--json]
   arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
+  arb-check mcp             Serve these commands as Model Context Protocol tools on stdin/stdout
   arb-check live ASSET [live options]
   arb-check observe ASSET [live options]
   arb-check tui [ASSET] [live options] [--report-quote USDT] [--fps 60]
@@ -1204,11 +1208,58 @@ void use_system_certificates() {
         }
     }
 }
+
+// One command for the MCP server: the same entry point the command line uses,
+// with what it prints captured. Nothing else may reach the protocol stream.
+int run_captured(const std::vector<string> &arguments, std::ostream &out, std::ostream &err) {
+    std::vector<string> words = {"arb-check"};
+    words.insert(words.end(), arguments.begin(), arguments.end());
+    std::vector<char *> argv;
+    for (auto &word : words)
+        argv.push_back(word.data());
+    auto *const saved_out = std::cout.rdbuf(out.rdbuf());
+    auto *const saved_err = std::cerr.rdbuf(err.rdbuf());
+    int status = 2;
+    try {
+        status = run(static_cast<int>(argv.size()), argv.data());
+    } catch (const std::exception &e) {
+        err << arb::detail::diagnostic_text(e.what());
+    }
+    std::cout.flush();
+    std::cerr.flush();
+    std::cout.rdbuf(saved_out);
+    std::cerr.rdbuf(saved_err);
+    return status;
+}
+
+// Serves MCP on the descriptors this process started with. Standard output is
+// then pointed at standard error, so a stray write cannot corrupt a message.
+int run_mcp_server() {
+    const int protocol = dup(STDOUT_FILENO);
+    if (protocol < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0)
+        throw std::runtime_error("cannot set up the MCP output stream");
+    const auto send = [protocol](std::string_view message) {
+        string line(message);
+        line += '\n';
+        for (std::size_t written = 0; written < line.size();) {
+            const auto count = ::write(protocol, line.data() + written, line.size() - written);
+            if (count < 0) {
+                if (errno == EINTR)
+                    continue;
+                std::_Exit(0); // the client is gone
+            }
+            written += static_cast<std::size_t>(count);
+        }
+    };
+    return serve_mcp(std::cin, send, run_captured, ARB_VERSION);
+}
 } // namespace
 
 int main(int argc, char **argv) {
     use_system_certificates();
     try {
+        if (argc == 2 && string(argv[1]) == "mcp")
+            return run_mcp_server();
         return run(argc, argv);
     } catch (const std::exception &e) {
         std::cerr << "arb-check: " << arb::detail::diagnostic_text(e.what()) << "\n";
