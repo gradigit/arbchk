@@ -1251,6 +1251,8 @@ int run_mcp_server() {
             written += static_cast<std::size_t>(count);
         }
     };
+    // One process serves many calls: hold each venue's market listing for a few minutes.
+    scan_catalog_cache(300);
     return serve_mcp(std::cin, send, run_captured, ARB_VERSION);
 }
 } // namespace

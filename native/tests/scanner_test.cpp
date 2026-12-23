@@ -268,6 +268,47 @@ void test_scanner() {
     opts.asset = "NOPE";
     auto negative = scan({a}, opts, client);
     check(negative.at("venues").at(0).at("listed") == false, "missing confirmed absence");
+    {
+        // A long-lived process may keep listings between scans; a one-shot run never does.
+        std::atomic<int> listings{0}, partial_listings{0};
+        Adapter kept = a;
+        kept.id = "kept";
+        kept.catalog = [&](const Get &) {
+            ++listings;
+            return Catalog{{Market{"good", "BTC", "USD", "spot", true}}};
+        };
+        Adapter partial = kept;
+        partial.id = "partial";
+        partial.catalog = [&](const Get &) {
+            ++partial_listings;
+            Catalog catalog{{Market{"good", "BTC", "USD", "spot", true}}};
+            catalog.complete = false;
+            catalog.issues.push_back("one family unavailable");
+            return catalog;
+        };
+        auto held = opts;
+        held.asset = "BTC";
+        const auto uncached = scan({kept}, held, client);
+        check(scan({kept}, held, client).at("venues").at(0).at("listed") == true && listings == 2,
+              "listing kept without being asked to");
+        check(!uncached.at("venues").at(0).contains("catalog_age_ms"), "fresh listing reported an age");
+        scan_catalog_cache(300);
+        const auto first = scan({kept, partial}, held, client);
+        const auto second = scan({kept, partial}, held, client);
+        scan_catalog_cache(0);
+        check(listings == 3 && partial_listings == 1, "held listing fetched again");
+        check(!first.at("venues").at(0).contains("catalog_age_ms") &&
+                  second.at("venues").at(0).at("catalog_age_ms").is_number_integer(),
+              "held listing did not report its age");
+        check(second.at("venues").at(0).at("markets").size() == 1 &&
+                  second.at("venues").at(0).at("markets").at(0).at("book").is_object(),
+              "held listing changed the selection");
+        const auto issue = [](const Json &result) { return result.at("venues").at(1).at("errors").dump(); };
+        check(issue(first).contains("one family unavailable") && issue(first) == issue(second),
+              "held listing dropped its issues");
+        scan({kept}, held, client);
+        check(listings == 4, "listing still held after the cache was switched off");
+    }
     auto under_policy = select_adapters({a, duplicate}, "all", {}, {"sample"});
     Adapter local = a;
     local.catalog = [](const Get &) {

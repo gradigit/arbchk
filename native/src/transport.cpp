@@ -41,6 +41,34 @@ void init_curl() {
     curl_ok(status);
 }
 
+std::mutex share_locks[CURL_LOCK_DATA_LAST];
+
+// Connections, TLS sessions and DNS answers belong to the process, not to one
+// client, so a later request to a venue skips the handshake an earlier one
+// paid for. That matters most in a long-lived process such as the MCP server.
+// The share is never destroyed: it must outlive every handle that uses it.
+CURLSH *shared_connections() {
+    static CURLSH *const share = [] {
+        auto *created = curl_share_init();
+        if (!created)
+            throw std::runtime_error("could not create shared HTTP state");
+        const auto set = [&](CURLSHcode code) {
+            if (code != CURLSHE_OK)
+                throw std::runtime_error(string("shared HTTP state: ") + curl_share_strerror(code));
+        };
+        set(curl_share_setopt(created, CURLSHOPT_LOCKFUNC,
+                              +[](CURL *, curl_lock_data data, curl_lock_access, void *) {
+                                  share_locks[data].lock();
+                              }));
+        set(curl_share_setopt(created, CURLSHOPT_UNLOCKFUNC,
+                              +[](CURL *, curl_lock_data data, void *) { share_locks[data].unlock(); }));
+        for (const auto data : {CURL_LOCK_DATA_DNS, CURL_LOCK_DATA_SSL_SESSION, CURL_LOCK_DATA_CONNECT})
+            set(curl_share_setopt(created, CURLSHOPT_SHARE, data));
+        return created;
+    }();
+    return share;
+}
+
 // Preserve original numeric lexemes without ever converting decimals to binary FP.
 // Validate the number grammar before quoting, including the key/value distinction.
 string exact_wire(const string &input) {
@@ -566,6 +594,7 @@ class Client {
                 throw std::runtime_error("HTTP request cancelled");
             auto *easy = handle.get();
             curl_easy_reset(easy); // retains connections and TLS sessions; clears all method/payload state
+            curl_ok(curl_easy_setopt(easy, CURLOPT_SHARE, shared_connections()));
             Received response;
             Headers headers;
             headers.add("Accept: application/json");

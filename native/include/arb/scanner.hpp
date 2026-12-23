@@ -25,6 +25,10 @@ std::vector<Adapter> all_adapters();
 std::vector<Adapter> select_adapters(const std::vector<Adapter> &, const string &preset,
                                      const std::vector<string> &selection,
                                      const std::vector<string> &allowlist);
+// How long a venue's complete market listing is reused within this process.
+// Zero, the default, fetches it for every scan; the MCP server sets a few
+// minutes. A scan that used a held listing reports its age per venue.
+void scan_catalog_cache(int seconds) noexcept;
 // A supplied client confines acquisition to that transport. The default uses native public feeds.
 Json scan(const std::vector<Adapter> &, const ScanOptions &, const ClientFactory & = {});
 } // namespace arb

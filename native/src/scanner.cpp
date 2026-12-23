@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <map>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -126,8 +127,46 @@ struct State {
     size_t omitted{};
     bool catalog_complete = false;
     bool route_spot_listed = false;
+    std::optional<Millis> catalog_age_ms; // set when the listing came from this process's cache
 };
 
+// Listings held between scans by a long-lived process: see scan_catalog_cache.
+struct HeldCatalog {
+    Clock::time_point fetched;
+    Catalog catalog;
+};
+std::atomic<int> catalog_cache_seconds{0};
+std::mutex held_catalogs_mutex;
+std::map<string, HeldCatalog> held_catalogs;
+
+// A venue's listing, from the cache when one is held and still fresh. A listing
+// with issues is replayed with them, and for a much shorter time, so a passing
+// upstream failure is not repeated for long.
+Catalog listed_markets(const Adapter &adapter, State &state) {
+    const auto lifetime = std::chrono::seconds(catalog_cache_seconds.load(std::memory_order_relaxed));
+    if (lifetime.count() <= 0)
+        return adapter.catalog(state.get);
+    const auto keep = [&](const Catalog &catalog) {
+        return catalog.complete && catalog.issues.empty() ? lifetime : std::min(lifetime, 30s);
+    };
+    {
+        const std::lock_guard lock(held_catalogs_mutex);
+        if (const auto found = held_catalogs.find(adapter.id); found != held_catalogs.end()) {
+            const auto age = Clock::now() - found->second.fetched;
+            if (age < keep(found->second.catalog)) {
+                state.catalog_age_ms = std::chrono::duration_cast<std::chrono::milliseconds>(age).count();
+                return found->second.catalog;
+            }
+        }
+    }
+    const auto fetched = Clock::now();
+    auto catalog = adapter.catalog(state.get);
+    if (!catalog.markets.empty()) {
+        const std::lock_guard lock(held_catalogs_mutex);
+        held_catalogs.insert_or_assign(adapter.id, HeldCatalog{fetched, catalog});
+    }
+    return catalog;
+}
 bool supplies_fx(const Market &fx, const Market &asset, const string &report_quote) {
     return asset.quote != report_quote &&
            ((fx.base == report_quote && fx.quote == asset.quote) ||
@@ -223,7 +262,7 @@ void apply_identity(Market &m, const string &venue, const Json &identities) {
     }
 }
 void discover(const Adapter &adapter, State &state, const ScanOptions &opts) {
-    auto cat = adapter.catalog(state.get);
+    auto cat = listed_markets(adapter, state);
     for (const auto &issue : cat.issues)
         state.errors.push_back({{"step", "listings"}, {"message", issue}});
     if (cat.markets.empty()) {
@@ -681,6 +720,8 @@ Json detail::scan_with_regional_fx(const std::vector<Adapter> &adapters, const S
                           {"markets", std::move(markets)},
                           {"funding", std::move(s.transfer)},
                           {"errors", std::move(s.errors)}});
+        if (s.catalog_age_ms)
+            venues.back()["catalog_age_ms"] = *s.catalog_age_ms;
         if (opts.routes) {
             for (const auto &[asset, data] : s.funding_by_asset)
                 funding_records[{a.id, asset}] = data;
@@ -745,6 +786,14 @@ Json detail::scan_with_regional_fx(const std::vector<Adapter> &adapters, const S
                                                {"streams", std::move(fx_streams)}};
     }
     return result;
+}
+
+void scan_catalog_cache(int seconds) noexcept {
+    catalog_cache_seconds.store(seconds, std::memory_order_relaxed);
+    if (seconds <= 0) {
+        const std::lock_guard lock(held_catalogs_mutex);
+        held_catalogs.clear();
+    }
 }
 
 Json scan(const std::vector<Adapter> &adapters, const ScanOptions &opts, const ClientFactory &client) {
