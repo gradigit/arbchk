@@ -55,6 +55,12 @@ struct Tool {
     // for it in place of --json, and the JSON Schema of what it prints.
     std::string_view bounded_option{};
     const Json &(*output_schema)() = nullptr;
+    // Options given to the command when the caller leaves an argument out,
+    // where the right default for an agent differs from the command line's.
+    struct Preset {
+        std::string_view argument, option, value;
+    };
+    std::vector<Preset> presets{};
 };
 
 using Arguments = std::vector<Argument>;
@@ -114,7 +120,7 @@ const Arguments scan_extras = {
     {"tape",
      "--tape",
      Kind::integer,
-     "Recent trades fetched per book. Default 5; 0 skips the tape.",
+     "Recent trades fetched per book, which costs a request per market. Default 0: no trades.",
      false,
      {},
      0,
@@ -166,7 +172,8 @@ const std::vector<Tool> &tools() {
          true,
          false,
          "--brief",
-         scan_brief_schema},
+         scan_brief_schema,
+         {{"tape", "--tape", "0"}}},
         {"routes",
          "Rank routes for one asset",
          "Plan buy-here, sell-there routes for one asset within a budget, including conversions between "
@@ -541,6 +548,11 @@ std::vector<string> command_line(const Tool &tool, const Json &arguments) {
         }
     }
     line.insert(line.end(), options.begin(), options.end());
+    for (const auto &preset : tool.presets)
+        if (const auto given = arguments.find(string(preset.argument)); given == arguments.end() || given->is_null()) {
+            line.emplace_back(preset.option);
+            line.emplace_back(preset.value);
+        }
     if (!tool.bounded_option.empty())
         line.emplace_back(tool.bounded_option);
     else if (tool.json_option)

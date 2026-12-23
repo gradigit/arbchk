@@ -1268,9 +1268,12 @@ int run_mcp_server() {
             written += static_cast<std::size_t>(count);
         }
     };
-    // One process serves many calls: hold each venue's market listing for a few minutes.
-    scan_catalog_cache(300);
-    return serve_mcp(std::cin, send, run_captured, ARB_VERSION);
+    // One process serves many calls: keep what stays true between them, and
+    // keep the books of recently scanned markets streaming for two minutes.
+    scan_reuse({.listing_seconds = 300, .transfer_seconds = 60, .live_book_idle_ms = 120000});
+    const auto status = serve_mcp(std::cin, send, run_captured, ARB_VERSION);
+    scan_reuse({}); // close the streams before the process starts to exit
+    return status;
 }
 } // namespace
 

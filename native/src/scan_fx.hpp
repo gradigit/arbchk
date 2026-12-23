@@ -20,7 +20,10 @@ struct RegionalFxUpdate {
 
 class RegionalFxStream {
   public:
-    explicit RegionalFxStream(WireFeed feed);
+    // A regional FX leg is matched to other books by the venue's own clock, so
+    // its stream must carry one. A stream kept for plain scans need not: its
+    // books are judged by when they were received, as fetched books are.
+    explicit RegionalFxStream(WireFeed feed, bool require_exchange_clock = true);
     ~RegionalFxStream();
 
     std::optional<RegionalFxUpdate> latest() const;
@@ -37,5 +40,6 @@ class RegionalFxStream {
     std::optional<RegionalFxUpdate> latest_;
     string failure_;
     Millis subscribed_at_ = 0;
+    bool require_exchange_clock_ = true;
 };
 } // namespace arb::detail

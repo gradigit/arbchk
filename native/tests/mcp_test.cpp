@@ -137,8 +137,12 @@ void calls_become_command_lines() {
     require(
         joined(recorder.lines.at(0)) ==
             "scan BTC --venues kraken,coinbase --no-transfers --size 0.5 --fee-bps 10 --venue-fee kraken=26 "
-            "--max-age-ms 5000 --brief",
+            "--max-age-ms 5000 --tape 0 --brief",
         "scan arguments became: " + joined(recorder.lines.at(0)));
+    (void)call(session, "scan", {{"asset", "BTC"}, {"tape", 3}});
+    require(joined(recorder.lines.at(1)) == "scan BTC --tape 3 --brief",
+            "a given tape was not passed on: " + joined(recorder.lines.at(1)));
+    recorder.lines.pop_back();
     const auto &done = reply.at("result");
     require(done.at("isError") == false && done.at("structuredContent") == Json::parse(recorder.out) &&
                 done.at("content").at(0).at("type") == "text" &&

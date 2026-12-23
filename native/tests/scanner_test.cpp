@@ -204,9 +204,139 @@ void regional_fx_test(FxCase behavior) {
         }
     }
 }
+
+// A long-lived process may answer a plain scan from a market's open stream.
+void live_books_test() {
+    const auto check = [](bool ok, const string &message) {
+        if (!ok)
+            throw std::runtime_error(message);
+    };
+    const auto wait_for = [](const auto &ready) {
+        const auto deadline = std::chrono::steady_clock::now() + 10s;
+        while (!ready() && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(2ms);
+        return ready();
+    };
+    std::atomic_uint fetched{}, subscriptions{};
+    std::atomic_int sequence{100};
+    const auto frame = [&] {
+        return Json{{"response_type", "DATA"}, {"channel", "ORDERBOOK"},
+                    {"data", {{"quote_currency", "KRW"}, {"target_currency", "USDT"}, {"timestamp", now_ms()},
+                              {"id", std::to_string(++sequence)}, {"bids", {{{"price", "100"}, {"qty", "50"}}}},
+                              {"asks", {{{"price", "101"}, {"qty", "50"}}}}}}}
+            .dump();
+    };
+    ix::WebSocketServer server(0, "127.0.0.1");
+    server.setOnClientMessageCallback([&](auto, ix::WebSocket &socket, const ix::WebSocketMessagePtr &message) {
+        if (message->type != ix::WebSocketMessageType::Message)
+            return;
+        socket.send(frame());
+        ++subscriptions;
+    });
+    check(server.listen().first, "live book loopback listener failed");
+    server.start();
+    const auto endpoint = "ws://127.0.0.1:" + std::to_string(server.getPort());
+    const auto push = [&] {
+        for (const auto &client : server.getClients())
+            client->send(frame());
+    };
+    Adapter venue{"coinone", "coinone", "fixture",
+                  [](const Get &) { return Catalog{{{"KRW/USDT", "USDT", "KRW", "spot", true}}}; },
+                  [&](const Get &, const Market &) {
+                      ++fetched;
+                      const auto at = now_ms();
+                      return make_book({{}, at, at, {}}, Json::array({{"97", "5000"}}), Json::array({{"98", "5000"}}), at);
+                  },
+                  {}};
+    const auto client = [](int) -> Get {
+        return [](const string &) -> Response { throw std::logic_error("unexpected HTTP"); };
+    };
+    const auto feed = [&](const Adapter &adapter, const Market &market) {
+        auto wire = detail::regional_fx_feed(adapter, market);
+        wire.endpoint = endpoint;
+        return wire;
+    };
+    ScanOptions options;
+    options.asset = "USDT";
+    options.transfers = false;
+    options.tape = 0;
+    options.pricing.size = "1";
+    const auto book = [&](const ScanOptions &asked) {
+        const auto result = detail::scan_with_regional_fx({venue}, asked, client, feed);
+        return result.at("venues").at(0).at("markets").at(0).at("book");
+    };
+    // Scan until the stream supplies the book, sending a new frame before each try.
+    const auto streamed = [&](const ScanOptions &asked) {
+        Json last;
+        (void)wait_for([&] {
+            push();
+            std::this_thread::sleep_for(10ms);
+            last = book(asked);
+            return last.at("source_transport") == "websocket";
+        });
+        return last;
+    };
+
+    // Off by default: a one-shot scan fetches and opens nothing.
+    check(book(options).at("source_transport") == "rest" && fetched == 1, "a one-shot scan did not fetch its book");
+    std::this_thread::sleep_for(100ms);
+    check(subscriptions == 0 && server.getClients().empty(), "a one-shot scan opened a stream");
+
+    scan_reuse({.live_book_idle_ms = 1500, .live_book_fresh_ms = 200});
+    check(book(options).at("source_transport") == "rest" && fetched == 2, "the first scan could not have a stream yet");
+    check(wait_for([&] { return subscriptions == 1; }), "the first scan did not open the market's stream");
+    const auto before = fetched.load();
+    const auto live = streamed(options);
+    check(live.at("source_transport") == "websocket" && live.at("bids").at(0).at(0) == "100" &&
+              live.at("asks").at(0).at(0) == "101" && live.contains("source_sequence"),
+          "a later scan did not take the streamed book: " + live.dump());
+    // The scans that came before the frame arrived fetched; the one that used it did not.
+    const auto fetched_while_waiting = fetched.load();
+    push();
+    std::this_thread::sleep_for(30ms);
+    check(book(options).at("source_transport") == "websocket" && fetched == fetched_while_waiting &&
+              fetched_while_waiting >= before,
+          "a scan with a streamed book also fetched it");
+
+    // The stream holds 50 on each side; a larger size needs the fetched book.
+    auto large = options;
+    large.pricing.size = "60";
+    push();
+    std::this_thread::sleep_for(30ms);
+    check(book(large).at("source_transport") == "rest", "a streamed book too shallow for the size was used");
+    // Route planning reads whole books.
+    auto routes = options;
+    routes.routes = true;
+    routes.report_quote = "KRW";
+    push();
+    std::this_thread::sleep_for(30ms);
+    check(detail::scan_with_regional_fx({venue}, routes, client, feed)
+                  .at("venues").at(0).at("markets").at(0).at("book").at("source_transport") == "rest",
+          "route planning was given a streamed book");
+
+    // A book older than the freshness bound is fetched again, and the stream stays for the next scan.
+    std::this_thread::sleep_for(260ms);
+    check(book(options).at("source_transport") == "rest", "a streamed book past its freshness bound was used");
+    check(streamed(options).at("source_transport") == "websocket" && subscriptions == 1,
+          "the stream did not carry on after a stale book");
+
+    // Unused for the idle time, the stream is closed; the next scan opens it again.
+    check(wait_for([&] { return server.getClients().empty(); }), "an idle stream was left open");
+    check(book(options).at("source_transport") == "rest", "a scan after the stream closed did not fetch");
+    check(wait_for([&] { return subscriptions == 2; }), "the stream was not opened again");
+
+    scan_reuse({});
+    check(wait_for([&] { return server.getClients().empty(); }), "switching reuse off left a stream open");
+    const auto after = fetched.load();
+    check(book(options).at("source_transport") == "rest" && fetched == after + 1, "reuse was not switched off");
+    std::this_thread::sleep_for(100ms);
+    check(subscriptions == 2, "a scan with reuse off opened a stream");
+    server.stop();
+}
 } // namespace
 
 void test_scanner() {
+    live_books_test();
     for (const auto behavior : {FxCase::refresh, FxCase::quiet, FxCase::crossed, FxCase::coherent, FxCase::peer_failure,
                                 FxCase::skewed_update, FxCase::synchronized_update, FxCase::invalidated_stream,
                                 FxCase::cancelled, FxCase::deadline})
@@ -292,10 +422,10 @@ void test_scanner() {
         check(scan({kept}, held, client).at("venues").at(0).at("listed") == true && listings == 2,
               "listing kept without being asked to");
         check(!uncached.at("venues").at(0).contains("catalog_age_ms"), "fresh listing reported an age");
-        scan_catalog_cache(300);
+        scan_reuse({.listing_seconds = 300});
         const auto first = scan({kept, partial}, held, client);
         const auto second = scan({kept, partial}, held, client);
-        scan_catalog_cache(0);
+        scan_reuse({});
         check(listings == 3 && partial_listings == 1, "held listing fetched again");
         check(!first.at("venues").at(0).contains("catalog_age_ms") &&
                   second.at("venues").at(0).at("catalog_age_ms").is_number_integer(),
