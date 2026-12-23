@@ -6,6 +6,8 @@
 #include "arb/route_research.hpp"
 #include "mixed_quote.hpp"
 #include "scan_fx.hpp"
+#include "arb/coinbase_l2.hpp"
+#include "arb/kraken_l2.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -28,13 +30,46 @@ WireFeed regional_fx_feed(const Adapter &adapter, const Market &market) {
     return make_wire_feed(adapter.id, market.id, true, {}, &market);
 }
 
-RegionalFxStream::RegionalFxStream(WireFeed feed, bool require_exchange_clock)
+// Kraken and Coinbase keep their books with their own decoders; every other
+// venue's stream comes from the shared feed table.
+WireFeed live_book_feed(const Adapter &adapter, const Market &market) {
+    if (market.type != "spot")
+        throw std::invalid_argument("only spot books are streamed");
+    if (adapter.id != "kraken" && adapter.id != "coinbase")
+        return regional_fx_feed(adapter, market);
+    const auto product = wire_product(adapter.id, market.base, market.quote);
+    if (adapter.id == "kraken") {
+        // The listing's base and quote are already in the stream's naming (BTC, not XBT).
+        if (product != market.base + "/" + market.quote)
+            throw std::invalid_argument("Kraken stream product disagrees with catalog");
+        return {KrakenL2(product).endpoint(), KrakenL2(product).subscription(),
+                [decoder = KrakenL2(product)](const string &text, Millis received) mutable {
+                    WireFrame frame;
+                    frame.book = decoder.apply(parse_wire(text), received);
+                    return frame;
+                }};
+    }
+    if (market.id != product)
+        throw std::invalid_argument("Coinbase stream product disagrees with catalog");
+    return {CoinbaseL2(product).endpoint(), CoinbaseL2(product).subscription(),
+            [decoder = CoinbaseL2(product)](const string &text, Millis received) mutable {
+                WireFrame frame;
+                const auto data = parse_wire(text);
+                frame.book = decoder.apply(data, received);
+                if (frame.book)
+                    frame.sequence = data.at("sequence_num").get<std::uint64_t>();
+                return frame;
+            }};
+}
+
+RegionalFxStream::RegionalFxStream(WireFeed feed, bool require_exchange_clock, std::size_t max_message_bytes,
+                                   int handshake_seconds)
     : feed_(std::move(feed)), cooldown_(feed_.endpoint), require_exchange_clock_(require_exchange_clock) {
     if (cooldown_.remaining_ms() > 0) {
         failure_ = "origin_cooldown";
         return;
     }
-    configure_wire_socket(socket_, feed_.endpoint, 1024 * 1024, 1, -1, feed_.omit_origin);
+    configure_wire_socket(socket_, feed_.endpoint, max_message_bytes, handshake_seconds, -1, feed_.omit_origin);
     socket_.setOnMessageCallback([this](const ix::WebSocketMessagePtr &message) { on_message(message); });
     socket_.start();
 }
@@ -236,7 +271,8 @@ class LiveBooks {
             } else if (now >= entry.retry_at && streams_locked() < static_cast<std::size_t>(std::max(
                                                                        0, reuse.live_book_streams.load()))) {
                 try {
-                    entry.stream = std::make_unique<detail::RegionalFxStream>(feed(adapter, market), false);
+                    entry.stream = std::make_unique<detail::RegionalFxStream>(feed(adapter, market), false,
+                                                                              32ULL * 1024 * 1024, 5);
                 } catch (const std::exception &) {
                     entry.retry_at = now + 300s; // this venue or market has no stream
                 }
@@ -612,7 +648,8 @@ std::vector<Adapter> select_adapters(const std::vector<Adapter> &adapters, const
 }
 Json detail::scan_with_regional_fx(const std::vector<Adapter> &adapters, const ScanOptions &opts,
                                    const ClientFactory &client, const RegionalFxFeedFactory &fx_feed,
-                                   const std::atomic_bool *cancelled, Clock::time_point deadline) {
+                                   const std::atomic_bool *cancelled, Clock::time_point deadline,
+                                   const RegionalFxFeedFactory &book_feed) {
     if (adapters.empty() || opts.jobs < 1 || opts.max_markets < 1 || opts.tape < 0)
         throw std::invalid_argument("invalid scan limits");
     auto start = Clock::now();
@@ -700,9 +737,10 @@ Json detail::scan_with_regional_fx(const std::vector<Adapter> &adapters, const S
     // A plain scan in a long-lived process takes a book from its stream when
     // that book is recent and deep enough for the size, and fetches it otherwise.
     // Route planning reads whole books, so it always fetches.
-    const bool streamed = fx_feed && !opts.routes && reuse.live_book_idle_ms.load() > 0;
+    const auto &stream_feed = book_feed ? book_feed : fx_feed;
+    const bool streamed = stream_feed && !opts.routes && reuse.live_book_idle_ms.load() > 0;
     const auto streamed_book = [&](const Adapter &a, Observation &o) {
-        auto held = live_books.take(a, o.market, fx_feed, reuse.live_book_fresh_ms.load());
+        auto held = live_books.take(a, o.market, stream_feed, reuse.live_book_fresh_ms.load());
         if (!held)
             return false;
         try {
@@ -981,6 +1019,7 @@ void scan_reuse(const ScanReuse &allowed) noexcept {
 Json scan(const std::vector<Adapter> &adapters, const ScanOptions &opts, const ClientFactory &client) {
     if (client)
         return detail::scan_with_regional_fx(adapters, opts, client, {});
-    return detail::scan_with_regional_fx(adapters, opts, http_client, detail::regional_fx_feed);
+    return detail::scan_with_regional_fx(adapters, opts, http_client, detail::regional_fx_feed, nullptr,
+                                         Clock::time_point::max(), detail::live_book_feed);
 }
 } // namespace arb
