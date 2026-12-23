@@ -51,6 +51,10 @@ Book wire_book(Json bids, Json asks, std::optional<Millis> exchange_ms, Millis r
 // The same publication checks for sides a codec already maintains as ladders.
 Book wire_book(Ladder bids, Ladder asks, std::optional<Millis> exchange_ms, Millis received,
                std::size_t limit);
+// Tests switch the fast frame decoders off to compare them with the reference
+// decoders, and read how many frames the fast ones handled.
+void wire_fast_decoding(bool enabled) noexcept;
+std::uint64_t wire_fast_frames() noexcept;
 Json wire_trade(const Json &id, const Json &price, const Json &amount, Millis exchange_ms, Json side,
                 const string &side_basis);
 } // namespace arb

@@ -50,6 +50,17 @@ FetchContent_Declare(boost_config
   URL_HASH SHA256=40de758f348a4e1e2623b68fcbbd37794b6c8add4f2f10664ce0c46633a34286
   SOURCE_SUBDIR headers-only)
 FetchContent_MakeAvailable(boost_multiprecision boost_config)
+# Exchange frames are read with simdjson's on-demand parser. It picks the
+# widest instruction set at run time, so the executable stays portable.
+FetchContent_Declare(simdjson
+  URL https://codeload.github.com/simdjson/simdjson/tar.gz/refs/tags/v5.5.0
+  URL_HASH SHA256=303efabe8349b54ff0cb01e2b90d95a5df818680aaa203961d71b0d99a4673ea
+  SOURCE_SUBDIR headers-only)
+FetchContent_MakeAvailable(simdjson)
+add_library(arb_simdjson STATIC "${simdjson_SOURCE_DIR}/singleheader/simdjson.cpp")
+target_include_directories(arb_simdjson SYSTEM PUBLIC "${simdjson_SOURCE_DIR}/singleheader")
+target_compile_definitions(arb_simdjson PUBLIC SIMDJSON_EXCEPTIONS=0)
+target_compile_options(arb_simdjson PRIVATE -w -O3)
 add_library(arb_boost INTERFACE)
 target_include_directories(arb_boost SYSTEM INTERFACE
   "${boost_multiprecision_SOURCE_DIR}/include" "${boost_config_SOURCE_DIR}/include")
@@ -90,7 +101,7 @@ set(ARB_MODULES transport book_side pricing conversion western asian korean glob
   evidence archive_parts transfer route_research capacity mixed_capacity size_closure account_limits fee_profile research_store desk_decision tui_catalog tui_chat tui_routes observe
   opportunity tui_opportunities tui_screener schema fee_defaults keys signing funding_basket options pnl portfolio
   wire wire_korea_ab wire_korea_cd wire_binance wire_okx_bybit wire_bitget_gate wire_kucoin_htx wire_mexc
-  wire_cryptocom_bitfinex wire_bingx_xt wire_regionals wire_lbank_bitstamp)
+  wire_cryptocom_bitfinex wire_bingx_xt wire_regionals wire_lbank_bitstamp wire_fast)
 set(ARB_SOURCES ${ARB_MODULES})
 list(TRANSFORM ARB_SOURCES PREPEND "native/src/")
 list(TRANSFORM ARB_SOURCES APPEND ".cpp")
@@ -99,7 +110,7 @@ add_library(arbcore STATIC ${ARB_SOURCES} native/src/tui.cpp native/src/tui_dash
 arb_warnings(arbcore)
 target_compile_definitions(arbcore PUBLIC ARB_LOCAL_ONLY=1)
 target_include_directories(arbcore PUBLIC native/include)
-target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json arb_boost Threads::Threads PRIVATE arb_curl ixwebsocket)
+target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json arb_boost Threads::Threads PRIVATE arb_curl arb_simdjson ixwebsocket)
 add_executable(arb-check native/src/main.cpp)
 arb_warnings(arb-check)
 target_compile_definitions(arb-check PRIVATE ARB_VERSION="${PROJECT_VERSION}")
@@ -168,6 +179,7 @@ if(BUILD_TESTING)
   # It replaces operator new and delete with counting malloc/free wrappers.
   target_compile_options(arb-hotpath-bench PRIVATE -Wno-mismatched-new-delete)
   target_link_libraries(arb-hotpath-bench PRIVATE arbcore)
+  add_test(NAME hotpath-allocations COMMAND arb-hotpath-bench --check)
   add_executable(arb-live-pricing-bench EXCLUDE_FROM_ALL native/tests/live_pricing_bench.cpp)
   arb_test_warnings(arb-live-pricing-bench)
   target_link_libraries(arb-live-pricing-bench PRIVATE arbcore)

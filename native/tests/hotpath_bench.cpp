@@ -1,6 +1,7 @@
 // Per-frame cost of the live hot path through the production codecs: thread
 // CPU time (best of several batches, so it survives a loaded machine) and
-// heap allocations per frame, which are deterministic and can be gated in CI.
+// heap allocations per frame, which are deterministic: --check fails when a
+// case allocates more than it is allowed, and runs as a test.
 #include "arb/pricing.hpp"
 #include "arb/wire.hpp"
 
@@ -37,7 +38,10 @@ double thread_cpu_ns() {
     return static_cast<double>(now.tv_sec) * 1e9 + static_cast<double>(now.tv_nsec);
 }
 
-template <class Call> Json measure(const char *name, int batches, int calls, Call &&call) {
+// `allowed` is the most heap allocations one frame may make. The count does not
+// depend on machine load, so --check holds it as a test.
+template <class Call>
+Json measure(const char *name, std::uint64_t allowed, int batches, int calls, Call &&call) {
     double best = 1e300;
     std::uint64_t heap = 0;
     for (int batch = 0; batch < batches; ++batch) {
@@ -51,7 +55,10 @@ template <class Call> Json measure(const char *name, int batches, int calls, Cal
             heap = (heap_allocations.load() - heap_before) / calls;
         }
     }
-    return {{"case", name}, {"ns_per_frame", static_cast<std::int64_t>(best)}, {"heap_allocations", heap}};
+    return {{"case", name},
+            {"ns_per_frame", static_cast<std::int64_t>(best)},
+            {"heap_allocations", heap},
+            {"allowed_allocations", allowed}};
 }
 
 // units / 10^scale with trailing zeros, the way venues write fixed precision.
@@ -95,7 +102,8 @@ string okx_frame(const char *action, int levels, int step, long long mid_tenths,
 }
 } // namespace
 
-int main() {
+int main(int argc, char **argv) {
+    const bool check = argc == 2 && string(argv[1]) == "--check";
     const Millis received = 1'800'000'000'000;
     Json results = Json::array();
 
@@ -104,7 +112,7 @@ int main() {
         depth_frames.push_back(binance_depth(1000 + static_cast<std::uint64_t>(i), 20, 6712345 + i % 5));
     auto binance = make_wire_feed("binance", "BTCUSDT", true, {});
     std::optional<Book> last_book;
-    results.push_back(measure("binance_depth20_decode", 7, 600, [&](int i) {
+    results.push_back(measure("binance_depth20_decode", 2, 7, 600, [&](int i) {
         auto frame = binance.decode(depth_frames[static_cast<std::size_t>(i)], received);
         if (!frame.book)
             std::abort();
@@ -116,7 +124,7 @@ int main() {
     options.fee_bps = "10";
     const detail::SpreadPricing pricing(options);
     const Market market{"BTCUSDT", "BTC", "USDT", "spot", true};
-    results.push_back(measure("prepare_depth20_book", 7, 600, [&](int) {
+    results.push_back(measure("prepare_depth20_book", 0, 7, 600, [&](int) {
         const auto prepared = pricing.prepare("binance", "binance", market, *last_book, received);
         if (!prepared.buy || !prepared.sell)
             std::abort();
@@ -128,12 +136,20 @@ int main() {
     std::vector<string> deltas;
     for (int i = 0; i < 7 * 400; ++i)
         deltas.push_back(okx_frame("update", 3, 7, 671234, 1000 + i, 1001 + i, received - 5));
-    results.push_back(measure("okx_delta_3x3_on_400_levels", 7, 400, [&](int i) {
+    results.push_back(measure("okx_delta_3x3_on_400_levels", 125, 7, 400, [&](int i) {
         if (!okx.decode(deltas[static_cast<std::size_t>(i)], received).book)
             std::abort();
     }));
 
-    for (const auto &row : results)
+    int status = 0;
+    for (const auto &row : results) {
         std::printf("%s\n", row.dump().c_str());
-    return 0;
+        if (check && row.at("heap_allocations").get<std::uint64_t>() >
+                         row.at("allowed_allocations").get<std::uint64_t>()) {
+            std::fprintf(stderr, "%s allocates more per frame than allowed\n",
+                         row.at("case").get<string>().c_str());
+            status = 1;
+        }
+    }
+    return status;
 }

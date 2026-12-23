@@ -59,14 +59,14 @@
       "name": "asan",
       "configurePreset": "asan",
       "output": {"outputOnFailure": true},
-      "filter": {"exclude": {"name": "bench-gate"}},
+      "filter": {"exclude": {"name": "bench-gate|hotpath-allocations"}},
       "environment": {"ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1"}
     },
     {
       "name": "tsan",
       "configurePreset": "tsan",
       "output": {"outputOnFailure": true},
-      "filter": {"exclude": {"name": "bench-gate"}},
+      "filter": {"exclude": {"name": "bench-gate|hotpath-allocations"}},
       "environment": {"TSAN_OPTIONS": "halt_on_error=1 second_deadlock_stack=1"}
     }
   ]
