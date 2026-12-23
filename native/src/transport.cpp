@@ -443,6 +443,20 @@ Millis WsCooldown::on_error(const ix::WebSocketErrorInfo &error) const {
     return remaining_cooldown(origin_, steady);
 }
 
+Millis WsCooldown::on_refusal(int http_status, const std::map<string, string> &headers) const {
+    if (http_status != 418 && http_status != 429)
+        return 0;
+    std::vector<string> delays;
+    std::optional<string> date;
+    if (auto it = headers.find("retry-after"); it != headers.end())
+        delays.push_back(it->second);
+    if (auto it = headers.find("date"); it != headers.end())
+        date = it->second;
+    const auto steady = monotonic_ms();
+    note_rate_limit(origin_, http_status, delays, date, now_ms(), steady);
+    return remaining_cooldown(origin_, steady);
+}
+
 // RFC 9111 corrected initial age includes time spent awaiting the response.
 // The Date value is generation time, rounded to the server's whole second.
 std::optional<Millis> http_time(const std::optional<string> &date, const std::optional<string> &age,

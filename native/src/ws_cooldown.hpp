@@ -2,6 +2,7 @@
 #include "arb/api.hpp"
 #include <algorithm>
 #include <chrono>
+#include <map>
 #include <thread>
 
 namespace ix {
@@ -16,6 +17,8 @@ class WsCooldown {
     explicit WsCooldown(const string &endpoint);
     Millis remaining_ms() const;
     Millis on_error(const ix::WebSocketErrorInfo &) const;
+    // The same for a refused upgrade described by its status and headers (names in lower case).
+    Millis on_refusal(int http_status, const std::map<string, string> &headers) const;
 
     template <class Stopped>
     bool wait_until(std::chrono::steady_clock::time_point deadline, Stopped stopped) const {

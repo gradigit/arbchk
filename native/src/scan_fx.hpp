@@ -1,8 +1,10 @@
 #pragma once
 
 #include "arb/scanner.hpp"
+#include "uring_ws.hpp"
 #include "ws_cooldown.hpp"
 #include "ws_session.hpp"
+#include <memory>
 #include <mutex>
 
 namespace arb::detail {
@@ -37,7 +39,13 @@ class RegionalFxStream {
     string status() const;
 
   private:
+    enum class Signal { opened, message, error, closed };
+    using Send = std::function<bool(const string &)>;
     void on_message(const ix::WebSocketMessagePtr &);
+    void on_event(const UringWebSocket::Event &);
+    // One event from either client, with the lock held. `number` is an HTTP
+    // status for an error and a close code for a close.
+    void handle(Signal signal, const string &text, int number, Millis received, const Send &send);
     void finish(string reason);
 
     WireFeed feed_;
@@ -46,7 +54,11 @@ class RegionalFxStream {
     mutable std::mutex mutex_;
     std::optional<RegionalFxUpdate> latest_;
     string failure_;
+    string text_; // the message being decoded, reused between messages
     Millis subscribed_at_ = 0;
     bool require_exchange_clock_ = true;
+    // The connection on the shared io_uring loop, when this process may use
+    // one; otherwise socket_ carries the stream on its own thread.
+    std::unique_ptr<UringWebSocket> uring_;
 };
 } // namespace arb::detail

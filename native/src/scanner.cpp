@@ -69,12 +69,32 @@ RegionalFxStream::RegionalFxStream(WireFeed feed, bool require_exchange_clock, s
         failure_ = "origin_cooldown";
         return;
     }
+    // One io_uring loop carries every such stream when this process may use
+    // one (ARBCHK_WEBSOCKET=ix keeps the older client, a thread per stream).
+    const char *chosen = std::getenv("ARBCHK_WEBSOCKET");
+    if (UringWebSocket::available() && !(chosen && std::string_view(chosen) == "ix")) {
+        try {
+            uring_ = std::make_unique<UringWebSocket>(
+                UringWebSocket::Options{.url = feed_.endpoint,
+                                        .max_message_bytes = max_message_bytes,
+                                        .handshake_seconds = handshake_seconds,
+                                        .omit_origin = feed_.omit_origin},
+                [this](const UringWebSocket::Event &event) { on_event(event); });
+            return;
+        } catch (const std::runtime_error &) {
+            // The loop could not be started; the older client still can.
+        }
+    }
     configure_wire_socket(socket_, feed_.endpoint, max_message_bytes, handshake_seconds, -1, feed_.omit_origin);
     socket_.setOnMessageCallback([this](const ix::WebSocketMessagePtr &message) { on_message(message); });
     socket_.start();
 }
 
 RegionalFxStream::~RegionalFxStream() {
+    if (uring_) {
+        uring_.reset(); // no event arrives after this
+        return;
+    }
     socket_.stop(ix::WebSocketCloseConstants::kAbnormalCloseCode,
                  ix::WebSocketCloseConstants::kAbnormalCloseMessage);
 }
@@ -88,19 +108,57 @@ void RegionalFxStream::on_message(const ix::WebSocketMessagePtr &message) {
     const auto received = now_ms();
     if (message->type == ix::WebSocketMessageType::Error)
         (void)cooldown_.on_error(message->errorInfo);
+    const Send send = [this](const string &text) { return socket_.sendText(text).success; };
     std::lock_guard lock(mutex_);
+    switch (message->type) {
+    case ix::WebSocketMessageType::Open:
+        return handle(Signal::opened, {}, 0, received, send);
+    case ix::WebSocketMessageType::Message:
+        return handle(Signal::message, message->str, 0, received, send);
+    case ix::WebSocketMessageType::Error:
+        return handle(Signal::error, {}, message->errorInfo.http_status, received, send);
+    case ix::WebSocketMessageType::Close:
+        return handle(Signal::closed, {}, message->closeInfo.code, received, send);
+    default:
+        break;
+    }
+}
+
+void RegionalFxStream::on_event(const UringWebSocket::Event &event) {
+    const auto received = now_ms();
+    if (event.kind == UringWebSocket::Kind::failed && event.headers)
+        (void)cooldown_.on_refusal(event.http_status, *event.headers);
+    // Answer through the event: uring_ is not this thread's to read.
+    const Send send = [&event](const string &text) { return event.send_text(text); };
+    std::lock_guard lock(mutex_);
+    switch (event.kind) {
+    case UringWebSocket::Kind::opened:
+        return handle(Signal::opened, {}, 0, received, send);
+    case UringWebSocket::Kind::message:
+        text_.assign(event.text);
+        return handle(Signal::message, text_, 0, received, send);
+    case UringWebSocket::Kind::failed:
+        return handle(Signal::error, {}, event.http_status, received, send);
+    case UringWebSocket::Kind::closed:
+        return handle(Signal::closed, {}, event.close_code, received, send);
+    }
+}
+
+void RegionalFxStream::handle(Signal signal, const string &text, int number, Millis received, const Send &send) {
     if (!failure_.empty())
         return;
     try {
-        switch (message->type) {
-        case ix::WebSocketMessageType::Open:
+        switch (signal) {
+        case Signal::opened: {
             subscribed_at_ = received;
-            if (!subscribe_wire(socket_, feed_, received))
+            const auto subscription = feed_.open_subscription ? feed_.open_subscription(received) : feed_.subscribe;
+            if (!subscription.is_null() && !send(subscription.dump()))
                 finish("subscribe_failed");
             break;
-        case ix::WebSocketMessageType::Message: {
-            auto frame = feed_.decode(message->str, received);
-            if (!reply_wire(socket_, frame.reply)) {
+        }
+        case Signal::message: {
+            auto frame = feed_.decode(text, received);
+            if (frame.reply && !send(*frame.reply)) {
                 finish("heartbeat_reply_failed");
             } else if (frame.book) {
                 if (!latest_)
@@ -114,13 +172,11 @@ void RegionalFxStream::on_message(const ix::WebSocketMessagePtr &message) {
             }
             break;
         }
-        case ix::WebSocketMessageType::Error:
-            finish("connection_error_" + std::to_string(message->errorInfo.http_status));
+        case Signal::error:
+            finish("connection_error_" + std::to_string(number));
             break;
-        case ix::WebSocketMessageType::Close:
-            finish("connection_closed_" + std::to_string(message->closeInfo.code));
-            break;
-        default:
+        case Signal::closed:
+            finish("connection_closed_" + std::to_string(number));
             break;
         }
     } catch (const WireSubscriptionRejected &error) {

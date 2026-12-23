@@ -119,7 +119,7 @@ set(ARB_MODULES transport book_side pricing conversion western asian korean glob
   evidence archive_parts transfer route_research capacity mixed_capacity size_closure account_limits fee_profile research_store desk_decision tui_catalog tui_chat tui_routes observe
   opportunity tui_opportunities tui_screener schema fee_defaults keys signing funding_basket options pnl portfolio
   wire wire_korea_ab wire_korea_cd wire_binance wire_okx_bybit wire_bitget_gate wire_kucoin_htx wire_mexc
-  wire_cryptocom_bitfinex wire_bingx_xt wire_regionals wire_lbank_bitstamp wire_fast mcp brief uring_server daemon)
+  wire_cryptocom_bitfinex wire_bingx_xt wire_regionals wire_lbank_bitstamp wire_fast mcp brief uring_server daemon uring_ws)
 set(ARB_SOURCES ${ARB_MODULES})
 list(TRANSFORM ARB_SOURCES PREPEND "native/src/")
 list(TRANSFORM ARB_SOURCES APPEND ".cpp")
@@ -167,13 +167,14 @@ if(BUILD_TESTING)
   add_executable(arb-tests native/tests/runner.cpp native/tests/live_queue_test.cpp native/tests/ladder_test.cpp
                  ${ARB_TEST_SOURCES})
   arb_test_warnings(arb-tests)
-  target_link_libraries(arb-tests PRIVATE arbcore ixwebsocket ZLIB::ZLIB)
+  target_link_libraries(arb-tests PRIVATE arbcore ixwebsocket ZLIB::ZLIB OpenSSL::SSL)
   foreach(module IN LISTS ARB_MODULES)
     add_test(NAME ${module} COMMAND arb-tests ${module})
   endforeach()
   # Docker's default seccomp profile refuses io_uring: `toolchain/run --io-uring` allows it,
   # and without that these two report themselves as skipped rather than passed.
-  set_tests_properties(uring_server daemon PROPERTIES SKIP_REGULAR_EXPRESSION "skipped: io_uring is not permitted")
+  set_tests_properties(uring_server daemon uring_ws PROPERTIES
+    SKIP_REGULAR_EXPRESSION "skipped: io_uring is not permitted")
   add_test(NAME live_queue COMMAND arb-tests live_queue)
   add_test(NAME ladder COMMAND arb-tests ladder)
   if(UNIX)
