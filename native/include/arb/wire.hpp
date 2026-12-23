@@ -48,6 +48,9 @@ WireFeed make_bitstamp_wire(const string &product, bool book, const Get &get);
 // Both ladders must be complete, sorted, two-sided, positive and uncrossed.
 // Validate all supplied levels before publishing at most limit on either side.
 Book wire_book(Json bids, Json asks, std::optional<Millis> exchange_ms, Millis received, std::size_t limit);
+// The same publication checks for sides a codec already maintains as ladders.
+Book wire_book(Ladder bids, Ladder asks, std::optional<Millis> exchange_ms, Millis received,
+               std::size_t limit);
 Json wire_trade(const Json &id, const Json &price, const Json &amount, Millis exchange_ms, Json side,
                 const string &side_basis);
 } // namespace arb

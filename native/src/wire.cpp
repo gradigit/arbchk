@@ -61,7 +61,8 @@ constexpr Venue venues[] = {
     {"cryptocom", 50, make_cryptocom_wire, '_', Form::upper, Tape::wire, {}, make_cryptocom_wire},
     {"digitalx", 30, make_digitalx_wire, '_', Form::lower},
     {"gate", 100, make_gate_wire, '_'},
-    {"gopax", 0, nullptr, '-', Form::upper, Tape::unavailable, "GOPAX public live market subscriptions unavailable"},
+    {"gopax", 0, nullptr, '-', Form::upper, Tape::unavailable,
+     "GOPAX public live market subscriptions unavailable"},
     {"htx", 150, make_htx_wire, '\0', Form::lower},
     {"kraken", 10, nullptr, '/', Form::upper_dotted, Tape::legacy},
     {"kucoin", 50, make_kucoin_wire, '-'},
@@ -160,9 +161,8 @@ string positive_decimal(const Json &value) {
 }
 
 bool visible_token(std::string_view text) {
-    return !text.empty() && std::all_of(text.begin(), text.end(), [](unsigned char c) {
-        return c > ' ' && c != 127;
-    });
+    return !text.empty() &&
+           std::all_of(text.begin(), text.end(), [](unsigned char c) { return c > ' ' && c != 127; });
 }
 } // namespace
 
@@ -222,12 +222,14 @@ string wire_product(const string &venue, const string &base, const string &quote
     return head;
 }
 
-WireFeed make_wire_feed(const string &venue, const string &product, bool book, const Get &get, const Market *market) {
+WireFeed make_wire_feed(const string &venue, const string &product, bool book, const Get &get,
+                        const Market *market) {
     const auto &info = venue_info(venue);
     if (!info.unavailable.empty())
         throw WireSubscriptionRejected(string(info.unavailable));
     if (!(book ? info.depth != 0 : info.tape != Tape::unavailable))
-        throw WireSubscriptionRejected(book ? "no verified native book channel" : "no verified native trade channel");
+        throw WireSubscriptionRejected(book ? "no verified native book channel"
+                                            : "no verified native trade channel");
     if (!info.factory || (!book && info.tape == Tape::legacy))
         throw std::invalid_argument("live channel uses the legacy decoder for " + venue);
     validate_wire_product(venue, product);
@@ -239,26 +241,30 @@ WireFeed make_wire_feed(const string &venue, const string &product, bool book, c
     return info.factory(product, book, get);
 }
 
+Book wire_book(Ladder bids, Ladder asks, std::optional<Millis> exchange_ms, Millis received,
+               std::size_t limit) {
+    if (limit == 0)
+        throw std::invalid_argument("zero wire book depth limit");
+    if (bids.empty() || asks.empty())
+        throw std::invalid_argument("missing levels");
+    if (compare(bids.price(bids.levels().front()), asks.price(asks.levels().front())) >= 0)
+        throw std::invalid_argument("locked or crossed wire book");
+    bids.truncate(limit);
+    asks.truncate(limit);
+    Book result{std::move(bids), std::move(asks), exchange_ms, {nullptr, received, received, std::nullopt}};
+    if (!observed_window(result, received))
+        throw std::invalid_argument("invalid wire book timestamp");
+    return result;
+}
+
 Book wire_book(Json bids, Json asks, std::optional<Millis> exchange_ms, Millis received, std::size_t limit) {
     if (limit == 0)
         throw std::invalid_argument("zero wire book depth limit");
     // Plainly written ladders become typed sides in one pass. Anything else
     // takes the rational path below, which also words every rejection.
-    if (auto typed_bids = ladder_from_rows(bids, true)) {
-        if (auto typed_asks = ladder_from_rows(asks, false)) {
-            const auto &bid = typed_bids->levels().front();
-            const auto &ask = typed_asks->levels().front();
-            if (compare(typed_bids->price(bid), typed_asks->price(ask)) >= 0)
-                throw std::invalid_argument("locked or crossed wire book");
-            typed_bids->truncate(limit);
-            typed_asks->truncate(limit);
-            Book result{std::move(*typed_bids), std::move(*typed_asks), exchange_ms,
-                        {nullptr, received, received, std::nullopt}};
-            if (!observed_window(result, received))
-                throw std::invalid_argument("invalid wire book timestamp");
-            return result;
-        }
-    }
+    if (auto typed_bids = ladder_from_rows(bids, true))
+        if (auto typed_asks = ladder_from_rows(asks, false))
+            return wire_book(std::move(*typed_bids), std::move(*typed_asks), exchange_ms, received, limit);
     const auto best_bid = normalize_levels(bids, true, limit);
     const auto best_ask = normalize_levels(asks, false, limit);
     if (best_bid >= best_ask)
@@ -272,7 +278,8 @@ Book wire_book(Json bids, Json asks, std::optional<Millis> exchange_ms, Millis r
 Json wire_trade(const Json &id, const Json &price, const Json &amount, Millis exchange_ms, Json side,
                 const string &side_basis) {
     auto native_id = scalar(id);
-    if (native_id.size() > 256 || !visible_token(native_id) || (id.is_number_integer() && native_id.front() == '-'))
+    if (native_id.size() > 256 || !visible_token(native_id) ||
+        (id.is_number_integer() && native_id.front() == '-'))
         throw std::invalid_argument("invalid wire trade ID");
     if (exchange_ms <= 0)
         throw std::invalid_argument("invalid wire trade timestamp");
@@ -289,10 +296,10 @@ Json wire_trade(const Json &id, const Json &price, const Json &amount, Millis ex
 }
 string default_live_quote(const string &venue) {
     static const std::map<string, string> quotes{
-        {"kraken","USD"}, {"coinbase","USD"}, {"bitstamp","USD"}, {"bitfinex","USD"},
-        {"upbit","KRW"}, {"bithumb","KRW"}, {"coinone","KRW"}, {"digitalx","KRW"},
-        {"binancetr","TRY"}, {"tokocrypto","IDR"},
-        {"bitflyer","JPY"}, {"bitbank","JPY"}, {"coincheck","JPY"}, {"gmocoin","JPY"}, {"zaif","JPY"}, {"okj","JPY"}};
+        {"kraken", "USD"},    {"coinbase", "USD"},   {"bitstamp", "USD"}, {"bitfinex", "USD"},
+        {"upbit", "KRW"},     {"bithumb", "KRW"},    {"coinone", "KRW"},  {"digitalx", "KRW"},
+        {"binancetr", "TRY"}, {"tokocrypto", "IDR"}, {"bitflyer", "JPY"}, {"bitbank", "JPY"},
+        {"coincheck", "JPY"}, {"gmocoin", "JPY"},    {"zaif", "JPY"},     {"okj", "JPY"}};
     const auto found = quotes.find(venue);
     return found == quotes.end() ? "USDT" : found->second;
 }

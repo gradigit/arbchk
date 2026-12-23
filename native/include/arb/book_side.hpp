@@ -86,6 +86,9 @@ inline void to_json(Json &out, const BookSide &side) {
 // Builds a Ladder for one side from `[[price, amount], ...]` rows that are
 // already best first. Returns nullopt when a value is not a plain decimal
 // string or does not fit; throws std::invalid_argument for an invalid side.
+// A level value as fixed point: a plain decimal string, or a JSON integer
+// (venues that send integers are published as text either way).
+std::optional<Decimal> level_decimal(const Json &value);
 // JSON integers are accepted here because both builders publish text.
 std::optional<Ladder> ladder_from_rows(const Json &rows, bool bids);
 // The same for unordered rows from a REST depth response: sorts, rejects a

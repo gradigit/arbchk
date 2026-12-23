@@ -27,17 +27,24 @@ Millis read_time(const Json &value) {
     return static_cast<Millis>(result);
 }
 
-// These channels publish absolute sizes inside a fixed depth. Keep exact prices as the
-// keys so a change can match its original level even if the decimal spelling changes.
-class Depth {
+// These channels publish absolute sizes inside a fixed depth. The rational
+// form keys each level by its exact price so a change can match its original
+// level even if the decimal spelling changes. It serves an epoch only after a
+// value turned up that fixed point cannot hold.
+class WideDepth {
   public:
-    Depth(std::size_t limit, std::size_t fields) : limit_(limit), fields_(fields) {}
+    WideDepth(std::size_t limit, std::size_t fields, const Ladder &bids, const Ladder &asks)
+        : limit_(limit), fields_(fields) {
+        const auto load = [](Side &side, const Ladder &ladder) {
+            for (const auto &level : ladder.levels())
+                side.emplace(to_mpq(ladder.price(level)), Json::array({decimal_text(ladder.price(level)),
+                                                                       decimal_text(ladder.amount(level))}));
+        };
+        load(bids_, bids);
+        load(asks_, asks);
+    }
 
     Book apply(const Json &bids, const Json &asks, bool snapshot, Millis timestamp, Millis received) {
-        if (snapshot) {
-            bids_.clear();
-            asks_.clear();
-        }
         apply_side(bids_, bids, true, snapshot);
         apply_side(asks_, asks, false, snapshot);
 
@@ -76,6 +83,59 @@ class Depth {
         // Reject a broken depth instead of allowing stale, displaced levels to reappear later.
         if (side.size() > limit_)
             throw std::runtime_error("WebSocket book exceeds the subscribed depth");
+    }
+};
+
+// The same channel state as two fixed-point ladders, updated in place. Sizes
+// are absolute, so a frame is idempotent: when one of its values does not fit
+// fixed point, the epoch moves to WideDepth and the frame is applied again.
+class Depth {
+  public:
+    Depth(std::size_t limit, std::size_t fields) : limit_(limit), fields_(fields) {}
+
+    Book apply(const Json &bids, const Json &asks, bool snapshot, Millis timestamp, Millis received) {
+        if (snapshot) {
+            bids_ = Ladder(true);
+            asks_ = Ladder(false);
+            wide_.reset();
+        }
+        if (!wide_) {
+            if (apply_side(bids_, bids, true, snapshot) && apply_side(asks_, asks, false, snapshot))
+                return wire_book(bids_, asks_, timestamp, received, limit_);
+            wide_.emplace(limit_, fields_, bids_, asks_);
+        }
+        return wide_->apply(bids, asks, snapshot, timestamp, received);
+    }
+
+  private:
+    Ladder bids_{true}, asks_{false};
+    std::optional<WideDepth> wide_;
+    std::size_t limit_, fields_;
+
+    // False when a value is outside fixed point; the rational form then words any rejection.
+    bool apply_side(Ladder &side, const Json &rows, bool bids, bool snapshot) const {
+        if (!rows.is_array() || rows.size() > limit_ * (snapshot ? 1 : 2))
+            throw std::runtime_error("invalid WebSocket book depth");
+        std::optional<Decimal> previous;
+        for (const auto &row : rows) {
+            if (!row.is_array() || row.size() != fields_)
+                throw std::runtime_error("invalid WebSocket book level");
+            const auto price = level_decimal(row[0]), size = level_decimal(row[1]);
+            if (!price || !size)
+                return false;
+            if (price->mantissa <= 0)
+                throw std::runtime_error("invalid WebSocket book price or size");
+            if (snapshot && (size->mantissa == 0 || (previous && (bids ? compare(*price, *previous) >= 0
+                                                                       : compare(*price, *previous) <= 0))))
+                throw std::runtime_error("invalid WebSocket book snapshot order or size");
+            if (!side.set(*price, *size))
+                return false;
+            previous = price;
+        }
+        // Reject a broken depth instead of allowing stale, displaced levels to reappear later.
+        if (side.size() > limit_)
+            throw std::runtime_error("WebSocket book exceeds the subscribed depth");
+        return true;
     }
 };
 

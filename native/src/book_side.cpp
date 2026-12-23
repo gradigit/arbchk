@@ -36,7 +36,9 @@ std::optional<Ladder> typed(const Json &levels) {
 Json level_json(const Ladder &ladder, const Level &level) {
     return Json::array({decimal_text(ladder.price(level)), decimal_text(ladder.amount(level))});
 }
-std::optional<Decimal> row_decimal(const Json &value) {
+} // namespace
+
+std::optional<Decimal> level_decimal(const Json &value) {
     if (value.is_number_unsigned()) {
         const auto integer = value.get<std::uint64_t>();
         return integer < static_cast<std::uint64_t>(pow10_i64[Decimal::max_digits])
@@ -45,8 +47,6 @@ std::optional<Decimal> row_decimal(const Json &value) {
     }
     return plain(value);
 }
-
-} // namespace
 
 BookSide::BookSide(Json levels) {
     if (auto ladder = typed(levels))
@@ -105,7 +105,7 @@ std::optional<Ladder> ladder_from_rows(const Json &rows, bool bids) {
     for (const auto &row : rows) {
         if (!row.is_array() || row.size() != 2)
             throw std::invalid_argument("invalid book level");
-        const auto price = row_decimal(row[0]), amount = row_decimal(row[1]);
+        const auto price = level_decimal(row[0]), amount = level_decimal(row[1]);
         if (!price || !amount || !ladder.append(*price, *amount))
             return std::nullopt;
     }
@@ -123,7 +123,7 @@ std::optional<Ladder> sorted_ladder(const Json &rows, bool bids, std::size_t dep
     for (const auto &row : rows) {
         if (!row.is_array() || row.size() != 2)
             throw std::invalid_argument("invalid normalized level");
-        const auto price = row_decimal(row[0]), amount = row_decimal(row[1]);
+        const auto price = level_decimal(row[0]), amount = level_decimal(row[1]);
         if (!price || !amount)
             return std::nullopt;
         if (price->mantissa <= 0)

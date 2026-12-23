@@ -132,6 +132,66 @@ void test_okx_trade() {
     rejected(feed, payload);
 }
 
+// A value fixed point cannot hold moves the epoch to exact rationals without losing the levels
+// already held, and the next snapshot starts a fixed-point epoch again.
+void test_okx_book_beyond_fixed_point() {
+    auto feed = make_okx_wire("BTC-USDT", true, {});
+    const auto frame = [](const char *action, const char *bids, const char *asks, int previous,
+                          int sequence) {
+        auto out = parse_wire(R"({"arg":{"channel":"books","instId":"BTC-USDT"},
+          "data":[{"ts":"1700001377000","checksum":0}]})");
+        out["action"] = action;
+        out["data"][0]["bids"] = parse_wire(bids);
+        out["data"][0]["asks"] = parse_wire(asks);
+        out["data"][0]["prevSeqId"] = previous;
+        out["data"][0]["seqId"] = sequence;
+        return out;
+    };
+    const auto snapshot = frame("snapshot", R"([["100","2.00","0","1"],["99.9","1","0","1"]])",
+                                R"([["101","1.0","0","1"],["102","4","0","1"]])", -1, 10);
+    check(feed.decode(snapshot.dump(), received).book.has_value(), "OKX fixed-point snapshot was rejected");
+
+    // 22 significant digits: the plain bid before it is applied to the ladder first, then replayed.
+    const auto wide =
+        frame("update", R"([["100.2","0.50","0","1"],["100.1","0.1234567890123456789012","0","1"]])",
+              R"([["101.0","0","0","0"]])", 10, 11);
+    auto out = feed.decode(wide.dump(), received);
+    check(
+        out.book && out.sequence == 11 &&
+            out.book->bids ==
+                parse_wire(
+                    R"([["100.2","0.50"],["100.1","0.1234567890123456789012"],["100","2.00"],["99.9","1"]])") &&
+            out.book->asks == parse_wire(R"([["102","4"]])"),
+        "OKX update beyond fixed point lost or reordered levels");
+
+    const auto plain = frame("update", R"([["100.10","0","0","0"],["100.00","3","0","1"]])",
+                             R"([["101.5","2","0","1"]])", 11, 12);
+    out = feed.decode(plain.dump(), received);
+    check(out.book && out.book->bids == parse_wire(R"([["100.2","0.50"],["100.00","3"],["99.9","1"]])") &&
+              out.book->asks == parse_wire(R"([["101.5","2"],["102","4"]])"),
+          "OKX update after leaving fixed point did not match levels by value");
+
+    rejected(feed, frame("update", R"([["100.2","-1","0","1"]])", "[]", 12, 13));
+    rejected(feed, frame("update", R"([["99.9","0","0","0"]])", "[]", 12, 13));
+    out = feed.decode(snapshot.dump(), received);
+    check(out.book && out.book->bids.ladder() && out.book->asks.ladder() &&
+              out.book->bids == parse_wire(R"([["100","2.00"],["99.9","1"]])"),
+          "OKX snapshot after a rational epoch kept old levels or stayed untyped");
+
+    // A snapshot can itself carry the wide value, in either side.
+    const auto wide_snapshot =
+        frame("snapshot", R"([["100","2.00","0","1"]])",
+              R"([["101","1.0","0","1"],["102","0.1234567890123456789012","0","1"]])", -1, 20);
+    out = feed.decode(wide_snapshot.dump(), received);
+    check(out.book && out.book->bids == parse_wire(R"([["100","2.00"]])") &&
+              out.book->asks == parse_wire(R"([["101","1.0"],["102","0.1234567890123456789012"]])"),
+          "OKX snapshot beyond fixed point lost levels");
+    auto unordered = wide_snapshot;
+    unordered["data"][0]["asks"] =
+        parse_wire(R"([["102","0.1234567890123456789012","0","1"],["101","1","0","1"]])");
+    rejected(feed, unordered);
+}
+
 void test_bybit_book() {
     auto feed = make_bybit_wire("BTCUSDT", true, {});
     check(feed.endpoint == "wss://stream.bybit.com/v5/public/spot" &&
@@ -223,6 +283,7 @@ void test_bybit_trade() {
 
 void test_wire_okx_bybit() {
     test_okx_book();
+    test_okx_book_beyond_fixed_point();
     test_okx_trade();
     test_bybit_book();
     test_bybit_trade();
