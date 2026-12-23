@@ -1,6 +1,6 @@
 # arb-check
 
-**How much can you actually buy, sell and rebalance across venues?** This read-only C++20 toolkit compares spot books at a chosen size. The terminal is for exploring markets. The CLI produces bounded JSON summaries and replayable evidence for scripts and agents.
+**How much can you actually buy, sell and rebalance across venues?** This read-only C++26 toolkit compares spot books at a chosen size. The terminal is for exploring markets. The CLI produces bounded JSON summaries and replayable evidence for scripts and agents.
 
 A positive spread can disappear after depth, taker fees or quote conversion. A profitable trade can still leave inventory on the wrong exchange. The screener keeps target-size P&L, profitable depth and the cost of returning inventory separate. It cannot place an order or move funds.
 
@@ -45,6 +45,8 @@ env ARBCHK_MARKET_DATA=1 ./build/arb-check screen BTC,ETH --venues kraken,coinba
 | Filter positive or full-size results | **p** or **f** in the screener |
 | Inspect routes and capacity | **r**, then **b** |
 | Leave a panel or quit | **Esc** or **q** |
+
+The terminal asks for two things a recent emulator provides and an older one ignores. Each frame is sent as one synchronized update, so it appears whole however its writes are split. The Kitty keyboard protocol's first level makes **Esc** arrive as a complete sequence, so it acts at once instead of after the 40 ms a lone escape byte must wait; the control keys then arrive as sequences too and keep their meaning, **Ctrl+C** and **Ctrl+Z** included.
 
 For an initial screen, compare the trade and return-cycle results at the same budget. Check the evidence timestamps, depth consumed, FX direction, fee assumptions, native token identity, compatible transfer networks and account limits. A missing input remains unknown. Modelled cash flows assume pre-positioned inventory and may change before any trade or settlement. Each asset uses a separate hypothetical budget. Do not add those rows together.
 

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <charconv>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -150,7 +151,9 @@ class Terminal {
         set_attributes(saved_);
         // CAN cancels a partial ANSI command. Normally the reader drains immediately.
         // If a blocked writer fills the tty, discard queued paint so cleanup can fit.
-        constexpr std::string_view reset{"\x18\x1b[0m\x1b[?2004l\x1b[?25h\x1b[?1049l"};
+        // A frame cut short is released (2026), and the keyboard mode pushed on the
+        // alternate screen is popped before that screen is left: it has its own stack.
+        constexpr std::string_view reset{"\x18\x1b[0m\x1b[?2026l\x1b[<u\x1b[?2004l\x1b[?25h\x1b[?1049l"};
         size_t offset = 0;
         auto deadline = Clock::now() + 150ms;
         bool flushed = false;
@@ -229,25 +232,34 @@ class Screen {
         pending_.clear();
         sent_ = 0;
         frame_ = std::move(frame);
+        string paint;
         if (enter_) {
-            pending_ = "\x1b[?1049h\x1b[?25l\x1b[?2004h";
+            // Alternate screen, no cursor, bracketed paste, and the Kitty keyboard
+            // protocol's first level: Escape and the control keys arrive as
+            // unambiguous sequences. A terminal without it ignores the request.
+            pending_ = "\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[>1u";
             enter_ = false;
             clear = true;
         }
         if (clear) {
             previous_.clear();
-            pending_ += "\x1b[2J";
+            paint += "\x1b[2J";
         }
         for (size_t i = 0; i < std::max(rows.size(), previous_.size()); ++i) {
             if (i < rows.size() && i < previous_.size() && rows[i] == previous_[i])
                 continue;
-            pending_ += "\x1b[" + std::to_string(i + 1) + ";1H";
+            paint += "\x1b[" + std::to_string(i + 1) + ";1H";
             if (i < rows.size())
-                pending_ += rows[i];
-            pending_ += "\x1b[K";
+                paint += rows[i];
+            paint += "\x1b[K";
         }
-        if (!pending_.empty())
-            pending_ += "\x1b[H";
+        if (!paint.empty()) {
+            // Synchronized output: the terminal shows the frame only when it is
+            // whole, however the writes are split. Others ignore the two marks.
+            pending_ += "\x1b[?2026h";
+            pending_ += paint;
+            pending_ += "\x1b[H\x1b[?2026l";
+        }
         previous_ = std::move(rows);
         record_evidence();
     }
@@ -268,6 +280,76 @@ class Keys {
     Clock::time_point deadline_ = Clock::time_point::max();
     string params_;
     bool pasting_ = false;
+
+    // A key in the Kitty keyboard protocol: CSI code ; modifiers u. Escape needs
+    // no timeout in this form, and the control keys the tty would have turned
+    // into signals or bytes arrive here instead, so they are given the same effect.
+    template <class Send> bool kitty(const Send &send) const {
+        const auto number = [](std::string_view field, unsigned fallback) {
+            unsigned value = fallback;
+            std::from_chars(field.data(), field.data() + field.size(), value);
+            return value;
+        };
+        // code[:alternates] ; modifiers[:event] ; text
+        const std::string_view params(params_);
+        const auto split = params.find(';');
+        const auto key = params.substr(0, split);
+        const auto state = split == std::string_view::npos
+                               ? std::string_view{}
+                               : params.substr(split + 1, params.find(';', split + 1) - split - 1);
+        const auto event = state.find(':');
+        const unsigned code = number(key.substr(0, key.find(':')), 0);
+        const unsigned modifiers = number(state.substr(0, event), 1);
+        if (event != std::string_view::npos && number(state.substr(event + 1), 1) == 3)
+            return true; // a key release, which was not asked for and is not a press
+        constexpr unsigned shift = 1, control = 4, locks = 64 | 128;
+        const unsigned held = (modifiers ? modifiers - 1 : 0) & ~locks;
+        if (held == control) {
+            switch (code) {
+            case 'c':
+                raise(SIGINT);
+                return true;
+            case 'z':
+                raise(SIGTSTP);
+                return true;
+            case '\\':
+                raise(SIGQUIT);
+                return true;
+            case 'u':
+                return send(TuiInput{TuiKey::clear});
+            case 's':
+                return send(TuiInput{TuiKey::save});
+            case 'x':
+                return send(TuiInput{TuiKey::cancel});
+            case 'a':
+                return send(TuiInput{TuiKey::add});
+            case 'h':
+                return send(TuiInput{TuiKey::backspace});
+            case 'j':
+            case 'm':
+                return send(TuiInput{TuiKey::enter});
+            case 'i':
+                return send(TuiInput{TuiKey::tab});
+            }
+            return true;
+        }
+        if (held & ~shift)
+            return true; // Alt, Super and the rest mean nothing here
+        switch (code) {
+        case 27:
+            return send(TuiInput{TuiKey::escape});
+        case 13:
+        case 57414: // keypad Enter
+            return send(TuiInput{TuiKey::enter});
+        case 9:
+            return send(TuiInput{held ? TuiKey::backtab : TuiKey::tab});
+        case 127:
+            return send(TuiInput{TuiKey::backspace});
+        }
+        if (held || code < 32 || code > 126)
+            return true; // text beyond ASCII arrives as itself, not in this form
+        return send(TuiInput{TuiKey::text, static_cast<char>(code)});
+    }
 
   public:
     template <class Send> bool expire(Clock::time_point now, const Send &send) {
@@ -300,6 +382,8 @@ class Keys {
                 if (pasting_)
                     return true;
                 switch (key) {
+                case 'u':
+                    return kitty(send);
                 case 'A':
                     return send(TuiInput{TuiKey::up});
                 case 'B':
@@ -311,7 +395,7 @@ class Keys {
                 case 'Z':
                     return send(TuiInput{TuiKey::backtab});
                 }
-            } else if (params_.size() < 8)
+            } else if (params_.size() < 32)
                 params_ += key;
             return true;
         }

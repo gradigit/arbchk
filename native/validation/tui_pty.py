@@ -38,6 +38,7 @@ class TerminalOutput:
     _row_position = re.compile(rb"\x1b\[([0-9]{1,3});1H")
     _sgr = re.compile(rb"\x1b\[[0-9;]*m")
     _markers = (b"\x1b[?1049h", b"\x1b[?1049l", b"\x1b[?25h", b"\x1b[?2004h", b"\x1b[?2004l",
+                b"\x1b[?2026h", b"\x1b[?2026l", b"\x1b[>1u", b"\x1b[<u",
                 b"\x1b]52;", b"External chat is disabled in this build",
                 *PALETTE_MARKERS, *TRUECOLOR_BID_ASK, *PALETTE_BID_ASK)
     _marker_overlap = max(map(len, _markers)) - 1
@@ -58,7 +59,8 @@ class TerminalOutput:
 
     @property
     def frame_complete(self):
-        return self.tail.endswith(b"\x1b[H")
+        # Every frame is one synchronized update: cursor home, then the end mark.
+        return self.tail.endswith(b"\x1b[H\x1b[?2026l")
 
     def _discard_row(self):
         self._row = None
@@ -258,6 +260,11 @@ class Terminal:
             pass
         self.check_mode()
         assert self.output.count(b"\x1b[?1049l") and self.output.count(b"\x1b[?25h"), "screen cleanup missing"
+        entered = self.output.count(b"\x1b[?1049h")
+        assert self.output.count(b"\x1b[>1u") == entered and self.output.count(b"\x1b[<u") == entered, \
+            "the keyboard mode was not pushed and popped once per screen"
+        assert self.output.count(b"\x1b[?2026l") >= self.output.count(b"\x1b[?2026h") > 0, \
+            "a synchronized frame was left open"
 
     def check_mode(self):
         after = termios.tcgetattr(self.slave)
@@ -655,6 +662,49 @@ def exercise_workspace(binary):
           "snapshot-only venues, route capacity, archive drilldown and restore passed.")
 
 
+def exercise_kitty_keys(binary):
+    """The keys as a terminal that honoured the keyboard-mode request sends them."""
+    with tempfile.TemporaryDirectory(prefix="arb-kitty-pty-") as folder:
+        env = {"XDG_CONFIG_HOME": f"{folder}/config", "XDG_STATE_HOME": f"{folder}/state"}
+        with Terminal(binary, fixture_mode="workspace", env=env) as t:
+            t.until(lambda s: "w workspace" in s and "BTC/USD" in s, "workspace controls and initial market")
+            t.keys(b"/xeth")
+            t.until(lambda s: re.search(r"(?m)^\s*›\s+ETH\s+1 venue\b.*XETHZUSD", s), "symbol search")
+            # Ctrl+A, then Ctrl+U with Num Lock held (its bit must not hide the Ctrl).
+            t.keys(b"\x1b[97;5u\r\x1b[117;133u" + b"euronly")
+            t.until(lambda s: "No matches at selected quotes" in s and "EURONLY" in s,
+                    "Ctrl+A and Ctrl+U as CSI u sequences")
+            # Alt+U and a key release are not Ctrl+U; neither may clear the search.
+            t.keys(b"\x1b[117;3u\x1b[117;5:3u" + b"x")
+            t.until(lambda s: "EURONLYX" in s, "modifiers other than Ctrl do not act as Ctrl")
+            # Escape arrives whole, so it acts at once: a bare ESC byte has to wait
+            # 40 ms to learn that no sequence follows.
+            sent = time.monotonic()
+            t.keys(b"\x1b[27u")
+            t.until(lambda s: "WORKSPACE" not in s and "Spot markets" in s, "Escape as a CSI u sequence")
+            assert time.monotonic() - sent < 2, "Escape took as long as a timeout"
+            # Ctrl+Z no longer reaches the tty as a signal; the program suspends itself.
+            t.keys(b"\x1b[122;5u")
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                pid, status = os.waitpid(t.child.pid, os.WNOHANG | os.WUNTRACED)
+                if pid:
+                    assert os.WIFSTOPPED(status), "process exited instead of suspending"
+                    break
+                t.receive(0.02)
+            else:
+                raise AssertionError("Ctrl+Z as a CSI u sequence did not suspend")
+            t.check_mode()
+            while t.receive(0.05):  # what the program wrote before it stopped
+                pass
+            assert t.output.count(b"\x1b[<u") == 1, "the keyboard mode was not popped before suspending"
+            t.child.send_signal(signal.SIGCONT)
+            t.until(lambda s: t.output.count(b"\x1b[>1u") == 2 and "Spot markets" in s, "keyboard mode after resume")
+            # Ctrl+C likewise: the same exit as the signal it used to raise.
+            t.keys(b"\x1b[99;5u")
+            t.finish(128 + signal.SIGINT)
+
+
 def exercise_chat(binary):
     with tempfile.TemporaryDirectory(prefix="arb-chat-pty-") as folder:
         config = Path(folder) / "config"
@@ -1035,6 +1085,7 @@ if __name__ == "__main__":
     else:
         exercise("./arb-tui-fixture")
         exercise_workspace("./arb-tui-fixture")
+        exercise_kitty_keys("./arb-tui-fixture")
         if subprocess.check_output(["./arb-tui-fixture", "--chat-available"], text=True).strip() == "yes":
             exercise_chat("./arb-tui-fixture")
         else:
