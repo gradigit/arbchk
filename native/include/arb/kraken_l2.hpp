@@ -1,7 +1,7 @@
 #pragma once
 
 #include "arb/api.hpp"
-#include <gmpxx.h>
+#include "arb/rational.hpp"
 #include <map>
 
 namespace arb {
@@ -24,7 +24,7 @@ class KrakenL2 {
     struct Level {
         string price, quantity, checksum_digits;
     };
-    using Side = std::map<mpq_class, Level>;
+    using Side = std::map<Rational, Level>;
     string product_;
     Side bids_, asks_;
     bool synchronized_ = false;

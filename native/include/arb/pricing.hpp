@@ -1,6 +1,6 @@
 #pragma once
 #include "arb/api.hpp"
-#include <gmpxx.h>
+#include "arb/rational.hpp"
 #include <map>
 #include <span>
 #include <stdexcept>
@@ -26,27 +26,27 @@ struct PricingOptions {
 };
 
 // At most 64 mantissa digits and an explicit exponent between -128 and 128.
-mpq_class parse_decimal(const string &value);
+Rational parse_decimal(const string &value);
 // Terminating values are exact; repeating ratios use 24 significant digits, toward zero.
-string decimal_text(const mpq_class &value);
+string decimal_text(const Rational &value);
 struct ObservationWindow {
     Millis oldest, latest;
 };
 std::optional<ObservationWindow> observed_window(const Book &, Millis as_of);
 Millis observation_skew(ObservationWindow a, ObservationWindow b);
-std::optional<mpq_class> resolve_fee(const PricingOptions &, const string &venue); // fractional rate
+std::optional<Rational> resolve_fee(const PricingOptions &, const string &venue); // fractional rate
 string market_liquidity_source(const PriceInput &);
 bool distinct_liquidity(const PriceInput &, const PriceInput &);
 bool taker_allowed(const Market &);
-bool size_allowed(const Json &details, const mpq_class &size);
-bool notional_allowed(const Json &details, const mpq_class &amount);
+bool size_allowed(const Json &details, const Rational &size);
+bool notional_allowed(const Json &details, const Rational &amount);
 
 // Apply a visitor to the full side, including levels beyond the desired fill.
 // If a later level is invalid, discard any partial result accumulated by the visitor.
 template <class Visitor> void visit_book_levels(const Json &levels, bool bids, Visitor &&visitor) {
     if (!levels.is_array() || levels.empty())
         throw std::invalid_argument("missing levels");
-    mpq_class previous;
+    Rational previous;
     for (const auto &level : levels) {
         if (!level.is_array() || level.size() != 2)
             throw std::invalid_argument("invalid book level");
@@ -65,8 +65,8 @@ template <class Visitor> void visit_book_levels(const Json &levels, bool bids, V
 template <class Visitor> void visit_book_levels(const BookSide &side, bool bids, Visitor &&visitor) {
     if (const auto *ladder = side.ladder(); ladder && ladder->fits(bids)) {
         for (const auto &level : ladder->levels())
-            visitor(to_mpq(static_cast<Int128>(level.price), ladder->price_scale()),
-                    to_mpq(static_cast<Int128>(level.amount), ladder->amount_scale()));
+            visitor(to_rational(static_cast<Int128>(level.price), ladder->price_scale()),
+                    to_rational(static_cast<Int128>(level.amount), ladder->amount_scale()));
         return;
     }
     if (const auto *levels = side.untyped())
@@ -75,16 +75,16 @@ template <class Visitor> void visit_book_levels(const BookSide &side, bool bids,
     visit_book_levels(levels, bids, std::forward<Visitor>(visitor));
 }
 struct SideFill {
-    mpq_class best{};
-    std::optional<mpq_class> filled;
+    Rational best{};
+    std::optional<Rational> filled;
 };
-SideFill walk_book(const Json &levels, const mpq_class &requested, bool bids);
+SideFill walk_book(const Json &levels, const Rational &requested, bool bids);
 // `plain` is `requested` as a fixed-point value when it has one; with it a
 // typed side is walked in 128-bit integers.
-SideFill walk_book(const BookSide &side, const mpq_class &requested, bool bids,
+SideFill walk_book(const BookSide &side, const Rational &requested, bool bids,
                    const std::optional<Decimal> &plain = std::nullopt);
 // The fixed-point form of a rational that terminates within 18 digits.
-std::optional<Decimal> plain_decimal(const mpq_class &value);
+std::optional<Decimal> plain_decimal(const Rational &value);
 Json price_spreads(const std::vector<PriceInput> &inputs, const PricingOptions &options);
 
 namespace detail {
@@ -93,7 +93,7 @@ struct PreparedSpotBook {
     string source, base_id, quote_id, quote_settlement;
     ObservationWindow window{};
     bool base_fee = false;
-    std::optional<mpq_class> buy, sell, min_notional, max_notional, fee;
+    std::optional<Rational> buy, sell, min_notional, max_notional, fee;
 };
 
 // The fill size and fee schedule stay fixed for a live session. Each accepted
@@ -111,10 +111,10 @@ class SpreadPricing {
   private:
     string qualify(PreparedSpotBook &, const Market &, const Book &, Millis as_of) const;
     PricingOptions options_;
-    mpq_class size_;
+    Rational size_;
     std::optional<Decimal> plain_size_;
-    std::optional<mpq_class> default_fee_;
-    std::map<string, mpq_class> rates_;
+    std::optional<Rational> default_fee_;
+    std::map<string, Rational> rates_;
 };
 } // namespace detail
 } // namespace arb

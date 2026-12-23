@@ -55,7 +55,7 @@ bool has_count(const Json &value) {
 }
 
 // Published decimals can exceed the input mantissa limit after exact arithmetic.
-std::optional<mpq_class> amount(const Json &value) {
+std::optional<Rational> amount(const Json &value) {
     auto s = view(value);
     if (s.empty() || s.size() > 256)
         return std::nullopt;
@@ -68,15 +68,11 @@ std::optional<mpq_class> amount(const Json &value) {
     if (whole.empty() || (point != s.npos && fraction.empty()) ||
         !std::ranges::all_of(whole, digit) || !std::ranges::all_of(fraction, digit))
         return std::nullopt;
-    const mpz_class numerator(string(negative ? "-" : "") + string(whole) + string(fraction), 10);
-    mpz_class denominator;
-    mpz_ui_pow_ui(denominator.get_mpz_t(), 10, fraction.size());
-    mpq_class result(numerator, denominator);
-    result.canonicalize();
-    return result;
+    return Rational(integer_from_digits(string(negative ? "-" : "") + string(whole) + string(fraction)),
+                    power(10, static_cast<unsigned>(fraction.size())));
 }
 
-std::optional<mpq_class> budget_input(const Json &value) {
+std::optional<Rational> budget_input(const Json &value) {
     const auto s = view(value);
     if (s.empty() || s.size() > 256)
         return std::nullopt;
@@ -89,7 +85,7 @@ std::optional<mpq_class> budget_input(const Json &value) {
     }
 }
 
-std::optional<mpq_class> exact_profit(const Json &exact, const mpq_class &displayed) {
+std::optional<Rational> exact_profit(const Json &exact, const Rational &displayed) {
     const auto s = view(exact);
     if (s.empty() || s.size() > 256)
         return std::nullopt;
@@ -102,9 +98,8 @@ std::optional<mpq_class> exact_profit(const Json &exact, const mpq_class &displa
     if (numerator.empty() || !std::ranges::all_of(numerator, digit) ||
         denominator.find_first_not_of('0') == s.npos || !std::ranges::all_of(denominator, digit))
         return std::nullopt;
-    mpq_class profit(mpz_class(string(negative ? "-" : "") + string(numerator), 10),
-                     mpz_class(string(denominator), 10));
-    profit.canonicalize();
+    const Rational profit(integer_from_digits(string(negative ? "-" : "") + string(numerator)),
+                          integer_from_digits(denominator));
     return amount(Json(decimal_text(profit))) == displayed ? std::optional(profit) : std::nullopt;
 }
 
@@ -228,8 +223,8 @@ Json unavailable_trade(const char *reason, const char *status = "unavailable") {
             {"legs", ""}, {"age_ms", nullptr}, {"reason", reason}};
 }
 
-Json project_trade(const Json &decision, const Json &mixed, const Json &gaps, const mpq_class &budget, Millis now,
-                   bool depth) {
+Json project_trade(const Json &decision, const Json &mixed, const Json &gaps, const Rational &budget,
+                   Millis now, bool depth) {
     const auto &trade = field(decision, depth ? "profitable_marginal" : "target");
     const auto &plan = field(mixed, depth ? "allocation" : "allocation_at_target");
     auto row = unavailable_trade("no_qualified_fill");
@@ -270,7 +265,7 @@ Json project_trade(const Json &decision, const Json &mixed, const Json &gaps, co
                 {"profit_quote", field(trade, "net_profit_quote")},
                 {"reason", status == "partial" ? "partial_feasible_plan" : ""}});
     if (const auto exact = exact_profit(field(field(plan, "exact"), "profit"), *profit))
-        row["profit_exact_quote"] = exact->get_str();
+        row["profit_exact_quote"] = fraction_text(*exact);
     return row;
 }
 
@@ -284,7 +279,8 @@ string cycle_reason(const Json &cycle) {
     return "cycle_unavailable";
 }
 
-void project_cycle(Json &row, const Json &decision, const Json &candidate, const mpq_class &budget, Millis now) {
+void project_cycle(Json &row, const Json &decision, const Json &candidate, const Rational &budget,
+                   Millis now) {
     const auto &cycle = field(decision, "rebalance");
     const auto &plan = field(candidate, "allocation");
     const auto status = view(field(cycle, "status"));
@@ -324,7 +320,7 @@ void project_cycle(Json &row, const Json &decision, const Json &candidate, const
                 {"cycle_full", field(candidate, "uses_full_cycle_budget") == true && *deployed == budget}});
     const auto &valuation = field(field(plan, "closure"), "valuation");
     if (const auto exact = exact_profit(field(field(valuation, "exact"), "profit"), *profit))
-        row["cycle_profit_exact_quote"] = exact->get_str();
+        row["cycle_profit_exact_quote"] = fraction_text(*exact);
 }
 
 } // namespace
@@ -385,7 +381,7 @@ Json rank_opportunities(Json rows, bool cycle, bool positive_only, bool full_onl
     struct Ranked {
         Json row;
         string asset, quote;
-        std::optional<mpq_class> budget, profit;
+        std::optional<Rational> budget, profit;
     };
     std::vector<Ranked> ranked;
     if (!rows.is_array())

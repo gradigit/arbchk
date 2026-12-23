@@ -198,10 +198,10 @@ void venue_order_rules() {
 }
 
 void decimal_input_contract() {
-    check(parse_decimal("1.20e-2") == mpq_class(3, 250), "decimal exponent");
+    check(parse_decimal("1.20e-2") == Rational(3, 250), "decimal exponent");
     check(parse_decimal("-3.2E+1") == -32, "signed exponent");
-    check(decimal_text(mpq_class(-1, 8)) == "-0.125", "exact terminating decimal");
-    check(decimal_text(mpq_class(2, 3)) == "0." + string(24, '6'),
+    check(decimal_text(Rational(-1, 8)) == "-0.125", "exact terminating decimal");
+    check(decimal_text(Rational(2, 3)) == "0." + string(24, '6'),
           "nonterminating ratios use the documented 24 significant digits");
     for (const string bad : {"", "NaN", "1e100000", "-inf", "1e", "1/7", "1..0"}) {
         bool rejected = false;

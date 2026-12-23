@@ -7,7 +7,7 @@
 // agree, and prints back to the same text. Anything outside that form (a sign,
 // an exponent, more than 18 digits) is not an error: parse_plain_decimal
 // declines it and the caller keeps the exact rational path in pricing.hpp.
-#include <gmpxx.h>
+#include "arb/rational.hpp"
 
 #include <array>
 #include <compare>
@@ -100,22 +100,11 @@ inline void append_decimal(std::string &out, Decimal value) {
 }
 
 // mantissa * 10^-scale as an exact rational, for the reporting edge.
-inline mpq_class to_mpq(Int128 mantissa, int scale) {
-    const bool negative = mantissa < 0;
-    __extension__ using UInt128 = unsigned __int128;
-    const UInt128 magnitude = negative ? -static_cast<UInt128>(mantissa) : static_cast<UInt128>(mantissa);
-    const std::uint64_t limbs[2] = {static_cast<std::uint64_t>(magnitude),
-                                    static_cast<std::uint64_t>(magnitude >> 64)};
-    mpq_class value;
-    mpz_import(value.get_num_mpz_t(), 2, -1, sizeof(std::uint64_t), 0, 0, limbs);
-    if (negative)
-        mpz_neg(value.get_num_mpz_t(), value.get_num_mpz_t());
-    mpz_ui_pow_ui(value.get_den_mpz_t(), 10, static_cast<unsigned long>(scale));
-    value.canonicalize();
-    return value;
+inline Rational to_rational(Int128 mantissa, int scale) {
+    return Rational(Integer(mantissa), power(10, static_cast<unsigned>(scale)));
 }
 
-inline mpq_class to_mpq(Decimal value) {
-    return to_mpq(static_cast<Int128>(value.mantissa), value.scale);
+inline Rational to_rational(Decimal value) {
+    return to_rational(static_cast<Int128>(value.mantissa), value.scale);
 }
 } // namespace arb

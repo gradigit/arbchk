@@ -638,20 +638,20 @@ int run(int argc, char **argv) {
         auto v = parse(argc, argv, 2, {"--input", "--equity", "--venue-equity", "--stress", "--json"});
         if (!v.contains("--input"))
             throw std::invalid_argument("positions requires --input FILE");
-        std::optional<mpq_class> equity;
+        std::optional<Rational> equity;
         if (v.contains("--equity")) {
-            const mpq_class parsed = parse_decimal(value(v, "--equity", ""));
+            const Rational parsed = parse_decimal(value(v, "--equity", ""));
             if (parsed < 0)
                 throw std::invalid_argument("--equity must be nonnegative");
             equity = parsed;
         }
-        std::map<string, mpq_class> venue_equity;
+        std::map<string, Rational> venue_equity;
         if (v.contains("--venue-equity"))
             for (const auto &entry : v.at("--venue-equity")) {
                 const auto separator = entry.find('=');
                 if (separator == 0 || separator == string::npos || separator + 1 == entry.size())
                     throw std::invalid_argument("expected --venue-equity ID=AMOUNT");
-                const mpq_class amount = parse_decimal(entry.substr(separator + 1));
+                const Rational amount = parse_decimal(entry.substr(separator + 1));
                 if (amount < 0)
                     throw std::invalid_argument("--venue-equity must be nonnegative");
                 venue_equity[entry.substr(0, separator)] = amount;
@@ -754,7 +754,7 @@ int run(int argc, char **argv) {
         Json report = analyze_options(quotes, as_of, rate, scenarios);
         if (v.contains("--hedge"))
             report["hedge"] =
-                hedge_delta(quotes, as_of, rate, parse_decimal(value(v, "--hedge", "")).get_d());
+                hedge_delta(quotes, as_of, rate, to_double(parse_decimal(value(v, "--hedge", ""))));
         std::cout << report.dump(v.contains("--json") ? -1 : 2) << "\n";
         return 0;
     }
@@ -772,9 +772,9 @@ int run(int argc, char **argv) {
         auto v = parse(argc, argv, 2, {"--input", "--capital", "--json"});
         if (!v.contains("--input"))
             throw std::invalid_argument("funding requires --input FILE");
-        std::optional<mpq_class> capital;
+        std::optional<Rational> capital;
         if (v.contains("--capital")) {
-            const mpq_class parsed = parse_decimal(value(v, "--capital", ""));
+            const Rational parsed = parse_decimal(value(v, "--capital", ""));
             if (parsed <= 0)
                 throw std::invalid_argument("--capital must be positive");
             capital = parsed;

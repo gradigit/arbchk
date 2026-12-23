@@ -556,16 +556,17 @@ BudgetShare budget_share(const string &spent, const string &budget, size_t segme
         const auto total = parse_decimal(budget), debit = parse_decimal(spent);
         if (total <= 0 || debit < 0 || debit > total)
             return {};
-        const mpq_class percent = debit * 100 / total;
-        const mpq_class rendered = percent * 10 + mpq_class(1, 2);
-        const mpz_class units = rendered.get_num() / rendered.get_den();
-        const mpq_class shown = mpq_class(units) / 10;
-        const mpq_class blocks = debit * segments / total;
-        const mpz_class filled = blocks.get_num() / blocks.get_den();
-        const auto label = percent > 0 && percent < mpq_class(1, 10) ? "<0.1%" :
-                           percent < 100 && shown == 100 ? ">99.9%" :
-                           (shown == percent ? string{} : "~") + decimal_text(shown) + "%";
-        return {label, filled >= segments ? segments : filled.get_ui()};
+        const Rational percent = debit * 100 / total;
+        const Rational rendered = percent * 10 + Rational(1, 2);
+        const Integer units = numerator(rendered) / denominator(rendered);
+        const Rational shown = Rational(units) / 10;
+        const Rational blocks = debit * segments / total;
+        const Integer filled = numerator(blocks) / denominator(blocks);
+        const auto label = percent > 0 && percent < Rational(1, 10) ? "<0.1%"
+                           : percent < 100 && shown == 100
+                               ? ">99.9%"
+                               : (shown == percent ? string{} : "~") + decimal_text(shown) + "%";
+        return {label, filled >= segments ? segments : filled.convert_to<std::size_t>()};
     } catch (const std::invalid_argument &) {
         return {};
     }

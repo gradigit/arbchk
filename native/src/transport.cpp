@@ -120,7 +120,7 @@ string exact_wire(const string &input) {
 
 Json sorted_levels(const Json &rows, bool bids) {
     struct Level {
-        mpq_class price;
+        Rational price;
         string price_text, size_text;
         bool empty;
     };

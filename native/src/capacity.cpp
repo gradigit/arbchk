@@ -8,7 +8,7 @@
 
 namespace arb {
 namespace {
-using Amount = mpq_class;
+using Amount = Rational;
 
 constexpr std::size_t max_search_books = 64;
 constexpr std::size_t max_allocation_tranches = 512;

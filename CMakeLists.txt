@@ -10,6 +10,8 @@ endif()
 set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# No C++ modules yet, so skip the per-file dependency scan.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 include(FetchContent)
 include(CTest)
 find_package(Threads REQUIRED)
@@ -22,15 +24,20 @@ if(UNIX AND NOT APPLE)
     pkg_check_modules(CURL_DEPS IMPORTED_TARGET libcurl)
   endif()
 endif()
-find_path(GMP_INCLUDE_DIR gmpxx.h REQUIRED)
-find_library(GMP_LIBRARY gmp REQUIRED)
-find_library(GMPXX_LIBRARY gmpxx REQUIRED)
-foreach(gmp_dependency IN ITEMS GMP_LIBRARY GMPXX_LIBRARY)
-  file(REAL_PATH "${${gmp_dependency}}" gmp_library_path)
-  if(NOT EXISTS "${gmp_library_path}" OR NOT gmp_library_path MATCHES "(\\.so(\\.[0-9]+)*|\\.dylib)$")
-    message(FATAL_ERROR "${gmp_dependency} must be a shared library: ${${gmp_dependency}}")
-  endif()
-endforeach()
+# Exact integers and rationals. Header-only; only these two Boost libraries are used.
+set(ARB_BOOST_VERSION 1.93.0)
+FetchContent_Declare(boost_multiprecision
+  URL https://codeload.github.com/boostorg/multiprecision/tar.gz/refs/tags/boost-${ARB_BOOST_VERSION}
+  URL_HASH SHA256=c8ac482c2376791d46a6109d0678aa91cb91f834e26f3198bc1b23aa6e77210b
+  SOURCE_SUBDIR headers-only)
+FetchContent_Declare(boost_config
+  URL https://codeload.github.com/boostorg/config/tar.gz/refs/tags/boost-${ARB_BOOST_VERSION}
+  URL_HASH SHA256=40de758f348a4e1e2623b68fcbbd37794b6c8add4f2f10664ce0c46633a34286
+  SOURCE_SUBDIR headers-only)
+FetchContent_MakeAvailable(boost_multiprecision boost_config)
+add_library(arb_boost INTERFACE)
+target_include_directories(arb_boost SYSTEM INTERFACE
+  "${boost_multiprecision_SOURCE_DIR}/include" "${boost_config_SOURCE_DIR}/include")
 find_package(nlohmann_json 3.12.0 EXACT QUIET)
 if(NOT nlohmann_json_FOUND)
   set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
@@ -76,8 +83,8 @@ add_library(arbcore STATIC ${ARB_SOURCES} native/src/tui.cpp native/src/tui_dash
   native/src/tui_workspace.cpp native/src/tui_routes_capture.cpp native/src/spot_screen.cpp)
 arb_warnings(arbcore)
 target_compile_definitions(arbcore PUBLIC ARB_LOCAL_ONLY=1)
-target_include_directories(arbcore PUBLIC native/include ${GMP_INCLUDE_DIR})
-target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json ${GMPXX_LIBRARY} ${GMP_LIBRARY} Threads::Threads PRIVATE CURL::libcurl ixwebsocket ZLIB::ZLIB OpenSSL::Crypto)
+target_include_directories(arbcore PUBLIC native/include)
+target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json arb_boost Threads::Threads PRIVATE CURL::libcurl ixwebsocket ZLIB::ZLIB OpenSSL::Crypto)
 if(TARGET PkgConfig::CURL_DEPS)
   target_link_libraries(arbcore PRIVATE PkgConfig::CURL_DEPS)
 endif()
@@ -94,7 +101,7 @@ endif()
 install(TARGETS arb-check RUNTIME DESTINATION "${ARB_BIN_DIR}" COMPONENT arbchk)
 install(DIRECTORY skills/arbitrage-checker skills/public-market-research
         DESTINATION "${ARB_NOTICE_DIR}/skills" COMPONENT arbchk FILES_MATCHING PATTERN "*.md")
-install(FILES LICENSE NOTICE third_party/NOTICES.txt third_party/GPL-3.0.txt third_party/LGPL-3.0.txt
+install(FILES LICENSE NOTICE third_party/NOTICES.txt
         DESTINATION "${ARB_NOTICE_DIR}" COMPONENT arbchk)
 if(BUILD_TESTING)
   # Hang guards for the slow validators. Sanitizer builds set the scale to

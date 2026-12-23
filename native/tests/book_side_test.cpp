@@ -114,19 +114,20 @@ void fills_match_json_path() {
         const auto expected = walk_book(rows, requested, bids);
         for (const auto &hint : {plain, std::optional<Decimal>{}}) {
             const auto actual = walk_book(side, requested, bids, hint);
-            same("best", expected.best.get_str(), actual.best.get_str());
+            same("best", expected.best.str(), actual.best.str());
             require(expected.filled.has_value() == actual.filled.has_value(),
                     "fill completeness for size " + size);
             if (expected.filled)
-                same("notional for size " + size, expected.filled->get_str(), actual.filled->get_str());
+                same("notional for size " + size, fraction_text(*expected.filled),
+                     fraction_text(*actual.filled));
         }
         partial += !expected.filled;
         std::vector<string> from_json, from_side;
-        visit_book_levels(rows, bids, [&](const mpq_class &price, const mpq_class &amount) {
-            from_json.push_back(price.get_str() + "x" + amount.get_str());
+        visit_book_levels(rows, bids, [&](const Rational &price, const Rational &amount) {
+            from_json.push_back(price.str() + "x" + amount.str());
         });
-        visit_book_levels(side, bids, [&](const mpq_class &price, const mpq_class &amount) {
-            from_side.push_back(price.get_str() + "x" + amount.get_str());
+        visit_book_levels(side, bids, [&](const Rational &price, const Rational &amount) {
+            from_side.push_back(price.str() + "x" + amount.str());
         });
         require(from_json == from_side, "visited levels");
         // Offered as the other side, a multi-level ladder is out of order.
@@ -136,7 +137,7 @@ void fills_match_json_path() {
     }
     require(fixed_point > 500 && exact_only > 200 && partial > 100, "random cases covered every path");
     same("plain size", "0.01", decimal_text(*plain_decimal(parse_decimal("0.01"))));
-    require(!plain_decimal(mpq_class(1, 3)) && !plain_decimal(parse_decimal("-1")),
+    require(!plain_decimal(Rational(1, 3)) && !plain_decimal(parse_decimal("-1")),
             "non-terminating and negative");
     same("zero size wording", rejection([] { (void)walk_book(Json::parse(R"([["1","1"]])"), 0, true); }),
          rejection([] { (void)walk_book(BookSide(Json::parse(R"([["1","1"]])")), 0, true); }));

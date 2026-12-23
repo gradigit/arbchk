@@ -13,7 +13,7 @@
 #include <vector>
 
 namespace {
-std::atomic<std::uint64_t> heap_allocations{0}, gmp_allocations{0};
+std::atomic<std::uint64_t> heap_allocations{0};
 }
 void *operator new(std::size_t size) {
     heap_allocations.fetch_add(1, std::memory_order_relaxed);
@@ -31,18 +31,6 @@ void operator delete(void *memory, std::size_t) noexcept {
 namespace {
 using namespace arb;
 
-void *gmp_allocate(size_t size) {
-    gmp_allocations.fetch_add(1, std::memory_order_relaxed);
-    return std::malloc(size);
-}
-void *gmp_reallocate(void *memory, size_t, size_t size) {
-    gmp_allocations.fetch_add(1, std::memory_order_relaxed);
-    return std::realloc(memory, size);
-}
-void gmp_release(void *memory, size_t) {
-    std::free(memory);
-}
-
 double thread_cpu_ns() {
     timespec now;
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
@@ -51,9 +39,9 @@ double thread_cpu_ns() {
 
 template <class Call> Json measure(const char *name, int batches, int calls, Call &&call) {
     double best = 1e300;
-    std::uint64_t heap = 0, gmp = 0;
+    std::uint64_t heap = 0;
     for (int batch = 0; batch < batches; ++batch) {
-        const auto heap_before = heap_allocations.load(), gmp_before = gmp_allocations.load();
+        const auto heap_before = heap_allocations.load();
         const double start = thread_cpu_ns();
         for (int i = 0; i < calls; ++i)
             call(batch * calls + i);
@@ -61,13 +49,9 @@ template <class Call> Json measure(const char *name, int batches, int calls, Cal
         if (each < best) {
             best = each;
             heap = (heap_allocations.load() - heap_before) / calls;
-            gmp = (gmp_allocations.load() - gmp_before) / calls;
         }
     }
-    return {{"case", name},
-            {"ns_per_frame", static_cast<std::int64_t>(best)},
-            {"heap_allocations", heap},
-            {"gmp_allocations", gmp}};
+    return {{"case", name}, {"ns_per_frame", static_cast<std::int64_t>(best)}, {"heap_allocations", heap}};
 }
 
 // units / 10^scale with trailing zeros, the way venues write fixed precision.
@@ -112,7 +96,6 @@ string okx_frame(const char *action, int levels, int step, long long mid_tenths,
 } // namespace
 
 int main() {
-    mp_set_memory_functions(gmp_allocate, gmp_reallocate, gmp_release);
     const Millis received = 1'800'000'000'000;
     Json results = Json::array();
 

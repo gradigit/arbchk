@@ -43,7 +43,7 @@ Json fields(const Json &row, std::initializer_list<const char *> keys) {
 // Some venues supply both a general limit and a market-order-specific limit.
 void bound(Json &details, const Json &row, const char *destination,
            std::initializer_list<const char *> sources, bool minimum) {
-    std::optional<mpq_class> strictest;
+    std::optional<Rational> strictest;
     for (const auto key : sources) {
         if (!row.contains(key) || row.at(key).is_null())
             continue;

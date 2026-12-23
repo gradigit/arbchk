@@ -12,7 +12,5 @@ third_party/NOTICES.txt (NOTICES.txt beside this file in a native install).
 The IXWebSocket patches carry their own notices. Market data, exchange content,
 and exchange names and marks remain subject to their respective terms.
 
-This software uses the GNU MP Library (GMP), including its C++ interface.
-GMP and its use in this distribution are covered by the GNU Lesser General
-Public License, Version 3 or later. See the third-party notices for both GNU
-license texts and information on using an interface-compatible replacement.
+Exact arithmetic uses the Boost.Multiprecision headers, which are covered by
+the Boost Software License, Version 1.0. See the third-party notices.

@@ -52,10 +52,10 @@ const Json &route(const Json &rows, const string &direction) {
     throw std::runtime_error("missing premium direction " + direction);
 }
 
-void check_bps(const Json &row, const char *field, const mpq_class &profit, const mpq_class &cost) {
-    const mpq_class reported = parse_decimal(row.at(field).get<string>());
-    const mpq_class error = reported - 10000 * profit / cost;
-    check(abs(error) < mpq_class("1/10000000000000000"),
+void check_bps(const Json &row, const char *field, const Rational &profit, const Rational &cost) {
+    const Rational reported = parse_decimal(row.at(field).get<string>());
+    const Rational error = reported - 10000 * profit / cost;
+    check(abs(error) < fraction("1/10000000000000000"),
           string(field) + " uses the corresponding cash outlay as denominator");
 }
 
@@ -74,9 +74,9 @@ void test_cash_flows() {
     check(outbound.at("gross_local") == "-72" && outbound.at("fee_adjusted_local") == "-75.664",
           "sell-reference cash flow walks bids after deducting foreign fees");
     check_bps(inbound, "gross_bps", 20, 110);
-    check_bps(inbound, "fee_adjusted_bps", mpq_class(1457, 100), mpq_class(11413, 100));
+    check_bps(inbound, "fee_adjusted_bps", Rational(1457, 100), Rational(11413, 100));
     check_bps(outbound, "gross_bps", -72, 140);
-    check_bps(outbound, "fee_adjusted_bps", mpq_class(-75664, 1000), mpq_class(1414, 10));
+    check_bps(outbound, "fee_adjusted_bps", Rational(-75664, 1000), Rational(1414, 10));
 
     f.options.fee_bps.reset();
     for (const auto &row : f.routes()) {
@@ -242,8 +242,7 @@ void test_depth_boundaries() {
                      {std::pair{"_cost_local", cost}, std::pair{"_proceeds_local", proceeds},
                       std::pair{"_local", proceeds - cost}}) {
                     const auto amount = parse_decimal(it->at(prefix + suffix).get<string>());
-                    check(amount * 100000000 == mpz_class(std::to_string(ticks)),
-                          "FX prefix disagrees with linear walk");
+                    check(amount * 100000000 == Integer(ticks), "FX prefix disagrees with linear walk");
                 }
             }
             check(any_fill == (it != rows.end()), "route existence disagrees with linear depth");

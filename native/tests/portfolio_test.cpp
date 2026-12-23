@@ -42,7 +42,7 @@ void test_portfolio() {
     require(close(short_row.at("liquidation_distance_bps"), 3222.222222222222, 1e-6),
             "short liquidation distance changed");
 
-    const auto with_equity = assess_portfolio(positions, mpq_class(100));
+    const auto with_equity = assess_portfolio(positions, Rational(100));
     const auto &funded = with_equity.at("portfolio");
     require(funded.at("margin_balance") == "125" && funded.at("available_margin") == "95" &&
                 funded.at("maintenance_buffer") == "123.45",
@@ -53,7 +53,7 @@ void test_portfolio() {
             "liquidation shock changed");
     require(!without_equity.contains("stress"), "a stress section was reported unasked");
 
-    const auto stressed = assess_portfolio(positions, mpq_class(100), {-1000, 1000});
+    const auto stressed = assess_portfolio(positions, Rational(100), {-1000, 1000});
     const auto &down = stressed.at("stress").at(0);
     require(down.at("shock_bps") == -1000 && down.at("unrealized_pnl") == "7.5" &&
                 down.at("maintenance_margin") == "1.395" && down.at("margin_balance") == "107.5",
@@ -92,7 +92,7 @@ void test_portfolio() {
     require(interval_rejected, "a zero funding interval was accepted");
 
     // Per-venue margin accounts: each exchange account has its own equity.
-    const std::map<string, mpq_class> venue_equity{{"bybit", 10}, {"okx", 5}, {"kraken", 1}};
+    const std::map<string, Rational> venue_equity{{"bybit", 10}, {"okx", 5}, {"kraken", 1}};
     const auto accounts = assess_portfolio(positions, std::nullopt, {}, venue_equity).at("margin_accounts");
     require(accounts.size() == 3, "venue account count changed");
     const auto &bybit = accounts.at(0);
@@ -131,7 +131,7 @@ void test_portfolio() {
     const Json underwater = Json::array({Json{{"side", "long"}, {"size", "1"}, {"entry", "100"},
                                               {"mark", "10"}, {"leverage", "10"},
                                               {"maintenance_margin_bps", "100"}}});
-    const auto liquidated = assess_portfolio(underwater, mpq_class(0)).at("portfolio");
+    const auto liquidated = assess_portfolio(underwater, Rational(0)).at("portfolio");
     require(liquidated.at("margin_ratio").is_null() && liquidated.at("liquidatable") == true,
             "an underwater book was not liquidatable");
 

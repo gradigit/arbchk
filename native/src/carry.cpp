@@ -402,7 +402,7 @@ Json carry_offline(const Json &report, const Json &position) {
         for (const auto &funding : observation.value("funding", Json::array())) {
             if (!funding.is_object() || !funding.contains("value"))
                 continue;
-            const mpq_class value = parse_decimal(scalar(funding.at("value")));
+            const Rational value = parse_decimal(scalar(funding.at("value")));
             Json row = {{"kind", funding.value("kind", Json(nullptr))},
                         {"value", funding.at("value")},
                         {"interval_minutes", funding.value("interval_minutes", Json(nullptr))}};
@@ -411,8 +411,8 @@ Json carry_offline(const Json &report, const Json &position) {
                     row[key] = funding.at(key);
             const auto interval = funding.value("interval_minutes", Json(nullptr));
             if (interval.is_number_integer() && interval.get<Millis>() > 0) {
-                const mpq_class divisor = parse_decimal(std::to_string(interval.get<Millis>()));
-                row["annualized_fraction"] = decimal_text(mpq_class(value * 525600) / divisor);
+                const Rational divisor = parse_decimal(std::to_string(interval.get<Millis>()));
+                row["annualized_fraction"] = decimal_text(Rational(value * 525600) / divisor);
             }
             if (row.value("kind", Json(nullptr)) == "indicative_next" && row.contains("effective_ms") &&
                 !row["effective_ms"].is_null())
@@ -432,14 +432,14 @@ Json carry_offline(const Json &report, const Json &position) {
                 throw std::invalid_argument("position needs side, entry, leverage and maintenance_margin_bps");
         if (position.at("side") != "long" && position.at("side") != "short")
             throw std::invalid_argument("position side must be long or short");
-        const mpq_class entry = parse_decimal(scalar(position.at("entry")));
-        const mpq_class leverage = parse_decimal(scalar(position.at("leverage")));
-        const mpq_class maintenance = parse_decimal(scalar(position.at("maintenance_margin_bps"))) / 10000;
-        const mpq_class one = 1;
+        const Rational entry = parse_decimal(scalar(position.at("entry")));
+        const Rational leverage = parse_decimal(scalar(position.at("leverage")));
+        const Rational maintenance = parse_decimal(scalar(position.at("maintenance_margin_bps"))) / 10000;
+        const Rational one = 1;
         if (entry <= 0 || leverage <= 0 || maintenance < 0 || maintenance >= one / leverage)
             throw std::invalid_argument("invalid position margin inputs");
         const bool long_side = position.at("side") == "long";
-        mpq_class liquidation;
+        Rational liquidation;
         if (long_side)
             liquidation = entry * (one - one / leverage + maintenance);
         else
@@ -459,7 +459,7 @@ Json carry_offline(const Json &report, const Json &position) {
         const string spot_side = scalar(hedge.at("spot_side"));
         if (spot_side != "long" && spot_side != "short")
             throw std::invalid_argument("hedge spot side must be long or short");
-        const mpq_class hold_hours = parse_decimal(scalar(hedge.at("hold_hours")));
+        const Rational hold_hours = parse_decimal(scalar(hedge.at("hold_hours")));
         if (hold_hours <= 0)
             throw std::invalid_argument("hedge holding period must be positive");
         const auto &observation = observations.at(0);
@@ -470,13 +470,14 @@ Json carry_offline(const Json &report, const Json &position) {
         if (funding.empty() || !funding.at(0).contains("interval_minutes") ||
             !funding.at(0).at("interval_minutes").is_number_integer())
             throw std::invalid_argument("hedging needs a funding interval in the saved report");
-        const mpq_class value = parse_decimal(scalar(funding.at(0).at("value")));
-        const mpq_class divisor = parse_decimal(std::to_string(funding.at(0).at("interval_minutes").get<Millis>()));
-        const mpq_class periods = mpq_class(hold_hours * 60) / divisor;
-        const mpq_class basis_fraction = parse_decimal(basis.get<string>()) / 10000;
-        const mpq_class funding_fraction = value * periods;
+        const Rational value = parse_decimal(scalar(funding.at(0).at("value")));
+        const Rational divisor =
+            parse_decimal(std::to_string(funding.at(0).at("interval_minutes").get<Millis>()));
+        const Rational periods = Rational(hold_hours * 60) / divisor;
+        const Rational basis_fraction = parse_decimal(basis.get<string>()) / 10000;
+        const Rational funding_fraction = value * periods;
         const bool short_perp = spot_side == "long";
-        mpq_class capture = basis_fraction + funding_fraction;
+        Rational capture = basis_fraction + funding_fraction;
         if (!short_perp)
             capture = -capture;
         result["hedge"] = {{"venue", observation.value("venue", Json(nullptr))},

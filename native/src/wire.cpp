@@ -136,11 +136,11 @@ bool native_pair(string_view product, const Venue &venue) {
            valid_code(product.substr(split + 1), venue);
 }
 
-mpq_class normalize_levels(Json &levels, bool bids, std::size_t limit) {
+Rational normalize_levels(Json &levels, bool bids, std::size_t limit) {
     Json normalized = Json::array();
-    mpq_class best;
+    Rational best;
     std::size_t index = 0;
-    visit_book_levels(levels, bids, [&](const mpq_class &price, const mpq_class &) {
+    visit_book_levels(levels, bids, [&](const Rational &price, const Rational &) {
         if (index == 0)
             best = price;
         if (index < limit) {

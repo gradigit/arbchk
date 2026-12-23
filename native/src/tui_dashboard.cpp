@@ -410,7 +410,7 @@ std::vector<string> TuiView::render(int width, int height, Millis now, bool colo
     const int tape_y = split ? panel_y : panel_y + 2 + depth_rows;
     struct TimedPrice {
         Millis time;
-        mpq_class value;
+        Rational value;
         std::string_view exact;
     };
     std::vector<TimedPrice> prices;
@@ -508,12 +508,12 @@ std::vector<string> TuiView::render(int width, int height, Millis now, bool colo
         board[tape_y + 3].put(tape_text + 5, scale_width - 5, plot_low->exact, Ink::text, true, true);
         for (int row = 1; row <= plot_height; ++row)
             board[tape_y + row].glyphs(plot_x - 1, 1, "│", '|', Ink::rule);
-        const mpq_class spread = plot_high->value - plot_low->value;
+        const Rational spread = plot_high->value - plot_low->value;
         const auto ink = trend_ink(*plot_first);
         int x = plot_x;
         for (auto it = plot_first; it != prices.end(); ++it, ++x) {
-            const mpq_class position = (it->value - plot_low->value) / spread;
-            const auto level = static_cast<int>(std::lround(position.get_d() * (plot_height * 8 - 1)));
+            const Rational position = (it->value - plot_low->value) / spread;
+            const auto level = static_cast<int>(std::lround(to_double(position) * (plot_height * 8 - 1)));
             for (int offset = 0; offset <= level / 8; ++offset) {
                 const int block = std::min(level - offset * 8, 7);
                 board[tape_y + plot_height - offset].glyphs(x, 1, blocks[block], ascii[block], ink);
@@ -529,13 +529,13 @@ std::vector<string> TuiView::render(int width, int height, Millis now, bool colo
     if (!large_chart && prices.size() >= 2 && chart_room >= 2) {
         const auto first_price = prices.end() - std::min<int>(prices.size(), chart_room);
         const auto [lo, hi] = std::minmax_element(first_price, prices.end(), by_price);
-        const mpq_class spread = hi->value - lo->value;
+        const Rational spread = hi->value - lo->value;
         const auto chart_ink = trend_ink(*first_price);
         chart.put(chart_label_x, old_label.size(), old_label, Ink::soft);
         int x = chart_x;
         for (auto it = first_price; it != prices.end(); ++it) {
-            const mpq_class position = spread == 0 ? mpq_class(0) : (it->value - lo->value) / spread;
-            const auto level = static_cast<size_t>(std::lround(position.get_d() * 7));
+            const Rational position = spread == 0 ? Rational(0) : (it->value - lo->value) / spread;
+            const auto level = static_cast<size_t>(std::lround(to_double(position) * 7));
             chart.glyphs(x++, 1, blocks[level], ascii[level], chart_ink);
         }
         chart.put(x + 1, new_label.size(), new_label, Ink::soft);

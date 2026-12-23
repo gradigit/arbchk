@@ -92,7 +92,7 @@ string normalized_currency(string code) {
 constexpr auto btcmarkets_origin = "https://api.btcmarkets.net/v3/markets";
 Json btc_market_levels(const Json &rows) {
     // Level 1 returns individual orders; multiple entries can share a price.
-    std::map<mpq_class, mpq_class> amounts;
+    std::map<Rational, Rational> amounts;
     for (const auto &level : pair_levels(rows)) {
         const auto price = parse_decimal(scalar(level.at(0))), size = parse_decimal(scalar(level.at(1)));
         if (price <= 0 || size <= 0)

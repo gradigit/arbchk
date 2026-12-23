@@ -37,8 +37,9 @@ class WideDepth {
         : limit_(limit), fields_(fields) {
         const auto load = [](Side &side, const Ladder &ladder) {
             for (const auto &level : ladder.levels())
-                side.emplace(to_mpq(ladder.price(level)), Json::array({decimal_text(ladder.price(level)),
-                                                                       decimal_text(ladder.amount(level))}));
+                side.emplace(
+                    to_rational(ladder.price(level)),
+                    Json::array({decimal_text(ladder.price(level)), decimal_text(ladder.amount(level))}));
         };
         load(bids_, bids);
         load(asks_, asks);
@@ -57,14 +58,14 @@ class WideDepth {
     }
 
   private:
-    using Side = std::map<mpq_class, Json>;
+    using Side = std::map<Rational, Json>;
     Side bids_, asks_;
     std::size_t limit_, fields_;
 
     void apply_side(Side &side, const Json &rows, bool bids, bool snapshot) const {
         if (!rows.is_array() || rows.size() > limit_ * (snapshot ? 1 : 2))
             throw std::runtime_error("invalid WebSocket book depth");
-        mpq_class previous;
+        Rational previous;
         for (const auto &row : rows) {
             if (!row.is_array() || row.size() != fields_)
                 throw std::runtime_error("invalid WebSocket book level");

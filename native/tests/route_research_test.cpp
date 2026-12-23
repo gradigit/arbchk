@@ -37,9 +37,9 @@ Json find_route(const Json &report, const string &venue) {
     throw std::runtime_error("missing buy route for " + venue);
 }
 
-void near(const Json &shown, const mpq_class &expected) {
+void near(const Json &shown, const Rational &expected) {
     const auto actual = parse_decimal(shown.get<string>());
-    check(abs(actual - expected) < mpq_class("1/100000000000000000000"),
+    check(abs(actual - expected) < fraction("1/100000000000000000000"),
           "directional quote depth and fees agree with exact walk: " + shown.dump());
 }
 
@@ -63,7 +63,7 @@ void directional_krw() {
               gross.at("buy_conversion").at("marginal_price") == "1250",
           "cost acquires KRW by selling the necessary USDT into bids");
     const auto &net = buy_korea.at("reporting").at("fee_adjusted");
-    near(net.at("cost"), 1 + (mpq_class("202000/99") - 1300) / 1250);
+    near(net.at("cost"), 1 + (fraction("202000/99") - 1300) / 1250);
     check(net.at("proceeds") == "1.666" && net.at("buy_conversion").at("output_amount") == "2020",
           "both native taker fees and the FX taker fee contribute to the result");
 
@@ -71,7 +71,7 @@ void directional_krw() {
     const auto &reverse = buy_global.at("reporting").at("fee_adjusted");
     check(reverse.at("cost") == "1.836" && reverse.at("sell_conversion").at("side") == "buy",
           "reverse direction spends KRW proceeds at USDT asks");
-    near(reverse.at("proceeds"), 1 + (mpq_class("188100/101") - 1350) / 1450);
+    near(reverse.at("proceeds"), 1 + (fraction("188100/101") - 1350) / 1450);
 
     books[2].book.asks = Json::array({{"1350", "0.1"}});
     const auto shallow = price_routes(books, opt, "ABC", "USDT");
@@ -286,14 +286,14 @@ void quote_target_exact_fees_and_slippage() {
     const auto &fx = valuation.at("buy_conversion");
     const auto &buy = row.at("buy");
     const auto &sell = row.at("sell");
-    const mpq_class size("5049/4040");
+    const Rational size = fraction("5049/4040");
     check(row.at("status") == "priced" && row.at("outcome") == "profitable" &&
               row.at("target_reached") == true && row.at("budget_used") == "2" &&
               row.at("remaining_budget") == "0" && valuation.at("currency") == "USDT",
           "buy target covers both buy fees and reaches the exact reporting spend");
     near(row.at("size"), size);
-    near(valuation.at("proceeds"), (mpq_class("7/8") + (size - mpq_class("1/2")) * 17 / 10) * 98 / 100);
-    near(sell.at("slippage_amount"), (size - mpq_class("1/2")) / 20);
+    near(valuation.at("proceeds"), (fraction("7/8") + (size - fraction("1/2")) * 17 / 10) * 98 / 100);
+    near(sell.at("slippage_amount"), (size - fraction("1/2")) / 20);
     check(buy.at("quote") == "KRW" && buy.at("fee_inclusive_amount") == "2524.5" &&
               buy.at("slippage_amount") == "0" && sell.at("slippage_currency") == "USDT" &&
               fx.at("input_amount") == "2" && fx.at("output_amount") == "2524.5" &&
@@ -405,23 +405,22 @@ void mixed_residuals_and_profit_prefix() {
     opt.fee_bps = "0";
     const MixedQuoteBooks books(inputs, opt, "ABC", "USDT");
     const auto first = books.quote({0}, {1}, {}, 1, {.evidence = true});
-    check(first.priced && first.size == mpq_class("1/3") && first.cost == 1 &&
-              first.proceeds == mpq_class("5/3") && first.evidence.at("valuation").at("cost") == "1",
+    check(first.priced && first.size == fraction("1/3") && first.cost == 1 &&
+              first.proceeds == fraction("5/3") && first.evidence.at("valuation").at("cost") == "1",
           "direct mixed orders retain nonterminating matched size and spend exactly");
     const auto remainder = books.quote({0, 0, first.size}, {1, first.size}, {}, 10);
-    check(remainder.priced && remainder.size == mpq_class("2/3") && remainder.cost == mpq_class("7/2") &&
-              remainder.orders[0].notional == mpq_class("7/2") &&
-              remainder.reason == "buy_order_constraint",
+    check(remainder.priced && remainder.size == fraction("2/3") && remainder.cost == fraction("7/2") &&
+              remainder.orders[0].notional == fraction("7/2") && remainder.reason == "buy_order_constraint",
           "original gross notional cap still holds after depletion by a rational base prefix");
 
-    const auto positive = books.quote({0, 0, first.size}, {1, first.size}, {}, 10,
-                                      {.sizing = MixedSizing::profitable});
-    check(positive.priced && positive.size == mpq_class("1/6") && positive.proceeds == mpq_class("5/6") &&
+    const auto positive =
+        books.quote({0, 0, first.size}, {1, first.size}, {}, 10, {.sizing = MixedSizing::profitable});
+    check(positive.priced && positive.size == fraction("1/6") && positive.proceeds == fraction("5/6") &&
               positive.reason == "positive_marginal_limit",
           "profit-only quote stops exactly before the next unprofitable residual asset level");
-    const auto exact = books.quote({0}, {1}, {}, 10,
-                                   {.sizing = MixedSizing::exact, .maximum_size = mpq_class("1/7")});
-    check(exact.priced && exact.size == mpq_class("1/7") && exact.evidence.is_null(),
+    const auto exact =
+        books.quote({0}, {1}, {}, 10, {.sizing = MixedSizing::exact, .maximum_size = fraction("1/7")});
+    check(exact.priced && exact.size == fraction("1/7") && exact.evidence.is_null(),
           "an exact rational size cap can be applied without constructing evidence");
 }
 
@@ -444,28 +443,29 @@ void mixed_fx_orders_and_selection() {
     opt.require_verified_identity = true;
     const MixedQuoteBooks books(inputs, opt, "ABC", "USDT");
     const std::vector<MixedDepth> fx = {{2}, {3}, {4}};
-    const auto requested = MixedQuoteOptions{.sizing = MixedSizing::exact, .maximum_size = mpq_class(2),
-                                             .evidence = true};
+    const auto requested =
+        MixedQuoteOptions{.sizing = MixedSizing::exact, .maximum_size = Rational(2), .evidence = true};
     const auto quoted = books.quote({0}, {1}, fx, 10, requested);
-    const mpq_class buy_fx_base = 1 + (mpq_class("30502/99") - 150) / 149;
+    const Rational buy_fx_base = 1 + (fraction("30502/99") - 150) / 149;
     check(quoted.priced && quoted.size == 2 && quoted.orders.size() == 4 &&
               quoted.orders[2].input_index == 2 && !quoted.orders[2].buy &&
-              quoted.orders[2].size == buy_fx_base && quoted.orders[2].notional == mpq_class("30502/99") &&
-              quoted.orders[2].fee == mpq_class("15251/4950") && quoted.cost == buy_fx_base,
+              quoted.orders[2].size == buy_fx_base && quoted.orders[2].notional == fraction("30502/99") &&
+              quoted.orders[2].fee == fraction("15251/4950") && quoted.cost == buy_fx_base,
           "consuming FX bids acquires the exact local quote net of the FX quote fee");
-    check(quoted.orders[3].input_index == 4 && !quoted.orders[3].buy &&
-              quoted.orders[3].size == mpq_class("1683/5") &&
-              quoted.proceeds == quoted.orders[3].notional - quoted.orders[3].fee &&
-              quoted.base_identity == "instrument:ABC" && quoted.reporting_identity == "instrument:USDT" &&
-              quoted.window->oldest == 99910 &&
-              quoted.evidence.at("valuation").at("buy_conversion").at("slippage_currency") == "JPY",
-          "same-spend conversion selection takes the stronger sale and preserves identities, clocks and fees");
+    check(
+        quoted.orders[3].input_index == 4 && !quoted.orders[3].buy &&
+            quoted.orders[3].size == fraction("1683/5") &&
+            quoted.proceeds == quoted.orders[3].notional - quoted.orders[3].fee &&
+            quoted.base_identity == "instrument:ABC" && quoted.reporting_identity == "instrument:USDT" &&
+            quoted.window->oldest == 99910 &&
+            quoted.evidence.at("valuation").at("buy_conversion").at("slippage_currency") == "JPY",
+        "same-spend conversion selection takes the stronger sale and preserves identities, clocks and fees");
     const std::vector<MixedDepth> inverse = {{5}, {6}};
     const auto inverted = books.quote({0}, {1}, inverse, 10, requested);
     check(inverted.priced && inverted.orders[2].buy && inverted.orders[3].buy &&
-              inverted.orders[2].size == mpq_class("15251/50") &&
+              inverted.orders[2].size == fraction("15251/50") &&
               inverted.cost == inverted.orders[2].notional + inverted.orders[2].fee &&
-              inverted.orders[3].notional + inverted.orders[3].fee == mpq_class("1683/5") &&
+              inverted.orders[3].notional + inverted.orders[3].fee == fraction("1683/5") &&
               inverted.proceeds == inverted.orders[3].size,
           "the inverse FX markets buy the native quote and then buy the reporting currency, with exact fees");
     const auto excluded = books.quote({0}, {1}, fx, 10,
@@ -486,9 +486,9 @@ void mixed_fx_lot_breakpoints() {
     opt.fee_bps = "0";
     const std::vector<MixedDepth> fx = {{2}};
     const MixedQuoteBooks books(inputs, opt, "ABC", "USDT");
-    const auto full = books.quote({0}, {1}, fx, mpq_class("99/10"));
-    const auto positive = books.quote({0}, {1}, fx, mpq_class("99/10"), {.sizing = MixedSizing::profitable});
-    check(full.priced && full.size == 11 && full.cost == mpq_class("99/10") && full.proceeds == 10 &&
+    const auto full = books.quote({0}, {1}, fx, fraction("99/10"));
+    const auto positive = books.quote({0}, {1}, fx, fraction("99/10"), {.sizing = MixedSizing::profitable});
+    check(full.priced && full.size == 11 && full.cost == fraction("99/10") && full.proceeds == 10 &&
               positive.priced && positive.size == 10 && positive.cost == 9 && positive.proceeds == 10,
           "positive-only sizing drops the asset lot that would add native dust without more reporting quote");
 
@@ -511,14 +511,14 @@ void mixed_fx_residual_limits() {
     opt.fee_bps = "0";
     const MixedQuoteBooks books(inputs, opt, "ABC", "USDT");
     const std::vector<MixedDepth> fx = {{2}};
-    const auto first = books.quote({0}, {1}, fx, 10,
-                                   {.sizing = MixedSizing::exact, .maximum_size = mpq_class("2/3")});
-    check(first.priced && first.orders[2].size == 60 && first.cost == mpq_class("7/10"),
+    const auto first =
+        books.quote({0}, {1}, fx, 10, {.sizing = MixedSizing::exact, .maximum_size = fraction("2/3")});
+    check(first.priced && first.orders[2].size == 60 && first.cost == fraction("7/10"),
           "FX acquisition crosses its top level exactly");
     const std::vector<MixedDepth> used_fx = {{2, 0, first.orders[2].size}};
     const auto second = books.quote({0, 0, first.size}, {1, first.size}, used_fx, 10);
-    check(second.priced && second.size == mpq_class("4/9") && second.orders[2].size == 40 &&
-              second.cost == mpq_class("4/5") && second.reason == "buy_conversion_capacity",
+    check(second.priced && second.size == fraction("4/9") && second.orders[2].size == 40 &&
+              second.cost == fraction("4/5") && second.reason == "buy_conversion_capacity",
           "later tranches share the remaining FX depth and original FX notional maximum");
 
     const auto continuous = std::vector<PriceInput>{
@@ -528,9 +528,9 @@ void mixed_fx_residual_limits() {
     rounded[2].market.details["size_step"] = "1";
     rounded[2].market.details["max_size"] = "2";
     const MixedQuoteBooks rounded_books(rounded, opt, "ABC", "USDT");
-    const auto near_open_bound = rounded_books.quote({0}, {1}, fx, 10,
-                                   {.sizing = MixedSizing::exact, .maximum_size = mpq_class("29/10")});
-    check(near_open_bound.priced && near_open_bound.size == mpq_class("29/10") &&
+    const auto near_open_bound = rounded_books.quote(
+        {0}, {1}, fx, 10, {.sizing = MixedSizing::exact, .maximum_size = fraction("29/10")});
+    check(near_open_bound.priced && near_open_bound.size == fraction("29/10") &&
               near_open_bound.proceeds == 2,
           "a feasible exact size below an exclusive next FX lot can exceed the generic interior size");
 }
@@ -548,12 +548,12 @@ void mixed_fx_last_visible_disposal_lot() {
     const MixedQuoteBooks books(inputs, opt, "ABC", "USDT");
     const std::vector<MixedDepth> initial_fx = {{2}};
     const auto first = books.quote({0}, {1}, initial_fx, 2000000,
-                                   {.sizing = MixedSizing::exact, .maximum_size = mpq_class(6000)});
+                                   {.sizing = MixedSizing::exact, .maximum_size = Rational(6000)});
     check(first.priced && first.orders[2].size == 718561, "first disposal consumes its rounded visible lots");
     const std::vector<MixedDepth> remaining_fx = {{2, 0, first.orders[2].size}};
-    const auto last = books.quote({0, 0, first.size}, {1, first.size}, remaining_fx, 2000000,
-                                  {.sizing = MixedSizing::exact, .maximum_size = mpq_class(4000),
-                                   .evidence = true});
+    const auto last =
+        books.quote({0, 0, first.size}, {1, first.size}, remaining_fx, 2000000,
+                    {.sizing = MixedSizing::exact, .maximum_size = Rational(4000), .evidence = true});
     check(last.priced && last.size == 4000 && last.proceeds == 479040 && last.orders[2].size == 479040 &&
               last.orders[2].notional == 718560000 && last.orders[2].fee == 718560 &&
               last.evidence.at("valuation").at("sell_conversion").at("residual_amount") == "1440",
@@ -569,11 +569,11 @@ void mixed_fx_last_visible_disposal_lot() {
     threshold[2].book.asks = Json::array({{"100", "1"}, {"110", "1"}});
     threshold[2].market.details["size_step"] = "1";
     const MixedQuoteBooks buy_fx(threshold, opt, "ABC", "USDT");
-    const auto below = buy_fx.quote({0}, {1}, initial_fx, 10,
-                                   {.sizing = MixedSizing::exact, .maximum_size = mpq_class("319/100"),
-                                    .evidence = true});
+    const auto below =
+        buy_fx.quote({0}, {1}, initial_fx, 10,
+                     {.sizing = MixedSizing::exact, .maximum_size = fraction("319/100"), .evidence = true});
     const auto at = buy_fx.quote({0}, {1}, initial_fx, 10,
-                                {.sizing = MixedSizing::exact, .maximum_size = mpq_class("16/5")});
+                                 {.sizing = MixedSizing::exact, .maximum_size = fraction("16/5")});
     check(below.priced && below.orders[2].size == 2 && below.orders[2].notional == 210 &&
               below.evidence.at("valuation").at("sell_conversion").at("residual_amount") == "109" &&
               !at.priced && at.reason == "requested_size_unavailable",
@@ -583,11 +583,11 @@ void mixed_fx_last_visible_disposal_lot() {
     inverse[2] = book("sell", "KRW", "USDT", "0.01", "0.011", "200");
     inverse[2].market.details["size_step"] = "100";
     const MixedQuoteBooks sell_fx(inverse, opt, "ABC", "USDT");
-    const auto below_base = sell_fx.quote({0}, {1}, initial_fx, 10,
-                                        {.sizing = MixedSizing::exact, .maximum_size = mpq_class("29/10"),
-                                         .evidence = true});
-    const auto at_base = sell_fx.quote({0}, {1}, initial_fx, 10,
-                                     {.sizing = MixedSizing::exact, .maximum_size = mpq_class(3)});
+    const auto below_base =
+        sell_fx.quote({0}, {1}, initial_fx, 10,
+                      {.sizing = MixedSizing::exact, .maximum_size = fraction("29/10"), .evidence = true});
+    const auto at_base =
+        sell_fx.quote({0}, {1}, initial_fx, 10, {.sizing = MixedSizing::exact, .maximum_size = Rational(3)});
     check(below_base.priced && !below_base.orders[2].buy && below_base.orders[2].size == 200 &&
               below_base.proceeds == 2 &&
               below_base.evidence.at("valuation").at("sell_conversion").at("residual_amount") == "90" &&

@@ -43,7 +43,7 @@ void decimal_text_round_trips() {
         const auto value = parse_plain_decimal(text);
         require(value.has_value(), std::string("plain decimal declined: ") + text);
         same("round trip", text, decimal_text(*value));
-        same("rational value", parse_decimal(text).get_str(), to_mpq(*value).get_str());
+        same("rational value", parse_decimal(text).str(), to_rational(*value).str());
     }
     // Outside the plain form: the exact rational path keeps these.
     for (const char *text : {"", ".5", "5.", "+1", "-1", "01", "00.1", "1e3", "1E-8", "1.2.3", " 1", "1 ",
@@ -51,14 +51,12 @@ void decimal_text_round_trips() {
         require(!parse_plain_decimal(text).has_value(), std::string("accepted a non-plain decimal: ") + text);
 }
 
-void to_mpq_covers_128_bits() {
+void to_rational_covers_128_bits() {
     const Int128 big = (static_cast<Int128>(1) << 100) + 12345;
-    mpz_class expected;
-    mpz_ui_pow_ui(expected.get_mpz_t(), 2, 100);
-    expected += 12345;
-    same("wide positive", expected.get_str(), to_mpq(big, 0).get_str());
-    same("wide negative", mpz_class(-expected).get_str(), to_mpq(-big, 0).get_str());
-    same("scaled", "-1/8", to_mpq(static_cast<Int128>(-125), 3).get_str());
+    const Integer expected = power(2, 100) + 12345;
+    same("wide positive", expected.str(), to_rational(big, 0).str());
+    same("wide negative", Integer(-expected).str(), to_rational(-big, 0).str());
+    same("scaled", "-1/8", to_rational(static_cast<Int128>(-125), 3).str());
 }
 
 void snapshot_rules() {
@@ -166,14 +164,14 @@ void walk_matches_rational_path() {
             ++declined;
             continue;
         }
-        same("best price", expected.best.get_str(), to_mpq(ladder.price(ladder.levels().front())).get_str());
+        same("best price", expected.best.str(), to_rational(ladder.price(ladder.levels().front())).str());
         if (expected.filled.has_value() != actual->complete)
             fail("completeness", expected.filled ? "complete" : "partial",
                  actual->complete ? "complete" : "partial");
         if (expected.filled) {
             ++complete;
-            same("filled notional", expected.filled->get_str(),
-                 to_mpq(actual->notional, actual->scale).get_str());
+            same("filled notional", fraction_text(*expected.filled),
+                 to_rational(actual->notional, actual->scale).str());
         } else {
             ++partial;
         }
@@ -187,7 +185,7 @@ void incremental_matches_reference() {
     std::mt19937_64 rng(7);
     for (const bool bids : {true, false}) {
         Ladder ladder(bids);
-        std::map<mpq_class, std::pair<string, string>> reference;
+        std::map<Rational, std::pair<string, string>> reference;
         for (int step = 0; step < 6000; ++step) {
             const auto price_text = decimal_literal(rng, 2, static_cast<int>(rng() % 3));
             const auto amount_text = rng() % 4 == 0 ? string("0") : decimal_literal(rng, 3, 4);
@@ -195,7 +193,7 @@ void incremental_matches_reference() {
             if (price.mantissa == 0)
                 continue;
             require(ladder.set(price, amount), "small update fits");
-            const auto key = to_mpq(price);
+            const auto key = to_rational(price);
             if (amount.mantissa == 0)
                 reference.erase(key);
             else
@@ -246,7 +244,7 @@ void walk_declines_overflow() {
 
 void test_ladder() {
     decimal_text_round_trips();
-    to_mpq_covers_128_bits();
+    to_rational_covers_128_bits();
     snapshot_rules();
     incremental_updates();
     walk_matches_rational_path();

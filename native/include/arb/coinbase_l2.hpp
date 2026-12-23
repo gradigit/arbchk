@@ -16,7 +16,7 @@ class CoinbaseL2 {
     struct Level {
         string price, size;
     };
-    using Levels = std::map<mpq_class, Level>;
+    using Levels = std::map<Rational, Level>;
     string product_;
     std::size_t max_levels_;
     Levels bids_, asks_;

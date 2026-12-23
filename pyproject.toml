@@ -14,8 +14,6 @@ license-files = [
     "LICENSE",
     "NOTICE",
     "third_party/NOTICES.txt",
-    "third_party/GPL-3.0.txt",
-    "third_party/LGPL-3.0.txt",
 ]
 
 [project.optional-dependencies]
@@ -50,6 +48,4 @@ sdist.include = [
     "/src/arbitrage_checker/*.py",
     "/tests/*.py",
     "/third_party/NOTICES.txt",
-    "/third_party/GPL-3.0.txt",
-    "/third_party/LGPL-3.0.txt",
 ]

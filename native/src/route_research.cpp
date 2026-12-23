@@ -8,7 +8,7 @@
 
 namespace arb {
 namespace {
-using Amount = mpq_class;
+using Amount = Rational;
 constexpr Millis max_funding_age_ms = 60000;
 constexpr std::size_t direction_limit = 1024;
 
