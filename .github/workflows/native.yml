@@ -28,7 +28,7 @@ jobs:
             grep -F "version: \"$version\"" "$skill"
           done
       - name: Build the pinned toolchain image
-        run: docker build --tag arbchk-toolchain:gcc16 toolchain
+        run: toolchain/run true
       - name: Configure
         run: toolchain/run cmake --preset release
       - name: Compile
@@ -62,7 +62,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build the pinned toolchain image
-        run: docker build --tag arbchk-toolchain:gcc16 toolchain
+        run: toolchain/run true
       - name: Configure with AddressSanitizer and UndefinedBehaviorSanitizer
         run: toolchain/run cmake --preset asan
       - name: Compile

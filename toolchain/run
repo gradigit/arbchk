@@ -11,7 +11,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-image=${ARBCHK_TOOLCHAIN_IMAGE:-arbchk-toolchain:gcc16}
+# The tag follows the Dockerfile, so changing a pin rebuilds the image.
+image=${ARBCHK_TOOLCHAIN_IMAGE:-arbchk-toolchain:$(sha256sum "$root/toolchain/Dockerfile" | cut -c1-12)}
 network=()
 if [[ ${1:-} == --offline ]]; then
     network=(--network none)

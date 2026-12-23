@@ -6,7 +6,7 @@ FROM gcc:16.2.0@sha256:e2338072078aed0635b9e06de17d9fe2692adbd6d86515523e9f7cb63
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ccache clang-format pkg-config patch git jq python3 unzip ca-certificates \
-      libcurl4-openssl-dev libgmp-dev libssl-dev zlib1g-dev \
+      libssl-dev zlib1g-dev libnghttp2-dev \
  && rm -rf /var/lib/apt/lists/*
 
 ARG CMAKE_VERSION=4.5.2
@@ -35,6 +35,33 @@ RUN tar -xzf /tmp/cmake.tgz -C /usr/local --strip-components=1 \
 
 # /usr/bin/cc is Debian's alternative; make the GCC 16 drivers the default.
 ENV CC=/usr/local/bin/gcc CXX=/usr/local/bin/g++
+
+# A static libcurl with only what the HTTP client uses: HTTPS over HTTP/1.1
+# and HTTP/2 with gzip. Everything else is left out so the executable links
+# it, OpenSSL, zlib and nghttp2 statically and needs only libc at run time.
+# No certificate path is baked in: OpenSSL's defaults and SSL_CERT_FILE apply.
+ARG CURL_VERSION=8.24.0
+ARG CURL_TAG=curl-8_24_0
+ARG CURL_SHA256=fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174
+ADD --checksum=sha256:${CURL_SHA256} \
+    https://github.com/curl/curl/releases/download/${CURL_TAG}/curl-${CURL_VERSION}.tar.xz \
+    /tmp/curl.tar.xz
+RUN mkdir /tmp/curl && tar -xJf /tmp/curl.tar.xz -C /tmp/curl --strip-components=1 \
+ && cd /tmp/curl \
+ && ./configure --prefix=/opt/arbchk --disable-shared --enable-static --with-pic \
+      --with-openssl --with-zlib --with-nghttp2 \
+      --without-ca-bundle --without-ca-path --with-ca-fallback \
+      --without-brotli --without-zstd --without-libpsl --without-libidn2 --without-librtmp \
+      --without-libssh2 --without-nghttp3 --without-ngtcp2 --without-libgsasl \
+      --disable-ldap --disable-ldaps --disable-rtsp --disable-dict --disable-telnet --disable-tftp \
+      --disable-pop3 --disable-imap --disable-smb --disable-smtp --disable-gopher --disable-mqtt \
+      --disable-ftp --disable-file --disable-ipfs --disable-websockets \
+      --disable-ntlm --disable-kerberos-auth --disable-negotiate-auth --disable-aws \
+      --disable-manual --disable-docs --disable-libcurl-option \
+      CFLAGS="-O2 -g0" \
+ && make -j"$(nproc)" -C lib install && make -C include install && make install-pkgconfigDATA \
+ && cd / && rm -rf /tmp/curl /tmp/curl.tar.xz
+ENV PKG_CONFIG_PATH=/opt/arbchk/lib/pkgconfig CMAKE_PREFIX_PATH=/opt/arbchk
 # Builds run as the invoking user, not root; give it a writable home.
 ENV HOME=/tmp/home CCACHE_DIR=/ccache
 RUN mkdir -p /tmp/home /ccache && chmod 1777 /tmp/home /ccache

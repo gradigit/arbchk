@@ -12,7 +12,7 @@ Live validation is optional and requires the market-data opt-in. The POSIX valid
 
 ## Pinned dependencies
 
-The compiler, CMake, Ninja and mold are pinned in `toolchain/Dockerfile`; bump a tool by changing its version and SHA-256 together and rebuilding the image. CMake fetches nlohmann/json and IXWebSocket at configure time. Both are pinned by URL and SHA256 in `CMakeLists.txt` and `native/cmake/ixwebsocket.cmake`, and IXWebSocket is patched from `native/cmake/*.patch`. Dependabot does not update these pins. When bumping one, update `URL_HASH` and any patch context or source hashes, rebuild, and run the full suite before merging.
+The compiler, CMake, Ninja, mold and the static libcurl are pinned in `toolchain/Dockerfile`; bump one by changing its version and SHA-256 together. The image tag is a hash of that file, so `toolchain/run` rebuilds the image on the next use. CMake fetches nlohmann/json and IXWebSocket at configure time. Both are pinned by URL and SHA256 in `CMakeLists.txt` and `native/cmake/ixwebsocket.cmake`, and IXWebSocket is patched from `native/cmake/*.patch`. Dependabot does not update these pins. When bumping one, update `URL_HASH` and any patch context or source hashes, rebuild, and run the full suite before merging.
 
 ## Releases
 

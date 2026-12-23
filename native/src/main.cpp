@@ -26,8 +26,10 @@
 #include "spot_screen.hpp"
 #include <algorithm>
 #include <charconv>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <system_error>
 #include <map>
 #include <set>
 #include <sstream>
@@ -1186,8 +1188,26 @@ int run(int argc, char **argv) {
                ? 1
                : 0;
 }
+
+// The bundled OpenSSL looks for certificates where the build image keeps them.
+// Point it at the first bundle this system has unless the user already chose.
+void use_system_certificates() {
+    if (std::getenv("SSL_CERT_FILE") || std::getenv("SSL_CERT_DIR"))
+        return;
+    for (const char *bundle :
+         {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem",
+          "/etc/pki/tls/cacert.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/cert.pem"}) {
+        std::error_code ignored;
+        if (std::filesystem::is_regular_file(bundle, ignored)) {
+            setenv("SSL_CERT_FILE", bundle, 0);
+            return;
+        }
+    }
+}
 } // namespace
+
 int main(int argc, char **argv) {
+    use_system_certificates();
     try {
         return run(argc, argv);
     } catch (const std::exception &e) {

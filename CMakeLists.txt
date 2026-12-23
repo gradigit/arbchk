@@ -15,15 +15,30 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 include(FetchContent)
 include(CTest)
 find_package(Threads REQUIRED)
-find_package(CURL REQUIRED)
+# libcurl, OpenSSL, zlib, nghttp2 and the GCC runtime are linked statically, so
+# the executable needs only the C library from the machine it runs on. The
+# toolchain image builds a libcurl that carries nothing but HTTPS.
+set(OPENSSL_USE_STATIC_LIBS TRUE)
+set(ZLIB_USE_STATIC_LIBS ON)
 find_package(ZLIB REQUIRED)
 find_package(OpenSSL REQUIRED)
-if(UNIX AND NOT APPLE)
-  find_package(PkgConfig QUIET)
-  if(PkgConfig_FOUND)
-    pkg_check_modules(CURL_DEPS IMPORTED_TARGET libcurl)
-  endif()
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(CURL REQUIRED libcurl)
+pkg_get_variable(ARB_CURL_LIBDIR libcurl libdir)
+execute_process(COMMAND "${PKG_CONFIG_EXECUTABLE}" --variable=supported_protocols libcurl
+                OUTPUT_VARIABLE ARB_CURL_PROTOCOLS OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT ARB_CURL_PROTOCOLS STREQUAL "HTTP HTTPS")
+  message(FATAL_ERROR "Expected the toolchain image's HTTPS-only libcurl, found one with: ${ARB_CURL_PROTOCOLS}")
 endif()
+find_library(ARB_CURL_ARCHIVE NAMES libcurl.a PATHS "${ARB_CURL_LIBDIR}" NO_DEFAULT_PATH REQUIRED)
+find_library(ARB_NGHTTP2_ARCHIVE NAMES libnghttp2.a REQUIRED)
+find_library(ARB_ZSTD_ARCHIVE NAMES libzstd.a REQUIRED) # the image's OpenSSL is built with zstd
+add_library(arb_curl INTERFACE)
+target_include_directories(arb_curl SYSTEM INTERFACE ${CURL_INCLUDE_DIRS})
+target_compile_definitions(arb_curl INTERFACE CURL_STATICLIB)
+target_link_libraries(arb_curl INTERFACE "${ARB_CURL_ARCHIVE}" "${ARB_NGHTTP2_ARCHIVE}"
+  OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB "${ARB_ZSTD_ARCHIVE}")
+add_link_options(-static-libstdc++ -static-libgcc -Wl,--as-needed -Wl,--gc-sections)
 # Exact integers and rationals. Header-only; only these two Boost libraries are used.
 set(ARB_BOOST_VERSION 1.93.0)
 FetchContent_Declare(boost_multiprecision
@@ -84,10 +99,7 @@ add_library(arbcore STATIC ${ARB_SOURCES} native/src/tui.cpp native/src/tui_dash
 arb_warnings(arbcore)
 target_compile_definitions(arbcore PUBLIC ARB_LOCAL_ONLY=1)
 target_include_directories(arbcore PUBLIC native/include)
-target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json arb_boost Threads::Threads PRIVATE CURL::libcurl ixwebsocket ZLIB::ZLIB OpenSSL::Crypto)
-if(TARGET PkgConfig::CURL_DEPS)
-  target_link_libraries(arbcore PRIVATE PkgConfig::CURL_DEPS)
-endif()
+target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json arb_boost Threads::Threads PRIVATE arb_curl ixwebsocket)
 add_executable(arb-check native/src/main.cpp)
 arb_warnings(arb-check)
 target_compile_definitions(arb-check PRIVATE ARB_VERSION="${PROJECT_VERSION}")

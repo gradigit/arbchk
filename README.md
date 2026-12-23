@@ -14,7 +14,7 @@ toolchain/run cmake --build --preset release
 toolchain/run --offline ctest --preset release
 ```
 
-`--offline` removes the network from the container, which is how the test suite is meant to run. The `debug`, `asan` and `tsan` presets build into `build/<preset>` the same way. The binary links against the container's libraries, so run it through the wrapper too: `toolchain/run build/release/arb-check --version`. The command examples below write `./build/arb-check` for brevity.
+`--offline` removes the network from the container, which is how the test suite is meant to run. The `debug`, `asan` and `tsan` presets build into `build/<preset>` the same way. The result, `build/release/arb-check`, is one file that runs directly on the host: libcurl, OpenSSL, zlib and the C++ runtime are linked in, so it needs only the C library (glibc 2.38 or newer). TLS certificates come from the system bundle; set `SSL_CERT_FILE` to use another. The command examples below write `./build/arb-check` for brevity.
 
 CMake downloads pinned dependencies at configuration time. The tests use local fixtures and loopback connections. Inspect the inventory or replay a synthetic order book without connecting to an exchange.
 
