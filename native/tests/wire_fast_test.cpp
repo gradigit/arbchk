@@ -315,6 +315,14 @@ string irregular(Random &random, DepthFrame frame, std::uint64_t previous_sequen
     }
 }
 
+// Unoptimized and instrumented builds run each frame some fifty times slower,
+// and are there to catch memory and threading errors, not rare frame shapes.
+#if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+constexpr std::uint64_t rounds = 40000;
+#else
+constexpr std::uint64_t rounds = 2000;
+#endif
+
 void binance_depth_matches_reference() {
     Random random(20261224);
     auto reference = make_binance_wire("BTCUSDT", true, {});
@@ -322,7 +330,7 @@ void binance_depth_matches_reference() {
     const auto fast_before = wire_fast_frames();
     std::uint64_t sequence = 1000, ordinary_frames = 0, irregular_frames = 0, published = 0;
     string previous_text;
-    for (int round = 0; round < 40000; ++round) {
+    for (std::uint64_t round = 0; round < rounds; ++round) {
         string text;
         const bool plain = !chance(random, 3);
         if (plain) {
@@ -351,8 +359,8 @@ void binance_depth_matches_reference() {
         }
     }
     const auto fast_frames = wire_fast_frames() - fast_before;
-    require(published > 20000, "the generator published too few books to mean anything");
-    require(irregular_frames > 10000 && ordinary_frames > 20000, "the generator lost its mix of frames");
+    require(published > rounds / 2, "the generator published too few books to mean anything");
+    require(irregular_frames > rounds / 4 && ordinary_frames > rounds / 2, "the generator lost its mix of frames");
     // Ordinary frames after a published one go through the fast decoder.
     require(fast_frames * 10 > published * 9,
             "the fast decoder handled too few ordinary frames: " + std::to_string(fast_frames) + " of " +
