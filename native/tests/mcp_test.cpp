@@ -363,6 +363,7 @@ void serving_answers_pings_and_drops_cancelled_calls() {
     feed.write(tool_call(1));
     wait_for([&] { return started; }, "the first call never started");
     // While call 1 runs: a ping is answered, call 2 is cancelled before it starts, call 1 is cancelled too.
+    // The second ping comes after the cancellations, so its answer shows they have been read.
     feed.write(
         R"({"jsonrpc":"2.0","id":"p","method":"ping"})"
         "\n\n" +
@@ -370,20 +371,22 @@ void serving_answers_pings_and_drops_cancelled_calls() {
         R"({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}})"
         "\n"
         R"({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1,"reason":"test"}})"
+        "\n"
+        R"({"jsonrpc":"2.0","id":"q","method":"ping"})"
         "\n");
-    wait_for([&] { return sent.size() == 1; }, "a ping was not answered while a call was running");
-    require(sent.at(0).at("id") == "p" && sent.at(0).at("result") == Json::object(),
-            "the ping reply is wrong");
+    wait_for([&] { return sent.size() == 2; }, "pings were not answered while a call was running");
+    require(sent.at(0).at("id") == "p" && sent.at(0).at("result") == Json::object() && sent.at(1).at("id") == "q",
+            "the ping replies are wrong");
     {
         const std::lock_guard lock(mutex);
         release = true;
         changed.notify_all();
     }
-    wait_for([&] { return sent.size() == 2; }, "the third call was not answered");
+    wait_for([&] { return sent.size() == 3; }, "the third call was not answered");
     feed.close();
     server.join();
-    require(sent.size() == 2 && sent.at(1).at("id") == 3 &&
-                sent.at(1).at("result").at("structuredContent").at("done") == true && ran == 2,
+    require(sent.size() == 3 && sent.at(2).at("id") == 3 &&
+                sent.at(2).at("result").at("structuredContent").at("done") == true && ran == 2,
             "cancelled calls were answered or run: " + Json(sent).dump());
 }
 } // namespace

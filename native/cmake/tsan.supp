@@ -1,0 +1,12 @@
+# ThreadSanitizer suppressions for the test suite (see the tsan test preset).
+#
+# The third-party WebSocket client reports a lock-order cycle between its
+# write lock, its ready-state lock and the mutex of whoever handles its
+# events: it connects holding the write lock and takes the state lock, it
+# calls the handler under the state lock when a connection closes, and a
+# handler that subscribes from the "open" event takes the write lock while
+# holding its own mutex. For any one socket all three happen on that socket's
+# own thread, and no other thread takes two of these locks at once, so the
+# cycle cannot close. The streams a long-lived process keeps no longer go
+# through this client at all (native/src/uring_ws.hpp).
+deadlock:ix::WebSocket::sendMessage

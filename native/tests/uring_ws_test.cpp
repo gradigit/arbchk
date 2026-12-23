@@ -247,6 +247,7 @@ struct RawServer {
                 failure = error.what();
             }
             ::close(peer);
+            done = true;
         });
     }
     ~RawServer() {
@@ -258,6 +259,14 @@ struct RawServer {
         return "ws://127.0.0.1:" + std::to_string(port) + "/";
     }
     std::string failure;
+    std::atomic<bool> done{false};
+    // Waits until the server has finished with its client; what it recorded may then be read.
+    void finished() const {
+        for (int attempt = 0; attempt < 4000 && !done; ++attempt)
+            std::this_thread::sleep_for(5ms);
+        require(done, "the raw test server did not finish");
+        require(failure.empty(), failure);
+    }
 
     static std::string request(int peer) {
         std::string text;
@@ -315,6 +324,7 @@ void survives_servers_that_misbehave() {
         require(failed.kind == Kind::failed && failed.reason == "upgrade" && failed.http_status == 429 &&
                     failed.headers.at("retry-after") == "7" && failed.headers.contains("date"),
                 "a refused upgrade lost its status or headers");
+        server.finished();
         require(asked.starts_with("GET / HTTP/1.1\r\n") &&
                     asked.find("\r\nUpgrade: websocket\r\n") != std::string::npos &&
                     asked.find("\r\nSec-WebSocket-Version: 13\r\n") != std::string::npos &&
@@ -337,6 +347,7 @@ void survives_servers_that_misbehave() {
                 "a redirect was not reported as a refusal");
         std::this_thread::sleep_for(100ms);
         require(seen.count() == 1, "a redirect was followed");
+        server.finished();
         require(asked.find("Origin:") == std::string::npos, "Origin was sent although it was to be left out");
     }
     {
@@ -414,12 +425,10 @@ void survives_servers_that_misbehave() {
         const auto failed = seen.at(2, "masked frame");
         require(failed.kind == Kind::failed && failed.reason == "protocol",
                 "a masked server frame was accepted");
-        for (int attempt = 0; attempt < 400 && farewell.empty(); ++attempt)
-            std::this_thread::sleep_for(5ms);
+        server.finished();
         require(pong == std::string("\x8a") + "abc", "a ping was not answered with its payload");
         require(farewell.size() == 2 && static_cast<unsigned char>(farewell[0]) == 0x88,
                 "a protocol error was not followed by a close frame");
-        require(server.failure.empty(), server.failure);
     }
 }
 

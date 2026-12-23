@@ -72,3 +72,24 @@ jobs:
         run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Run deterministic suites under sanitizers
         run: toolchain/run --offline --io-uring ctest --preset asan
+  thread-sanitizer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+      CTEST_PARALLEL_LEVEL: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the pinned toolchain image
+        run: toolchain/run true
+      - name: Configure with ThreadSanitizer
+        run: toolchain/run cmake --preset tsan
+      - name: Compile
+        run: toolchain/run cmake --build --preset tsan
+      - name: Lower ASLR entropy for ThreadSanitizer
+        # Keep this job on ephemeral runners: the sysctl would persist on self-hosted machines.
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Run deterministic suites under ThreadSanitizer
+        run: toolchain/run --offline --io-uring ctest --preset tsan
