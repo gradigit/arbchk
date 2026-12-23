@@ -6,30 +6,15 @@ A positive spread can disappear after depth, taker fees or quote conversion. A p
 
 ## Build and try it offline
 
-From the checkout root on macOS, install Xcode or its command line tools and Homebrew. Run in fish.
-
-```fish
-brew install cmake gmp openssl
-if test -d /Applications/Xcode.app/Contents/Developer
-    set -lx DEVELOPER_DIR /Applications/Xcode.app/Contents/Developer
-    set -lx SDKROOT (xcrun --sdk macosx --show-sdk-path)
-    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_SYSROOT="$SDKROOT"
-else
-    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-end
-cmake --build build --parallel 4
-ctest --test-dir build --output-on-failure
-```
-
-On Ubuntu 24.04 install the compiler, Python test runner and development libraries first.
+The tool is built as C++26 with compile-time reflection enabled, which only GCC 16 ships today. The build therefore runs inside a pinned container (`toolchain/Dockerfile`: GCC 16.2, CMake 4.5, Ninja and mold, each fixed by digest or SHA-256). You need Docker and nothing else. `toolchain/run` builds the image on first use and runs any command in it as your own user, with the checkout mounted in place.
 
 ```sh
-sudo apt-get update
-sudo apt-get install -y build-essential cmake python3 patch libcurl4-openssl-dev libgmp-dev libssl-dev openssl zlib1g-dev
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel 4
-ctest --test-dir build --output-on-failure
+toolchain/run cmake --preset release
+toolchain/run cmake --build --preset release
+toolchain/run --offline ctest --preset release
 ```
+
+`--offline` removes the network from the container, which is how the test suite is meant to run. The `debug`, `asan` and `tsan` presets build into `build/<preset>` the same way. The binary links against the container's libraries, so run it through the wrapper too: `toolchain/run build/release/arb-check --version`. The command examples below write `./build/arb-check` for brevity.
 
 CMake downloads pinned dependencies at configuration time. The tests use local fixtures and loopback connections. Inspect the inventory or replay a synthetic order book without connecting to an exchange.
 

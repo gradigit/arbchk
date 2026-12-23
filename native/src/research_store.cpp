@@ -464,7 +464,7 @@ Json coinone_transfer_preview(const Json &mixed) {
             const auto &reasons = field(*transfer, "reasons");
             if (reasons.is_array() && !reasons.empty()) {
                 auto preview = Json::array();
-                const auto fee_gap = std::ranges::find(reasons, "withdrawal_fee_requires_private_evidence");
+                const auto fee_gap = std::ranges::find(reasons, Json("withdrawal_fee_requires_private_evidence"));
                 if (fee_gap != reasons.end())
                     preview.push_back(*fee_gap);
                 for (auto reason = reasons.begin(); reason != reasons.end() && preview.size() < 3; ++reason)

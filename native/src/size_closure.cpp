@@ -226,7 +226,9 @@ void describe_candidates(PublicLeg &leg, TransferAmount basis) {
         const auto source = value(candidate, "withdrawal_asset_identity");
         const auto destination = value(candidate, "deposit_asset_identity");
         const auto &reasons = candidate.at("reasons");
-        const bool pending_conflict = std::ranges::find(reasons, "asset_and_chain_direction_conflict") != reasons.end();
+        const bool pending_conflict = std::ranges::any_of(reasons, [](const Json &reason) {
+            return reason == "asset_and_chain_direction_conflict";
+        });
         direction_confirmed |= candidate.at("withdrawal_enabled") == true && candidate.at("deposit_enabled") == true &&
                                !pending_conflict && !asset_direction_conflict;
         identity_confirmed |= !source.empty() && source == destination;

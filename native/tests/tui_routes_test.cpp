@@ -370,7 +370,7 @@ void verify_capacity(ScanOptions scan) {
     mixed_coverage.erase("fx_books");
     view.apply(event);
     screen = view.render(80, 18, 100074, false);
-    require(std::ranges::find(screen, "Usable books  Korea 2/3") != screen.end(),
+    require(std::ranges::find(screen, std::string("Usable books  Korea 2/3")) != screen.end(),
             "decision fold printed partial or invented book counts");
 
     auto &rebalance = report["mixed_capacity"]["rebalance_candidate"];

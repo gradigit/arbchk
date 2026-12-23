@@ -1,6 +1,13 @@
-cmake_minimum_required(VERSION 3.24)
+cmake_minimum_required(VERSION 3.29)
 project(arbitrage_checker VERSION 1.10.2 LANGUAGES C CXX)
-set(CMAKE_CXX_STANDARD 20)
+# C++26 with reflection (P2996). GCC 16 is the only compiler that ships it, so
+# it is the only supported compiler; build through toolchain/run.
+if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16)
+  message(FATAL_ERROR "arb-check needs GCC 16 or newer for C++26 reflection "
+                      "(found ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}). "
+                      "Build inside the pinned container: toolchain/run cmake --preset release")
+endif()
+set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 include(FetchContent)
@@ -29,7 +36,8 @@ if(NOT nlohmann_json_FOUND)
   set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
   set(JSON_Install OFF CACHE BOOL "" FORCE)
   FetchContent_Declare(nlohmann_json URL https://codeload.github.com/nlohmann/json/tar.gz/refs/tags/v3.12.0
-    URL_HASH SHA256=4b92eb0c06d10683f7447ce9406cb97cd4b453be18d7279320f7b2f025c10187)
+    URL_HASH SHA256=4b92eb0c06d10683f7447ce9406cb97cd4b453be18d7279320f7b2f025c10187
+    SYSTEM) # third-party headers are not held to first-party warning levels
   FetchContent_MakeAvailable(nlohmann_json)
 endif()
 set(USE_TLS ON CACHE BOOL "" FORCE)
@@ -43,18 +51,16 @@ function(arb_warnings target)
   # Aggregate initialization with default member initializers is intentional
   # throughout the tree.
   target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
+  target_compile_options(${target} PRIVATE -freflection)
   if(ARB_WARNINGS_AS_ERRORS)
     target_compile_options(${target} PRIVATE -Werror)
   endif()
 endfunction()
 function(arb_test_warnings target)
   arb_warnings(${target})
-  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 13
-     AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
-    # GCC 13's heuristic flags a reference into a local container whenever
-    # another argument is a temporary string. The test helpers use that pattern.
-    target_compile_options(${target} PRIVATE -Wno-dangling-reference)
-  endif()
+  # GCC's heuristic flags a reference into a local container whenever another
+  # argument is a temporary string. The test helpers use that pattern.
+  target_compile_options(${target} PRIVATE -Wno-dangling-reference)
 endfunction()
 include(native/cmake/ixwebsocket.cmake)
 set(ARB_MODULES transport pricing conversion western asian korean global_a global_b global_c extra_a extra_b extra_c

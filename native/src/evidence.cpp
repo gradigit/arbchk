@@ -21,6 +21,7 @@
 #include <deque>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fcntl.h>
 #include <limits>
 #include <map>
@@ -1809,9 +1810,9 @@ Json statistics(Source &source, const std::filesystem::path &path,
         const auto value = std::sqrt(track.sum_squared.get_d()) * 10000;
         volatility[name] = {
             {"updates", track.updates},
-            {"mid_volatility_bps", std::to_string(value)},
+            {"mid_volatility_bps", std::format("{:.6f}", value)},
             {"return_persistence",
-             track.signs ? Json(std::to_string(static_cast<double>(track.same_sign) / track.signs))
+             track.signs ? Json(std::format("{:.6f}", static_cast<double>(track.same_sign) / track.signs))
                          : Json(nullptr)}};
     }
     Json venue_trades = Json::object();
@@ -1993,7 +1994,7 @@ Json replay(const Options &o, Source &source, const std::filesystem::path &path)
                                 {"fee_bps", o.fee_bps.empty() ? Json(nullptr) : Json(o.fee_bps)},
                                 {"venue_fees", o.venue_fees}, {"max_age_ms", o.max_age_ms},
                                 {"max_skew_ms", o.max_skew_ms}}},
-                   {"books_read", books}, {"markets", latest.size()},
+                   {"books_read", books}, {"malformed_records", malformed}, {"markets", latest.size()},
                    {"pricing", price_spreads(inputs, pricing)}};
     if (o.route) {
         string asset = o.asset;
@@ -2129,7 +2130,7 @@ Json describe_detail(Json result, const Json &value, const Options &o) {
         return result;
     if (value.is_array())
         return array_detail(std::move(result), o, value.size(), [&](auto i) -> std::optional<Json> {
-            return value.at(i);
+            return std::optional<Json>(std::in_place, value.at(i));
         });
     if (o.start)
         throw std::invalid_argument("--start requires an array pointer");

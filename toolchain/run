@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Run a command inside the pinned GCC 16 toolchain container with the checkout
+# mounted at its own path, as the invoking user.
+#
+#   toolchain/run cmake --preset release
+#   toolchain/run cmake --build --preset release
+#   toolchain/run --offline ctest --preset release
+#
+# --offline removes the network (loopback only), which is how the test suite
+# is meant to run. Configure needs the network once to fetch pinned sources.
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+image=${ARBCHK_TOOLCHAIN_IMAGE:-arbchk-toolchain:gcc16}
+network=()
+if [[ ${1:-} == --offline ]]; then
+    network=(--network none)
+    shift
+fi
+if [[ $# -eq 0 ]]; then
+    echo "usage: toolchain/run [--offline] COMMAND [ARG...]" >&2
+    exit 2
+fi
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+    docker build --quiet --tag "$image" "$root/toolchain" >&2
+fi
+cache=${ARBCHK_CCACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/arbchk-ccache}
+mkdir -p "$cache"
+tty=()
+[[ -t 0 && -t 1 ]] && tty=(--interactive --tty)
+# SYS_PTRACE lets LeakSanitizer stop the process it is checking.
+exec docker run --rm --init --cap-add SYS_PTRACE "${tty[@]}" "${network[@]}" \
+    --user "$(id -u):$(id -g)" \
+    --volume "$root:$root" --workdir "$root" \
+    --volume "$cache:/ccache" \
+    --env ARBCHK_MARKET_DATA --env CTEST_PARALLEL_LEVEL --env CMAKE_BUILD_PARALLEL_LEVEL \
+    "$image" "$@"

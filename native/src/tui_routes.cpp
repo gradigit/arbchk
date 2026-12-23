@@ -750,7 +750,7 @@ std::vector<string> capacity_desk(const Json &decision, const Json &mixed, const
     if (has_fill && target_routes.is_array()) {
         for (const auto &route : target_routes) {
             auto path = route_key(route);
-            if (std::ranges::find(path, "-") == path.end() && std::ranges::find(paths, path) == paths.end())
+            if (std::ranges::find(path, string("-")) == path.end() && std::ranges::find(paths, path) == paths.end())
                 paths.push_back(std::move(path));
         }
     }
