@@ -423,8 +423,11 @@ void historical_edges(const Fixture &f) {
     string narrow;
     for (const auto &line : resized.render(80, 23, stamp + 2, false))
         narrow += line + "\n";
-    shows(narrow, "~+1.23 USD");
-    shows(narrow, "~-0.14 USD");
+    // Worked out from the books, the size and the fees, so rounded; the detail view keeps the digits.
+    shows(narrow, "gross +1.23 USD");
+    shows(narrow, "net -0.14 USD");
+    resized.toggle_detail();
+    shows(screen(resized, stamp + 2), "1.234567890123456789");
     row["state"] = "closed";
     row["as_of_ms"] = stamp + 3;
     row.erase("gross_quote");
@@ -432,6 +435,61 @@ void historical_edges(const Fixture &f) {
     v.apply(row);
     for (const string token : {"CLOSED", "2ms", "0.0301", "unknown"})
         shows(screen(v), token);
+    // The first screen gives a route one line: when it closed, how long it was open, and how
+    // many of the closes still kept are its own. The detail view keeps a line for each.
+    {
+        auto w = f.view();
+        const auto board = [&](Millis at) {
+            string all;
+            for (const auto &line : w.render(120, 30, at, false))
+                all += line + "\n";
+            return all;
+        };
+        const auto interval = [&](Millis opened, Millis closed) {
+            auto event = large;
+            event["opened_ms"] = event["as_of_ms"] = opened;
+            w.apply(event);
+            if (closed) {
+                event["state"] = "closed";
+                event["as_of_ms"] = closed;
+                w.apply(event);
+            }
+        };
+        interval(stamp + 1, stamp + 3);
+        const auto once = row_with(board(stamp + 5003), "CLOSED");
+        for (const string token : {"kraken > coinbase", "5s ago", "lasted 2 ms", "gross +1.23 USD", "net -0.14 USD"})
+            shows(once, token);
+        shows(once, "1x", false);
+        interval(stamp + 6000, stamp + 7500);
+        interval(stamp + 12000, stamp + 13500);
+        const auto thrice = board(stamp + 13600);
+        if (occurrences(thrice, "CLOSED") != 1)
+            throw std::runtime_error("a route that closed three times took more than one line\n" + thrice);
+        for (const string token : {"0s ago", "lasted 1.5s", "3x"})
+            shows(row_with(thrice, "CLOSED"), token);
+        if (occurrences(screen(w, stamp + 13600), "CLOSED") != 3)
+            throw std::runtime_error("the detail view lost a closed interval");
+        // Less than half a cent keeps its sign and is written without an exponent.
+        {
+            auto tiny = large;
+            tiny["buy_venue"] = "coinbase";
+            tiny["sell_venue"] = "kraken";
+            tiny["buy_market"] = "BTC-USD";
+            tiny["sell_market"] = "BTC/USD";
+            tiny["gross_quote"] = "0.002192";
+            tiny["fee_adjusted_quote"] = "-824.3";
+            tiny["opened_ms"] = tiny["as_of_ms"] = stamp + 13000;
+            w.apply(tiny);
+            const auto small = row_with(board(stamp + 13600), "coinbase > kraken");
+            shows(small, "gross +0.00 USD");
+            shows(small, "net -824.30 USD");
+        }
+        // While the route is open again, its earlier closes are not listed beside it.
+        interval(stamp + 20000, 0);
+        const auto reopened = board(stamp + 24200);
+        shows(reopened, "CLOSED", false);
+        shows(row_with(reopened, "kraken > coinbase"), "for 4.2s");
+    }
     v.apply(book());
     v.apply({{"event", "local_gap"},
              {"scope", "output"},

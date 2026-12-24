@@ -352,7 +352,25 @@ std::vector<string> TuiView::render(int width, int height, Millis now, bool colo
     const int nvenues = static_cast<int>(rows_.size());
     const int body = height - 3;
     const int cross_rows = std::min<int>(crosses.size(), height >= 30 ? 3 : height >= 24 ? 2 : 1);
-    const int edges = static_cast<int>(active_.size() + history_.size());
+    // The intervals the engine priced at the chosen size: those open now, then each other
+    // route's latest close, with how many of the closes still kept are that route's. One that
+    // opens and closes ten times a minute is one line here and ten in the detail view.
+    struct Interval {
+        const Edge *edge;
+        int closes; // none for an interval that is open
+    };
+    std::vector<Interval> intervals;
+    for (const auto &e : active_)
+        intervals.push_back({&e, 0});
+    for (const auto &e : history_) {
+        const auto seen =
+            std::ranges::find_if(intervals, [&](const Interval &i) { return i.edge->route == e.route; });
+        if (seen == intervals.end())
+            intervals.push_back({&e, 1});
+        else if (seen->closes)
+            ++seen->closes;
+    }
+    const int edges = static_cast<int>(intervals.size());
     const int edge_rows = std::clamp(edges, 1, height >= 34 ? 6 : height >= 26 ? 4 : 2);
     const int opportunity_rows = cross_rows + edge_rows;
     const int detail_least = split ? 4 : 6;
@@ -677,41 +695,112 @@ std::vector<string> TuiView::render(int width, int height, Millis now, bool colo
         for (int i = 0; i < cross_rows; ++i, ++y)
             flow(board[y], text_x, text_end, forms(*crosses[static_cast<size_t>(i)])[form]);
     }
-    const int edges_end = detail_y;
-    auto show_edge = [&](const Edge &e) {
-        if (y >= edges_end)
-            return;
-        const auto status = interval_state(e, now);
-        board[y].put(text_x, 11, status, status == "OPEN" ? Ink::accent : q);
-        // From the right: the two amounts, each with room for a rounded figure at the least.
-        const int amount_cells = std::clamp((text_end - text_x) / 5, 14, 22);
-        const int net_x = text_end - amount_cells - 4, gross_x = net_x - 2 - amount_cells - 6;
-        const auto money = [&](const string &amount, int cells) {
-            if (amount.empty() || amount == "unknown")
-                return string("unknown");
-            auto exact = amount + " " + e.route.quote;
-            if (exact.size() <= static_cast<size_t>(cells))
-                return exact;
-            const auto rounded = compact_amount(amount, 2);
-            return rounded == "-" ? string("unknown") : "~" + rounded + " " + e.route.quote;
-        };
-        board[y].put(text_x + 12, gross_x - 2 - (text_x + 12), e.route.buy + " > " + e.route.sell);
-        board[y].put(gross_x, 6, "gross", q);
-        board[y].put(gross_x + 6, amount_cells, money(e.gross, amount_cells), Ink::text, true);
-        const bool unknown = e.net.empty() || e.net == "unknown";
-        board[y].put(net_x, 4, "net", q);
-        board[y].put(net_x + 4, amount_cells, money(e.net, amount_cells),
-                     unknown                  ? Ink::gold
-                     : e.net.starts_with("-") ? Ink::rose
-                                              : Ink::text,
-                     true);
-        ++y;
+    // The intervals: what, when and for how long on the left, and the two amounts on the right.
+    // The amounts are worked out from the books, the size and the fees, so they are rounded; the
+    // detail view and the JSON carry every digit.
+    const auto duration = [](Millis ms) -> string {
+        if (ms < 1000)
+            return std::to_string(ms) + " ms";
+        if (ms < 60000)
+            return std::format("{}.{}s", ms / 1000, ms % 1000 / 100);
+        if (ms < 3600000)
+            return std::format("{}m{:02}s", ms / 60000, ms % 60000 / 1000);
+        return std::format("{}h{:02}m", ms / 3600000, ms % 3600000 / 60000);
     };
-    for (size_t i = 0; y < edges_end && i < std::max(active_.size(), history_.size()); ++i) {
-        if (i < active_.size())
-            show_edge(active_[i]);
-        if (i < history_.size())
-            show_edge(history_[i]);
+    const auto money = [](const Edge &e, const string &amount) -> string {
+        auto rounded = amount.empty() ? string("-") : compact_amount(amount, 2);
+        if (rounded == "-")
+            return "unknown";
+        // Less than half a cent is written as no cents, with the sign it had: the screen is no
+        // place for an exponent.
+        if (rounded.find("e-") != string::npos)
+            rounded = rounded.substr(0, 1) + "0.00";
+        if (rounded.find('e') == string::npos) {
+            // Cents are written in full, so that a column of amounts lines up at the point.
+            if (const auto dot = rounded.find('.'); dot != string::npos && rounded.size() - dot == 2)
+                rounded += '0';
+            const size_t sign = rounded[0] == '+' || rounded[0] == '-';
+            rounded = rounded.substr(0, sign) + grouped(rounded.substr(sign));
+        }
+        return rounded + " " + e.route.quote;
+    };
+    struct Shown {
+        const Edge *edge;
+        string status, route, when, lasted, count, gross, net;
+    };
+    std::vector<Shown> shown;
+    for (int i = 0; i < edge_rows && i < edges; ++i) {
+        const auto &[e, closes] = intervals[static_cast<size_t>(i)];
+        Shown row{e,
+                  interval_state(*e, now),
+                  e->route.buy + " > " + e->route.sell,
+                  {},
+                  {},
+                  {},
+                  money(*e, e->gross),
+                  money(*e, e->net)};
+        if (closes) {
+            if (const auto age = elapsed(now, e->time); age != "-" && age != "clock")
+                row.when = age + " ago";
+            if (e->opened > 0 && e->time >= e->opened)
+                row.lasted = "lasted " + duration(e->time - e->opened);
+            if (closes > 1)
+                row.count = std::to_string(closes) + "x";
+        } else if (e->opened > 0 && now >= e->opened) {
+            row.when = "for " + duration(now - e->opened);
+        }
+        shown.push_back(std::move(row));
+    }
+    const auto widest = [&](string Shown::*field) {
+        int cells = 0;
+        for (const auto &row : shown)
+            cells = std::max(cells, tui_cells(row.*field));
+        return cells;
+    };
+    const int gross_w = widest(&Shown::gross), net_w = widest(&Shown::net);
+    const int net_x = text_end - net_w, gross_x = net_x - 4 - 3 - gross_w;
+    // A narrow screen gives the state only the room it takes at the moment.
+    const int status_w = width >= 100 ? 10 : widest(&Shown::status);
+    const int route_x = text_x + status_w + 2, times_end = gross_x - 6 - 2;
+    const int route_w = std::min(widest(&Shown::route), std::max(times_end - route_x, 0));
+    // What is said about the time gives way before the route's name does: the count first, then
+    // how long the interval lasted, then when it was.
+    int when_w = widest(&Shown::when), lasted_w = widest(&Shown::lasted), count_w = widest(&Shown::count);
+    const auto times = [&] {
+        return (when_w ? 3 + when_w : 0) + (lasted_w ? 3 + lasted_w : 0) + (count_w ? 3 + count_w : 0);
+    };
+    for (int *part : {&count_w, &lasted_w, &when_w})
+        if (route_x + route_w + times() > times_end)
+            *part = 0;
+    for (const auto &row : shown) {
+        if (y >= detail_y)
+            break;
+        auto &line = board[y++];
+        line.put(text_x, status_w, row.status, row.status == "OPEN" ? Ink::accent : q);
+        line.put_name(route_x, route_w, row.route, Ink::text, unicode);
+        int x = route_x + route_w;
+        if (when_w) {
+            line.put(x + 3, when_w, row.when, q);
+            x += 3 + when_w;
+        }
+        if (lasted_w) {
+            line.put(x + 3, lasted_w, row.lasted, q);
+            x += 3 + lasted_w;
+        }
+        if (count_w)
+            line.put(x + 3, count_w, row.count, q, false, true);
+        if (gross_x - 6 >= route_x + route_w + 1) {
+            line.put(gross_x - 6, 5, "gross", q);
+            line.put(gross_x, gross_w, row.gross, Ink::text, false, true);
+        }
+        const bool unknown = row.net == "unknown";
+        line.put(net_x - 4, 3, "net", q);
+        line.put(net_x, net_w, row.net,
+                 unknown                    ? Ink::gold
+                 : row.net.starts_with('-') ? Ink::rose
+                 : row.net.starts_with('+') ? Ink::mint
+                                            : Ink::text,
+                 false, true);
     }
     if (no_edges)
         board[y].put(text_x, text_end - text_x, awaiting ? "Awaiting comparison evidence" : empty_edges_, q);

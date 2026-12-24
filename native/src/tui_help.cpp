@@ -37,7 +37,9 @@ constexpr Entry markets[] = {
      "far the market is from crossing before anything qualifies."},
     {term, "OPEN  CLOSED",
      "An opportunity priced at your size through both books: gross before fees, net after the fees assumed "
-     "for each venue. UNVERIFIED means a book it needs has since gone stale."},
+     "for each venue, both rounded. A route has one line: how long it has been open, or when it last closed, "
+     "how long that lasted and, as 3x, how many of the recent closes were its own. UNVERIFIED means a book "
+     "it needs has since gone stale. v lists every interval with its exact amounts."},
     {term, "Book",
      "LIVE: usable now. STALE: older than the age limit. WAIT: no snapshot yet. GAP: messages were lost and "
      "the book is being rebuilt. RESTRICTED: the venue's listing limits orders that take liquidity. SIZE "

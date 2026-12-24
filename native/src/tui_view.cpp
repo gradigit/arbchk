@@ -715,8 +715,10 @@ std::vector<string> TuiView::lines(int columns, int height, Millis as_of, bool u
         const auto ms = e.opened > 0 && e.time >= e.opened ? std::to_string(e.time - e.opened) + "ms " : "";
         const string line =
             " " + utc(e.time) + " " + edge_state(e) + " " + ms + e.route.buy + ">" + e.route.sell;
+        // The amounts as the engine worked them out, with every digit where the screen has room.
+        const auto room = std::min<size_t>(28, (width - 22) / 2);
         const string values =
-            "gross " + number(e.gross, 17) + "  net " + number(e.net, 17) + " " + e.route.quote;
+            "gross " + number(e.gross, room) + "  net " + number(e.net, room) + " " + e.route.quote;
         if (line.size() + 2 + values.size() <= width) {
             add(line + "  " + values);
         } else if (screen.size() + 2 < rows) {
