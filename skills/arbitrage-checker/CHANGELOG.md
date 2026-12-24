@@ -26,6 +26,8 @@
 - `fee_provenance` and `venue_fee_bps` in `scan`, `routes`, `premium`, `quotes`, `live` and `observe` output list the venues the command asked, no longer every adapter that has a default fee (about 6 kB less per result).
 - A value that is not a decimal is reported with its option: `--size expects a decimal number, got abc`. An evidence subcommand reports `unexpected option: --name`, with the colon the other commands use.
 - The MCP `schema` tool lists the schema names when called without one, as its description says. It printed the `venues` schema.
+- The first screen of `tui` compares the venues. Each venue's bid and ask is followed by its distance in bps from the best bid and the best ask among the venues that quote in the same currency (`best` marks those, `only` a venue with no peer), a `Top of book` line per currency gives the gap between the two best before fees and size, and the priced opportunities sit above the focused venue's book and trades. Wider screens add each venue's own spread and a band that places every bid-to-ask interval on one scale. Venues of one quote currency are listed together. The four tiles for the focused venue are gone; its spread and last trade moved to the headings of its book and tape.
+- Prices on that screen are grouped in threes where the column has room. A price that does not fit as the venue spelled it is shown without the zeros that end its fraction before it is shown as `[wide]`.
 
 ## [1.10.2] - 2026-12-07
 

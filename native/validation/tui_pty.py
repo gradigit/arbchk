@@ -280,6 +280,11 @@ def now_ms():
     return time.time_ns() // 1_000_000
 
 
+def plain(screen):
+    """The screen with digit grouping removed: the overview groups prices in threes where they fit."""
+    return re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", screen)
+
+
 def start(t, *, dense=False):
     feeds = [{"venue": v, "product": p, "channel": c, "base": "BTC", "quote": "USD"}
              for v, p in (("kraken", "BTC/USD"), ("coinbase", "BTC-USD")) for c in ("book", "trade")]
@@ -318,12 +323,18 @@ def exercise(binary):
         book(t, 77881)
         book(t, 77883, venue="coinbase")
         trades(t, "77882.55")
-        t.until(lambda s: all(x in s for x in ("77881", "77883", "77882.55")), "live prices and print")
-        t.until(lambda s: all(x in s for x in ("Best bid / USD", "77,881", "21,119", "OPPORTUNITIES", "BUY")),
+        t.until(lambda s: all(x in s for x in ("77,881", "77,883", "77,882.55")), "live prices and print")
+        t.until(lambda s: all(x in s for x in ("ORDER BOOK  kraken BTC/USD", "spread 21,119 USD", "Bid USD",
+                                               "last 77,882.55", "OPPORTUNITIES", "BUY")),
                 "focused quotes, exact inside spread and individual print")
+        # Coinbase bids 77883 against Kraken's 77881, which is 0.26 bps more; both ask the same.
+        t.until(lambda s: re.search(r"(?m)^\s*>\s*kraken\s+BTC/USD\s+77,881\s+-0\.26\s+99,000\s+best\b", s)
+                and re.search(r"(?m)^\s*coinbase\s+BTC-USD\s+77,883\s+best\s+99,000\s+best\b", s)
+                and re.search(r"Top of book\s+USD\s+buy \S+\s+99,000\s+>\s+sell coinbase\s+77,883\s+-2133 bps", s),
+                "each venue measured against the best bid and ask, and the gap between the two best")
         panels = lambda s: next(row for row in s.splitlines() if "ORDER BOOK" in row)
         assert "TRADE TAPE" in panels(t.screen)
-        assert re.search(r"(?m)^\s*77881\s+1\.25\s+[#█▐▌:]+[│|][#█▐▌:]+\s+2\.75\s+99000\b",
+        assert re.search(r"(?m)^\s*77,881\s+1\.25\s+[#█▐▌:]+[│|][#█▐▌:]+\s+2\.75\s+99,000\b",
                          t.screen), "both depth bars and their native prices and sizes must share the ladder"
         if os.environ.get("NO_COLOR"):
             assert not any(map(t.output.count, PALETTE_MARKERS)), "NO_COLOR emitted palette changes"
@@ -422,7 +433,7 @@ def exercise(binary):
     with Terminal(binary) as t:
         start(t)
         book(t, 76767)
-        t.until(lambda s: "76767" in s, "initial screen before suspend")
+        t.until(lambda s: "76767" in plain(s), "initial screen before suspend")
         t.child.send_signal(signal.SIGTSTP)
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline:
@@ -436,20 +447,20 @@ def exercise(binary):
         t.check_mode()
         t.child.send_signal(signal.SIGCONT)
         book(t, 76769)
-        t.until(lambda s: "76769" in s and t.output.count(b"\x1b[?1049h") == 2, "screen repaint on resume")
+        t.until(lambda s: "76769" in plain(s) and t.output.count(b"\x1b[?1049h") == 2, "screen repaint on resume")
         t.keys(b"q")
         t.finish(0)
     for sig in (signal.SIGINT, signal.SIGTERM):
         with Terminal(binary) as t:
             start(t)
             book(t, 78881)
-            t.until(lambda s: "78881" in s, "screen before signal")
+            t.until(lambda s: "78881" in plain(s), "screen before signal")
             t.child.send_signal(sig)
             t.finish(128 + sig)
     with Terminal(binary, fps=120) as t:
         start(t)
         book(t, 78882)
-        t.until(lambda s: "78882" in s, "screen before stalled reader")
+        t.until(lambda s: "78882" in plain(s), "screen before stalled reader")
         t.fill_output()
         for i in range(10):
             book(t, 80000 + i)
@@ -460,7 +471,7 @@ def exercise(binary):
     with Terminal(binary) as t:
         start(t)
         book(t, 76800)
-        t.until(lambda s: "76800" in s, "screen before finite completion")
+        t.until(lambda s: "76800" in plain(s), "screen before finite completion")
         feeds = [{"venue": "kraken", "channel": "book", "product": "BTC/USD", "state": "unavailable",
                   "ready": False, "ever_ready": True, "epoch": 1, "gaps": 1, "worker_exit": 1}]
         t.send("summary", status="partial", reason="duration", feeds=feeds, book_events=1, trade_events=0,
@@ -525,7 +536,7 @@ def exercise_workspace(binary):
             t.until(lambda s: "w workspace" in s and "BTC/USD" in s, "workspace controls and initial market")
             assert t.output.count(b"\x1b[?2004h") and "? chat" not in t.screen
             book(t, 77880)
-            t.until(lambda s: "77880" in s, "market before reconfiguration")
+            t.until(lambda s: "77880" in plain(s), "market before reconfiguration")
             t.keys(b"/xeth")
             t.until(lambda s: re.search(r"(?m)^\s*›\s+ETH\s+1 venue\b.*XETHZUSD", s),
                     "symbol by native product search")
@@ -549,7 +560,7 @@ def exercise_workspace(binary):
                     "invalid route target leaves the base size and draft open")
             t.keys(b"\x155007.8028\x13")
             t.until(lambda s: all(x in s for x in ("Workspace saved", "KRW-ETH", "ETH/USD", "0.25"))
-                    and "77880" not in s and "bitflyer" not in s,
+                    and "77880" not in plain(s) and "bitflyer" not in s,
                     "switch clears old depth and starts the chosen live markets")
             saved = json.loads(workspace_file.read_text())
             assert saved["asset"] == "ETH" and saved["size"] == "0.25" and saved["report_quote"] == "USD", saved
@@ -649,9 +660,9 @@ def exercise_workspace(binary):
             t.until(lambda s: "Target 5007.8028 USD / Korea-overseas" in s, "restored regional route capture scope")
             t.keys(b"r")
             book(t, 77881, asset="ETH")
-            t.until(lambda s: "77881" in s, "book before clearing the target")
+            t.until(lambda s: "77881" in plain(s), "book before clearing the target")
             t.keys(b"w\x1b[Z\x1b[Z\x1b[B\x15\x13")
-            t.until(lambda s: "Workspace saved" in s and "77881" in s and "WORKSPACE / Size" not in s,
+            t.until(lambda s: "Workspace saved" in s and "77881" in plain(s) and "WORKSPACE / Size" not in s,
                     "clearing only the target preserves the live market")
             assert "budget" not in json.loads(workspace_file.read_text())
             t.keys(b"rb")
@@ -681,7 +692,7 @@ def exercise_kitty_keys(binary):
             # 40 ms to learn that no sequence follows.
             sent = time.monotonic()
             t.keys(b"\x1b[27u")
-            t.until(lambda s: "WORKSPACE" not in s and "Spot markets" in s, "Escape as a CSI u sequence")
+            t.until(lambda s: "WORKSPACE" not in s and "VENUES" in s, "Escape as a CSI u sequence")
             assert time.monotonic() - sent < 2, "Escape took as long as a timeout"
             # Ctrl+Z no longer reaches the tty as a signal; the program suspends itself.
             t.keys(b"\x1b[122;5u")
@@ -699,7 +710,7 @@ def exercise_kitty_keys(binary):
                 pass
             assert t.output.count(b"\x1b[<u") == 1, "the keyboard mode was not popped before suspending"
             t.child.send_signal(signal.SIGCONT)
-            t.until(lambda s: t.output.count(b"\x1b[>1u") == 2 and "Spot markets" in s, "keyboard mode after resume")
+            t.until(lambda s: t.output.count(b"\x1b[>1u") == 2 and "VENUES" in s, "keyboard mode after resume")
             # Ctrl+C likewise: the same exit as the signal it used to raise.
             t.keys(b"\x1b[99;5u")
             t.finish(128 + signal.SIGINT)
@@ -914,13 +925,13 @@ def measure(binary, fps):
     with Terminal(binary, fps=fps) as t:
         start(t)
         book(t, base)
-        t.until(lambda s: str(base) in s, "benchmark initial state")
+        t.until(lambda s: str(base) in plain(s), "benchmark initial state")
         initial_bytes = t.output.byte_count
         def observe(line, arrived):
-            bid = re.match(r"^\s*>?\s*kraken\s+BTC/USD\s+(\d+)\s+99000\s+LIVE\b", line)
+            bid = re.match(r"^\s*>?\s*kraken\s+BTC/USD\s+([\d,]+)\s+\S+\s+99,000\b.*\bLIVE\b", line)
             if not bid:
                 return
-            revision = int(bid[1]) - base
+            revision = int(bid[1].replace(",", "")) - base
             if 1 <= revision <= total:
                 shown.setdefault(revision, arrived)
 
@@ -984,18 +995,24 @@ def live(binary, group):
     market = re.compile(r"^(?P<focus>>?)\s*(?P<venue>[a-z0-9]+)\s+(?P<product>\S+)\s+"
                         fr"(?P<bid>{decimal})\s+(?P<ask>{decimal})\s+"
                         r"(?:LIVE|RESTRICTED|SIZE LIMIT)\s+\S+\s+\S+$")
+    overview = re.compile(r"^>?\s*(?P<venue>[a-z0-9]+)\s+(?P<product>\S+)\s+(?P<bid>[0-9][0-9,.]*)\s+\S+\s+"
+                          r"(?P<ask>[0-9][0-9,.]*)\s+\S+.*\s(?:LIVE|RESTRICTED|SIZE LIMIT)\b")
     individual = re.compile(r"^\s*\d\d:\d\d:\d\d UTC\s+(?:buy|sell|-)\s+"
                              fr"{decimal}\s+@\s+(?P<price>{decimal})(?:\s+#(?P<id>\S+))?\s*$")
 
-    def live_rows(s):
-        matches = (market.fullmatch(row.strip()) for row in s.splitlines())
+    def live_rows(s, shape=market):
+        matches = (shape.match(row.strip()) if shape is overview else shape.fullmatch(row.strip())
+                   for row in s.splitlines())
         return {m["venue"]: m for m in matches if m and m["venue"] in quotes
                 and m["product"] == exact_products[m["venue"]]
-                and 0 < Decimal(m["bid"]) < Decimal(m["ask"])}
+                and 0 < Decimal(m["bid"].replace(",", "")) < Decimal(m["ask"].replace(",", ""))}
 
     with Terminal(binary, live_args=args) as t:
-        t.until(lambda s: "ORDER BOOK" in s and "TRADE TAPE" in s and live_rows(s).keys() == quotes.keys(),
+        t.until(lambda s: "ORDER BOOK" in s and "TRADE TAPE" in s
+                and live_rows(s, overview).keys() == quotes.keys(),
                 f"{group} overview with live market quotes", timeout=30)
+        # Venues that share a quote currency are measured against each other.
+        assert re.search(r"\bbest\b", t.screen) and "Top of book" in t.screen, t.screen
         t.keys(b"v")
         t.until(lambda s: "Recent trades" in s, "numerical detail view")
         t.until(lambda s: live_rows(s).keys() == quotes.keys(),

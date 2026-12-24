@@ -122,7 +122,7 @@ set(ARB_MODULES transport book_side pricing conversion western asian korean glob
 set(ARB_SOURCES ${ARB_MODULES})
 list(TRANSFORM ARB_SOURCES PREPEND "native/src/")
 list(TRANSFORM ARB_SOURCES APPEND ".cpp")
-add_library(arbcore STATIC ${ARB_SOURCES} native/src/tui.cpp native/src/tui_dashboard.cpp
+add_library(arbcore STATIC ${ARB_SOURCES} native/src/tui.cpp native/src/tui_canvas.cpp native/src/tui_dashboard.cpp
   native/src/tui_workspace.cpp native/src/tui_routes_capture.cpp native/src/spot_screen.cpp)
 arb_warnings(arbcore)
 target_compile_definitions(arbcore PUBLIC ARB_LOCAL_ONLY=1)

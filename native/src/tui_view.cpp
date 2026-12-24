@@ -329,6 +329,21 @@ void TuiView::apply(const Json &j) {
             }
             (channel == "book" ? row->book : row->tape).state = "starting";
         }
+        // Venues are measured against the others that quote in their currency, so those sit
+        // together: the currencies in the order their first venue was given, and the venues of
+        // each in the order they were given.
+        const string focused = rows_.empty() ? string{} : rows_[focus_].venue;
+        std::vector<string> order;
+        for (const auto &row : rows_)
+            if (std::find(order.begin(), order.end(), row.quote) == order.end())
+                order.push_back(row.quote);
+        std::stable_sort(rows_.begin(), rows_.end(), [&](const MarketRow &a, const MarketRow &b) {
+            return std::find(order.begin(), order.end(), a.quote) <
+                   std::find(order.begin(), order.end(), b.quote);
+        });
+        for (size_t i = 0; i < rows_.size(); ++i)
+            if (rows_[i].venue == focused)
+                focus_ = i;
         compares_books_ = book_quotes.size() < book_lanes;
         if (!compares_books_) {
             coverage_ = book_lanes > 1 ? "No books share a quote"

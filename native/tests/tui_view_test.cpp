@@ -86,6 +86,23 @@ void shows(const string &s, const string &value, bool present = true) {
         throw std::runtime_error("TUI " + string(present ? "missing " : "unexpected ") + value + "\n" + s);
 }
 
+size_t occurrences(const string &screen, const string &token) {
+    size_t n = 0;
+    for (size_t pos = screen.find(token); pos != string::npos; pos = screen.find(token, pos + token.size()))
+        ++n;
+    return n;
+}
+
+// The first row of a screen that holds the token.
+string row_with(const string &screen, const string &token) {
+    const auto at = screen.find(token);
+    if (at == string::npos)
+        throw std::runtime_error("TUI has no row with " + token + "\n" + screen);
+    const auto before = screen.rfind('\n', at);
+    const auto begin = before == string::npos ? 0 : before + 1;
+    return screen.substr(begin, screen.find('\n', at) - begin);
+}
+
 void freshness_and_gap(const Fixture &f) {
     auto v = f.view();
     const auto original = book();
@@ -164,9 +181,15 @@ void dashboard(const Fixture &f) {
                     throw std::runtime_error("Monochrome dashboard exceeded its terminal cells");
                 all += line + "\n";
             }
-            for (const string token : {"12,345.67890", "12,345.67901", "0.00011", "ORDER BOOK", "TRADE TAPE",
-                                       "0.00000007", "3.01020", "OPPORTUNITIES", "q quit"})
+            for (const string token :
+                 {"VENUES", "vs best", "12,345.67890", "12,345.67901", "spread 0.00011 USD",
+                  "ORDER BOOK  kraken BTC/USD", "Bid USD", "Size BTC", "TRADE TAPE", "0.00000007", "3.01020",
+                  "OPPORTUNITIES", "q quit"})
                 shows(all, token);
+            // One book in a quote currency has nothing to be compared with, and says so.
+            if (occurrences(row_with(all, "> kraken"), " only") != 2)
+                throw std::runtime_error("A lone book was measured against a best price\n" + all);
+            shows(all, "Top", false);
             if (all.find('#') == string::npos && all.find("█") == string::npos)
                 throw std::runtime_error("Dashboard is missing its order book size bar");
             const auto panel = all.find("ORDER BOOK");
@@ -192,9 +215,10 @@ void dashboard(const Fixture &f) {
     trade["time_ms"] = stamp - 172800000;
     v.apply(trade);
     const auto aged = flatten(stamp + 1501);
-    for (const string token : {"12,345.67895", "24h ago", "2d ago", "oldest", "newest"})
+    for (const string token : {"last 12,345.67895  24h ago", "2d ago", "oldest", "newest", "12,345.67903"})
         shows(aged, token);
-    shows(aged, "12,345.67903", false); // Out-of-order backfill belongs to the tape, not the latest trade.
+    // Out-of-order backfill belongs to the tape, not the latest trade.
+    shows(aged, "last 12,345.67903", false);
     v.apply({{"event", "gap"},
              {"venue", "kraken"},
              {"channel", "book"},
@@ -204,9 +228,107 @@ void dashboard(const Fixture &f) {
     const auto interrupted = flatten(stamp + 1510);
     shows(interrupted, "GAP");
     shows(interrupted, "bad?]52;data?");
-    shows(interrupted, "12345.67890", false);
-    v.focus(1);
-    shows(flatten(stamp + 1510), "Best bid / KRW");
+    shows(interrupted, "12,345.67890", false);
+    v.focus(2); // The venues of one quote currency sit together, so the KRW one is last.
+    for (const string token : {"> upbit", "ORDER BOOK  upbit KRW-BTC", "Bid KRW"})
+        shows(flatten(stamp + 1510), token);
+}
+
+Json book_of(const string &venue, const string &product, const string &quote, const string &bid,
+             const string &ask, Millis oldest = stamp) {
+    auto b = book();
+    b["venue"] = venue;
+    b["product"] = product;
+    b["quote"] = quote;
+    b["oldest_observation_ms"] = oldest;
+    b["bids"][0][0] = bid;
+    b["asks"][0][0] = ask;
+    return b;
+}
+
+// The venues are measured against each other: the best bid and ask among those quoting in one
+// currency, every other venue's distance from them, and the gap between the two best.
+void comparison(const Fixture &f) {
+    auto v = f.view();
+    v.apply(book());
+    v.apply(book_of("coinbase", "BTC-USD", "USD", "12350.00", "12351.00", stamp + 5));
+    v.apply(book_of("upbit", "KRW-BTC", "KRW", "150000000", "150010000"));
+    auto flatten = [&](int width, int height, Millis at) {
+        string all;
+        for (const auto &line : v.render(width, height, at, false))
+            all += line + "\n";
+        return all;
+    };
+    for (const int width : {76, 96, 132}) {
+        const auto all = flatten(width, 24, stamp + 10);
+        // kraken asks least and coinbase bids most: 12350.00 over 12345.67901 is 3.50 bps.
+        const auto kraken = row_with(all, "> kraken"), coinbase = row_with(all, " coinbase "),
+                   upbit = row_with(all, " upbit ");
+        // Given as kraken, upbit, coinbase: the two USD venues are brought together.
+        if (!(all.find("> kraken") < all.find(" coinbase ") && all.find(" coinbase ") < all.find(" upbit ")))
+            throw std::runtime_error("Venues of one quote currency were not listed together\n" + all);
+        for (const string token : {"12,345.67890", "-3.50", "12,345.67901", "best"})
+            shows(kraken, token);
+        for (const string token : {"12,350.00", "best", "12,351.00", "+4.31"})
+            shows(coinbase, token);
+        if (occurrences(kraken, "best") != 1 || occurrences(coinbase, "best") != 1 ||
+            occurrences(upbit, "only") != 2)
+            throw std::runtime_error("Venues were not measured against the best of their quote\n" + all);
+        for (const string token : {"150,000,000", "150,010,000"})
+            shows(upbit, token);
+        const auto top = row_with(all, "Top");
+        for (const string token :
+             {"USD", "kraken", "12,345.67901", ">", "coinbase", "12,350.00", "+3.50 bps"})
+            shows(top, token);
+        if (occurrences(all, "Top") != 1) // One KRW book is no comparison.
+            throw std::runtime_error("A lone book was given a top-of-book line\n" + all);
+        if ((all.find("Spread") != string::npos) != (width >= 96) ||
+            (all.find("cheaper") != string::npos) != (width >= 120))
+            throw std::runtime_error("The venue table kept or dropped a column at the wrong width\n" + all);
+        if (width >= 96)
+            shows(coinbase, " 0.81 "); // its own ask over its own bid
+    }
+    // A price too long for its column loses the zeros that end its fraction before it is given
+    // up as too wide: 15 characters grouped, in a column of 12.
+    {
+        auto padded = f.view();
+        padded.apply(book_of("kraken", "BTC/USD", "USD", "49196.83000000", "49196.84000000"));
+        padded.apply(book_of("coinbase", "BTC-USD", "USD", "49190.1", "49190.123456789"));
+        string all;
+        for (const auto &line : padded.render(76, 24, stamp + 10, false))
+            all += line + "\n";
+        for (const string token : {"49,196.83 ", "49,196.84 ", "49,190.1 "})
+            shows(row_with(all, "> kraken") + row_with(all, " coinbase "), token);
+        shows(row_with(all, " coinbase "), "[wide]");
+        shows(all, "49,196.83000000"); // The ladder has the room, and keeps the venue's spelling.
+    }
+    // A stale book leaves the comparison, and the one left is alone.
+    const auto later = flatten(132, 24, stamp + 1503);
+    shows(row_with(later, "> kraken"), "STALE");
+    shows(row_with(later, "> kraken"), "12,345", false);
+    if (occurrences(row_with(later, " coinbase "), "only") != 2)
+        throw std::runtime_error("A stale book stayed in the comparison\n" + later);
+    shows(later, "Top", false);
+
+    // A venue that only bids can still be the best place to sell.
+    auto one_sided = book_of("coinbase", "BTC-USD", "USD", "12350.00", "12351.00", stamp + 5);
+    one_sided["asks"] = Json::array();
+    v.apply(book());
+    v.apply(one_sided);
+    const auto sided = flatten(132, 24, stamp + 10);
+    shows(row_with(sided, "Top"), "+3.50 bps");
+    shows(row_with(sided, " coinbase "), "best");
+
+    // The pointer: a click on a venue row focuses it, and the wheel over the list stops at its ends.
+    if (v.click(10, 3) || !v.click(10, 4) || v.click(10, 4) || v.click(10, 0))
+        throw std::runtime_error("A click did not focus exactly the venue under it");
+    shows(flatten(132, 24, stamp + 10), "> coinbase");
+    v.scroll(10, 4, 5);
+    shows(flatten(132, 24, stamp + 10), "> upbit");
+    v.scroll(10, 4, -1);
+    shows(flatten(132, 24, stamp + 10), "> coinbase");
+    v.scroll(10, 4, -9);
+    shows(flatten(132, 24, stamp + 10), "> kraken");
 }
 
 void focus_and_size(const Fixture &f) {
@@ -225,13 +347,13 @@ void focus_and_size(const Fixture &f) {
              {"received_ms", stamp + 1010},
              {"state", "subscribed"}});
     const auto before = screen(v, stamp + 1010);
-    v.focus(1);
+    v.focus(2);
     const auto focused = screen(v, stamp + 1010);
     if (focused == before)
         throw std::runtime_error("TUI focus failed to change markets");
     for (const string token : {"97303123", "0.0102009", "KRW", "00:00:01"})
         shows(focused, token);
-    v.focus(2);
+    v.focus(1);
     if (screen(v, stamp + 1010) != before)
         throw std::runtime_error("TUI focus failed to wrap");
     shows(screen(v, stamp + 1010, 52, 8), "Resize");
@@ -243,7 +365,7 @@ void focus_and_size(const Fixture &f) {
              {"reason", "lost\x1b[2J\nread"},
              {"gaps", 1},
              {"epoch", 1}});
-    v.focus(1);
+    v.focus(2);
     (void)screen(v, stamp + 1020);
 }
 
@@ -422,8 +544,25 @@ void full_depth_and_tape_pages(const Fixture &f) {
     string narrow;
     for (const auto &row : v.render(80, 23, stamp + 10, false))
         narrow += row + "\n";
-    shows(narrow, "1-3/400");
-    shows(narrow, "1-4/32");
+    shows(narrow, "1-4/400");
+    shows(narrow, "1-5/32");
+    {
+        // The wheel turns the page of whichever panel it is over.
+        auto paged = v;
+        auto frame = [&] {
+            string all;
+            for (const auto &row : paged.render(80, 23, stamp + 10, false))
+                all += row + "\n";
+            return all;
+        };
+        paged.scroll(10, 10, 1);
+        shows(frame(), "5-8/400");
+        shows(frame(), "1-5/32");
+        paged.scroll(10, 17, 1);
+        shows(frame(), "6-10/32");
+        paged.scroll(10, 10, -3);
+        shows(frame(), "1-4/400");
+    }
     trade["price"] = "10001";
     trade["time_ms"] = stamp + 2;
     auto chart = v;
@@ -498,13 +637,6 @@ void skipped_venue_pages(const Fixture &f) {
     shows(compact(), "unavailable_0");
     v.toggle_omissions();
     shows(compact(), "> kraken");
-}
-
-size_t occurrences(const string &screen, const string &token) {
-    size_t n = 0;
-    for (size_t pos = screen.find(token); pos != string::npos; pos = screen.find(token, pos + token.size()))
-        ++n;
-    return n;
 }
 
 void bounded_quoted_edges(const Fixture &f) {
@@ -748,6 +880,7 @@ void test_tui_view() {
     const Fixture f;
     freshness_and_gap(f);
     dashboard(f);
+    comparison(f);
     focus_and_size(f);
     historical_edges(f);
     compact_screen_and_loss_totals(f);

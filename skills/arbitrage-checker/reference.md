@@ -186,7 +186,7 @@ The binary ships base-tier spot defaults only for venues whose own fee page was 
 
 ## Dashboard
 
-Open `env ARBCHK_MARKET_DATA=1 arb-check tui BTC --venues kraken,coinbase` in a terminal for the human view. The focused bid–ask spread belongs to that venue. Press Tab or `j`/`k` to move focus, `[` or `]` for deeper levels, `,` or `.` to page prints, `v` for detail, `o` for omissions, and `q` to exit. Use the saved machine-readable records for reproducible agent evidence.
+Open `env ARBCHK_MARKET_DATA=1 arb-check tui BTC --venues kraken,coinbase` in a terminal for the human view. The venue table measures each bid and ask in bps against the best among the venues quoting in the same currency (`best`, or `only` for a venue with no peer), and `Top of book` is the gap between the two best before fees and size; the rows beneath it are priced at the chosen size. The spread in the order book's heading belongs to the focused venue. Press Tab or `j`/`k` to move focus, `[` or `]` for deeper levels, `,` or `.` to page prints, `v` for detail, `o` for omissions, and `q` to exit. Use the saved machine-readable records for reproducible agent evidence.
 
 To set a cash target, press `w` and choose Size, then select Route target in the reporting currency. To limit the plan to Korean and overseas pairs, select Capacity scope and press Enter to toggle it. Ctrl+U clears the target and Ctrl+S applies and saves the workspace. Press `r`, then `b` for capacity. Page with `[` and `]`. Check the snapshot expiry label before using the estimate.
 
