@@ -3,6 +3,7 @@
 #include "arb/api.hpp"
 
 #include <cstdlib>
+#include <unistd.h>
 
 namespace arb::detail {
 
@@ -18,9 +19,34 @@ bool tui_unicode_terminal() {
 }
 
 bool tui_link_allowed(std::string_view url) {
-    if (url.size() > 512 || !(url.starts_with("https://") || url.starts_with("file:///")))
+    if (url.size() > 512 || !(url.starts_with("https://") || url.starts_with("file://")))
         return false;
     return std::ranges::all_of(url, [](unsigned char byte) { return byte > 0x20 && byte < 0x7f; });
+}
+
+std::string tui_file_url(std::string_view path) {
+    constexpr std::string_view plain = "/._~+=,@:-";
+    const auto literal = [&](unsigned char byte) {
+        return (byte >= '0' && byte <= '9') || (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') ||
+               plain.find(static_cast<char>(byte)) != std::string_view::npos;
+    };
+    if (!path.starts_with('/') || path.size() > 400 || !std::ranges::all_of(path, literal))
+        return {};
+    char host[65]{};
+    if (gethostname(host, sizeof(host) - 1) != 0)
+        host[0] = 0;
+    const std::string_view name(host);
+    const bool named = !name.empty() && std::ranges::all_of(name, [](unsigned char byte) {
+        return (byte >= '0' && byte <= '9') || (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') ||
+               byte == '.' || byte == '-';
+    });
+    return "file://" + std::string(named ? name : std::string_view{}) + std::string(path);
+}
+
+std::string tui_linked(std::string_view text, std::string_view url) {
+    if (!tui_link_allowed(url))
+        return std::string(text);
+    return "\x1b]8;;" + std::string(url) + "\x1b\\" + std::string(text) + "\x1b]8;;\x1b\\";
 }
 
 int tui_cells(std::string_view text) {

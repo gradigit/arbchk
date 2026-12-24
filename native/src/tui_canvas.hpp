@@ -83,6 +83,15 @@ bool tui_unicode_terminal();
 // Anything else is dropped rather than repaired, since it reaches the terminal inside an escape.
 bool tui_link_allowed(std::string_view url);
 
+// The target for a local file as terminals expect it, file://HOST/PATH: the host is there so
+// that a terminal on another machine does not open its own file of that name. Empty when the
+// path is not absolute or holds a character that would have to be escaped.
+std::string tui_file_url(std::string_view path);
+
+// Text made a hyperlink (OSC 8), for the screens that still paint their rows as strings. The
+// text comes back unchanged when the target is not one a terminal may be handed.
+std::string tui_linked(std::string_view text, std::string_view url);
+
 // Ten bytes and nothing to destroy: a frame is a few thousand of these, made afresh each time.
 struct TuiCell {
     std::uint16_t glyph = 0;     // where the glyph's bytes start in the row's store

@@ -29,6 +29,9 @@ struct TuiWorkspaceOptions {
     std::vector<string> watchlist;
     std::vector<Adapter> available_route_venues;
     std::map<string, string> route_venues;
+    // Whether the screens ask the terminal for clicks and the wheel. While they do, the terminal
+    // selects text only with Shift held; `m` turns it off and on in the session.
+    bool mouse = true;
 };
 int run_tui(const std::vector<Adapter> &, const ScanOptions &, const LiveOptions &, int fps = 60,
             const TuiWorkspaceOptions & = {});

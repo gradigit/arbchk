@@ -39,6 +39,8 @@ class TerminalOutput:
     _sgr = re.compile(rb"\x1b\[[0-9;]*m")
     _markers = (b"\x1b[?1049h", b"\x1b[?1049l", b"\x1b[?25h", b"\x1b[?2004h", b"\x1b[?2004l",
                 b"\x1b[?2026h", b"\x1b[?2026l", b"\x1b[>1u", b"\x1b[<u",
+                b"\x1b[?1000h", b"\x1b[?1000l", b"\x1b[?1006h", b"\x1b[?1006l",
+                b"\x1b]8;;https://", b"\x1b]8;;file://", b"\x1b]8;;\x1b\\",
                 b"\x1b]52;", b"External chat is disabled in this build",
                 *PALETTE_MARKERS, *TRUECOLOR_BID_ASK, *PALETTE_BID_ASK)
     _marker_overlap = max(map(len, _markers)) - 1
@@ -53,6 +55,7 @@ class TerminalOutput:
         self._row = None
         self._line = bytearray()
         self._escape = bytearray()
+        self._osc = 0  # 1 inside an operating-system command, 2 after an ESC within it
 
     def count(self, marker):
         return self._counts[marker]
@@ -97,6 +100,16 @@ class TerminalOutput:
         # consumed once, and an oversized or malformed patch is discarded.
         pos = 0
         while pos < len(chunk):
+            if self._osc:
+                # An operating-system command, such as a hyperlink, draws nothing and ends at
+                # BEL or at ESC \. The row it sits in carries on after it.
+                byte = chunk[pos]
+                pos += 1
+                if byte == 0x07 or (self._osc == 2 and byte == ord("\\")):
+                    self._osc = 0
+                else:
+                    self._osc = 2 if byte == 0x1b else 1
+                continue
             if not self._escape:
                 escape_at = chunk.find(b"\x1b", pos)
                 end = len(chunk) if escape_at < 0 else escape_at
@@ -118,6 +131,9 @@ class TerminalOutput:
                 self._escape[:] = b"\x1b"
             elif len(self._escape) == 1 and byte == ord("["):
                 self._escape.append(byte)
+            elif len(self._escape) == 1 and byte == ord("]"):
+                self._escape.clear()
+                self._osc = 1
             elif len(self._escape) > 1 and 0x40 <= byte <= 0x7e:
                 self._escape.append(byte)
                 self._apply_escape(received)
@@ -265,6 +281,12 @@ class Terminal:
             "the keyboard mode was not pushed and popped once per screen"
         assert self.output.count(b"\x1b[?2026l") >= self.output.count(b"\x1b[?2026h") > 0, \
             "a synchronized frame was left open"
+        # Each screen that was entered was also left, and leaving switches the mouse off whether
+        # or not it was on, so a click after the program has gone types nothing at the shell.
+        assert self.output.count(b"\x1b[?1000h") == self.output.count(b"\x1b[?1006h"), \
+            "the mouse was asked for without its SGR form"
+        assert self.output.count(b"\x1b[?1000l") == self.output.count(b"\x1b[?1006l") >= entered, \
+            "mouse reporting was left on"
 
     def check_mode(self):
         after = termios.tcgetattr(self.slave)
@@ -317,6 +339,51 @@ def trades(t, price):
            side_basis="taker", id=str(t.seq), amount="0.125", price=str(price))
 
 
+def pointer(t):
+    """The mouse, the editing keys and the help screen, on the two-venue overview."""
+    focused = lambda name: lambda s: re.search(fr"(?im)^\s*>\s*{name}\b", s)
+    assert t.output.count(b"\x1b[?1000h") == 1 and t.output.count(b"\x1b[?1006h") == 1, "mouse not requested"
+    # A terminal row is counted from one, as the mouse reports it.
+    row = next(i for i, text in enumerate(t.screen.splitlines(), 1) if re.match(r"\s*coinbase\b", text))
+    ladder = next(i for i, text in enumerate(t.screen.splitlines(), 1) if "Bid USD" in text)
+    # The left button going down on a venue focuses it; its release, a drag and the other buttons do nothing.
+    t.keys(b"\x1b[<2;10;%dM\x1b[<32;10;%dM\x1b[<0;10;%dm" % (row, row, row))
+    t.keys(b"\x1b[<0;10;%dM\x1b[<0;10;%dm" % (row, row))
+    t.until(focused("coinbase"), "a click focused the venue under it")
+    # The wheel over the venue list moves the focus and stops at the first venue.
+    t.keys(b"\x1b[<64;10;%dM" % row * 3)
+    t.until(focused("kraken"), "the wheel moved the focus back and stopped at the top")
+    # Over the book it turns the book's page, which here has one, and leaves the focus alone.
+    t.keys(b"\x1b[<65;10;%dM" % ladder)
+    # End and Home, in the forms terminals send them.
+    for end, home in ((b"\x1b[F", b"\x1b[H"), (b"\x1b[4~", b"\x1b[1~"), (b"\x1bOF", b"\x1bOH"),
+                      (b"\x1b[1;1F", b"\x1b[7~")):
+        t.keys(end)
+        t.until(focused("coinbase"), f"End as {end!r}")
+        t.keys(home)
+        t.until(focused("kraken"), f"Home as {home!r}")
+    # A terminal without the SGR form reports with three raw bytes, here the letters that would
+    # quit and open the help. They are dropped.
+    t.keys(b"\x1b[Mqhq")
+    t.keys(b"h")
+    t.until(lambda s: "READING IT" in s and "vs best" in s and "ORDER BOOK" not in s, "help screen")
+    assert t.child.poll() is None, "a mouse report was read as keys"
+    t.keys(b"\x1b[<0;10;5M\x1b[6~\x1b[5~")
+    t.until(lambda s: "READING IT" in s, "a click and the paging keys leave the help open")
+    t.keys(b"\x1b")
+    t.until(lambda s: "ORDER BOOK" in s and "READING IT" not in s, "Escape closed the help")
+    t.keys(b"?")
+    t.until(lambda s: "READING IT" in s, "? opens the help where there is no chat")
+    t.keys(b"?")
+    t.until(lambda s: "ORDER BOOK" in s and focused("kraken")(s), "the same key closed the help")
+    # m gives the mouse back to the terminal, and takes it again.
+    t.keys(b"m")
+    t.until(lambda s: t.output.count(b"\x1b[?1000l") == 1 and t.output.count(b"\x1b[?1006l") == 1,
+            "mouse off")
+    t.keys(b"m")
+    t.until(lambda s: t.output.count(b"\x1b[?1000h") == 2 and t.output.count(b"\x1b[?1006h") == 2, "mouse on")
+
+
 def exercise(binary):
     with Terminal(binary) as t:
         start(t)
@@ -336,12 +403,18 @@ def exercise(binary):
         assert "TRADE TAPE" in panels(t.screen)
         assert re.search(r"(?m)^\s*77,881\s+1\.25\s+[#█▐▌:]+[│|][#█▐▌:]+\s+2\.75\s+99,000\b",
                          t.screen), "both depth bars and their native prices and sizes must share the ladder"
+        opened = t.output.count(b"\x1b]8;;https://")
         if os.environ.get("NO_COLOR"):
             assert not any(map(t.output.count, PALETTE_MARKERS)), "NO_COLOR emitted palette changes"
+            assert not opened and not t.output.count(b"\x1b]8;;\x1b\\"), "NO_COLOR emitted a hyperlink"
         else:
+            # A venue's name links to its documentation, and every link opened is closed. The
+            # rows read above came through with their links, so a link does not hide its row.
+            assert opened and t.output.count(b"\x1b]8;;\x1b\\") == opened, "venue links missing or left open"
             truecolor = os.environ.get("COLORTERM") in ("truecolor", "24bit")
             colors = TRUECOLOR_BID_ASK if truecolor else PALETTE_BID_ASK
             assert all(map(t.output.count, colors)), "bid and ask colors are missing"
+        pointer(t)
         t.resize(24, 80)
         t.until(lambda s: "ORDER BOOK" in s and "TRADE TAPE" in s and "TRADE TAPE" not in panels(s)
                 and "q quit" in s,
@@ -420,11 +493,11 @@ def exercise(binary):
                 "focused native trade identifier and filtered aggregates after resize")
         t.resize(38, 132)
         t.until(lambda s: "Depth 1-5/15" in s, "five levels per page in taller viewport")
-        t.keys(b"]")
-        t.until(lambda s: "Depth 6-10/15" in s, "second page in taller viewport")
+        t.keys(b"\x1b[6~")
+        t.until(lambda s: "Depth 6-10/15" in s, "second page in taller viewport, by Page Down")
         t.resize(18, 112)
         t.until(lambda s: "Depth 2/15" in s, "second page remains selected after resizing")
-        t.keys(b"[")
+        t.keys(b"\x1b[5~")
         t.until(lambda s: "Depth 1/15" in s, "previous page after changing visible depth rows")
         t.keys(b"j")
         t.until(lambda s: "> kraken" in s and "q quit" in s, "focus wraps through the truncated grid")
@@ -537,9 +610,15 @@ def exercise_workspace(binary):
             assert t.output.count(b"\x1b[?2004h") and "? chat" not in t.screen
             book(t, 77880)
             t.until(lambda s: "77880" in plain(s), "market before reconfiguration")
+            assert t.output.count(b"\x1b[?1000h") == 1 and not t.output.count(b"\x1b[?1000l")
             t.keys(b"/xeth")
             t.until(lambda s: re.search(r"(?m)^\s*›\s+ETH\s+1 venue\b.*XETHZUSD", s),
                     "symbol by native product search")
+            # Where text is typed the terminal keeps the mouse, and a report already sent is not typed.
+            t.until(lambda s: t.output.count(b"\x1b[?1000l") == 1, "the editor gave the mouse back")
+            t.keys(b"\x1b[<0;10;5M\x1b[<64;10;5M")
+            t.until(lambda s: re.search(r"(?m)^\s*›\s+ETH\s+1 venue\b.*XETHZUSD", s) and "<0;10" not in s,
+                    "mouse reports are not typed into the search")
             t.keys(b"\x01\r\x15euronly")
             t.until(lambda s: "No matches at selected quotes" in s and re.search(r"Live venues\s+2\b", s),
                     "complete search excludes a product in the wrong quote")

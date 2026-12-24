@@ -517,6 +517,8 @@ std::vector<string> TuiView::render(int width, int height, Millis now, bool colo
             switch (c.id) {
             case Col::venue:
                 line.put_name(c.x, c.width, r.venue, chosen ? Ink::accent : Ink::text, unicode);
+                // The name opens the venue's API documentation, where the terminal follows links.
+                line.link(c.x, std::min(c.width, tui_cells(r.venue)), r.docs);
                 break;
             case Col::market:
                 line.put_name(c.x, c.width,
@@ -976,6 +978,7 @@ std::vector<string> TuiView::render(int width, int height, Millis now, bool colo
     key(",.", "tape");
     key("v", "details");
     key("o", "skipped");
+    key("h", "help");
     key("q", "quit");
     std::vector<string> frame;
     frame.reserve(board.size());

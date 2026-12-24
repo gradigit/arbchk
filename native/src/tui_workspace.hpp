@@ -21,12 +21,21 @@ enum class TuiKey {
     clear,
     save,
     cancel,
-    add
+    add,
+    home,
+    end,
+    page_up,
+    page_down,
+    click, // the left button going down on a cell
+    wheel  // one notch of the wheel over a cell
 };
 struct TuiInput {
     TuiKey key;
     char byte = 0;
     bool pasted = false;
+    // For the pointer: the cell, counted from zero at the top left, and the wheel's direction
+    // (-1 away from the reader, 1 towards).
+    short column = 0, row = 0, steps = 0;
 };
 
 string tui_text(std::string_view text, int width);

@@ -1,6 +1,7 @@
 #include "arb/tui.hpp"
 #include "arb/wire.hpp"
 #include "tui_chat.hpp"
+#include "tui_help.hpp"
 #include "tui_route_refresh.hpp"
 #include "tui_routes.hpp"
 #include "tui_screener.hpp"
@@ -15,6 +16,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -153,7 +155,10 @@ class Terminal {
         // If a blocked writer fills the tty, discard queued paint so cleanup can fit.
         // A frame cut short is released (2026), and the keyboard mode pushed on the
         // alternate screen is popped before that screen is left: it has its own stack.
-        constexpr std::string_view reset{"\x18\x1b[0m\x1b[?2026l\x1b[<u\x1b[?2004l\x1b[?25h\x1b[?1049l"};
+        // Mouse reporting is switched off whether or not it was on: a terminal that never had
+        // it ignores the request, and one left reporting would type at the shell on every click.
+        constexpr std::string_view reset{
+            "\x18\x1b[0m\x1b[?2026l\x1b[?1006l\x1b[?1000l\x1b[<u\x1b[?2004l\x1b[?25h\x1b[?1049l"};
         size_t offset = 0;
         auto deadline = Clock::now() + 150ms;
         bool flushed = false;
@@ -211,7 +216,7 @@ class Screen {
     ChatFrame frame_;
     string pending_;
     size_t sent_ = 0;
-    bool enter_ = true;
+    bool enter_ = true, mouse_ = false;
 
     void record_evidence() {
         if (pending())
@@ -228,7 +233,7 @@ class Screen {
     const ChatFrame &evidence() const {
         return evidence_;
     }
-    void draw(std::vector<string> rows, bool clear, ChatFrame frame) {
+    void draw(std::vector<string> rows, bool clear, ChatFrame frame, bool mouse) {
         pending_.clear();
         sent_ = 0;
         frame_ = std::move(frame);
@@ -240,6 +245,13 @@ class Screen {
             pending_ = "\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[>1u";
             enter_ = false;
             clear = true;
+        }
+        if (mouse != mouse_) {
+            // Button presses and the wheel, in the SGR form: decimal cells with no limit at
+            // column 223, and a sequence no key can be mistaken for. Asked for only on the
+            // screens that use it, so that the others leave text selection to the terminal.
+            pending_ += mouse ? "\x1b[?1000h\x1b[?1006h" : "\x1b[?1006l\x1b[?1000l";
+            mouse_ = mouse;
         }
         if (clear) {
             previous_.clear();
@@ -280,6 +292,39 @@ class Keys {
     Clock::time_point deadline_ = Clock::time_point::max();
     string params_;
     bool pasting_ = false;
+    int legacy_mouse_ = 0; // bytes of a pre-SGR mouse report still to be dropped
+
+    // The mouse in the SGR form: CSI < button ; column ; row, then M for a press and m for a
+    // release, with cells counted from one. Only the left button going down and the wheel mean
+    // anything here.
+    template <class Send> bool pointer(bool press, const Send &send) const {
+        std::array<int, 3> fields{};
+        std::string_view rest(params_);
+        rest.remove_prefix(1);
+        for (auto &field : fields) {
+            const auto end = rest.find(';');
+            const auto part = rest.substr(0, end);
+            if (part.empty() || std::from_chars(part.data(), part.data() + part.size(), field).ptr !=
+                                    part.data() + part.size())
+                return true;
+            rest = end == std::string_view::npos ? std::string_view{} : rest.substr(end + 1);
+        }
+        const auto [button, column, row] = fields;
+        if (column < 1 || row < 1 || column > 4096 || row > 4096)
+            return true;
+        TuiInput input{TuiKey::click};
+        input.column = static_cast<short>(column - 1);
+        input.row = static_cast<short>(row - 1);
+        if (button & 64) {
+            if ((button & 3) > 1)
+                return true; // a wheel that turns sideways
+            input.key = TuiKey::wheel;
+            input.steps = (button & 3) ? 1 : -1;
+            return !press || send(input);
+        }
+        // Bit 32 is a drag; shift, alt and control (4, 8, 16) do not change what a click is.
+        return !press || (button & (3 | 32)) != 0 || send(input);
+    }
 
     // A key in the Kitty keyboard protocol: CSI code ; modifiers u. Escape needs
     // no timeout in this form, and the control keys the tty would have turned
@@ -361,6 +406,10 @@ class Keys {
         return !standalone || pasting_ || send(TuiInput{TuiKey::escape});
     }
     template <class Send> bool consume(char key, const Send &send) {
+        if (legacy_mouse_) {
+            --legacy_mouse_;
+            return true;
+        }
         if (state_ == escape && (key == '[' || key == 'O')) {
             state_ = csi;
             params_.clear();
@@ -394,6 +443,37 @@ class Keys {
                     return send(TuiInput{TuiKey::left});
                 case 'Z':
                     return send(TuiInput{TuiKey::backtab});
+                case 'H':
+                    return send(TuiInput{TuiKey::home});
+                case 'F':
+                    return send(TuiInput{TuiKey::end});
+                case '~': {
+                    // CSI number [; modifiers] ~ : the editing keys, as VT220 and its heirs number them.
+                    int number = 0;
+                    std::from_chars(params_.data(), params_.data() + params_.size(), number);
+                    switch (number) {
+                    case 1:
+                    case 7:
+                        return send(TuiInput{TuiKey::home});
+                    case 4:
+                    case 8:
+                        return send(TuiInput{TuiKey::end});
+                    case 5:
+                        return send(TuiInput{TuiKey::page_up});
+                    case 6:
+                        return send(TuiInput{TuiKey::page_down});
+                    }
+                    return true;
+                }
+                case 'M':
+                case 'm':
+                    if (params_.starts_with('<'))
+                        return pointer(key == 'M', send);
+                    // A terminal without the SGR form answers with CSI M and three raw bytes,
+                    // which would otherwise be read as three keys.
+                    if (key == 'M' && params_.empty())
+                        legacy_mouse_ = 3;
+                    return true;
                 }
             } else if (params_.size() < 32)
                 params_ += key;
@@ -818,7 +898,8 @@ class Trader {
     TuiRouteRefresh refresh_;
     std::unique_ptr<ChatPanel> chat_;
     RouteMode route_mode_;
-    bool routes_open_ = false, chat_open_ = false;
+    bool routes_open_ = false, chat_open_ = false, help_open_ = false, mouse_;
+    size_t help_first_ = 0;
     string notice_;
     ChatOrigin painted_origin_, chat_origin_;
     size_t feed_revision_ = 0;
@@ -985,7 +1066,7 @@ class Trader {
            RouteMode routes)
         : options_(options), produce_(produce),
           state_(workspace_state(settings.venues, settings.scan, settings.live, options)),
-          live_(std::make_unique<FeedJob>(std::move(settings))), route_mode_(routes),
+          live_(std::make_unique<FeedJob>(std::move(settings))), route_mode_(routes), mouse_(options.mouse),
           notice_(options.warning) {
         if (!options.agent.empty()) {
             if (!tui::external_chat_available)
@@ -1005,6 +1086,21 @@ class Trader {
     }
     ChatFrame painted_frame() const {
         return {painted_origin_, chat_open_ ? chat_->rendered_review() : ChatReviewFrame{}};
+    }
+    // Whether the screen in front of the reader takes the pointer. Where text is typed or read at
+    // length, the editor and the chat, the terminal keeps the mouse and selects text as usual.
+    bool mouse() const {
+        return mouse_ && !editor_ && !chat_open_;
+    }
+    TuiHelp help() const {
+        return {.screen = screener_      ? TuiHelp::Screen::screener
+                          : routes_open_ ? TuiHelp::Screen::routes
+                                         : TuiHelp::Screen::markets,
+                .workspace = !options_.available_venues.empty(),
+                .routes = route_mode_ != RouteMode::hidden,
+                .capture = route_mode_ == RouteMode::capture,
+                .chat = bool(chat_),
+                .mouse = mouse_};
     }
     void start() {
         live_->start(produce_);
@@ -1050,6 +1146,8 @@ class Trader {
             return editor_->render(columns, height, color);
         if (chat_open_)
             return chat_->render(columns, height, chat_origin_, color, painted_review);
+        if (help_open_)
+            return render_tui_help(columns, height, color, help(), help_first_);
         if (screener_)
             return screener_->render(columns, height, now_ms(), color);
         auto &feed = active();
@@ -1114,6 +1212,9 @@ class Trader {
     }
 
     bool input(TuiInput input, const ChatFrame &painted) {
+        const bool pointer = input.key == TuiKey::click || input.key == TuiKey::wheel;
+        if ((editor_ || chat_open_) && pointer)
+            return true; // a report already on its way when the screen stopped asking for them
         if (editor_) {
             if (input.key == TuiKey::escape)
                 editor_.reset();
@@ -1147,7 +1248,36 @@ class Trader {
         const auto key = input.key == TuiKey::text ? input.byte : 0;
         if (key == 'q' || key == 'Q')
             return false;
+        if (key == 'm') {
+            mouse_ = !mouse_;
+            return true;
+        }
+        if (help_open_) {
+            const int line = (key == 'j' || input.key == TuiKey::down) -
+                             (key == 'k' || input.key == TuiKey::up) +
+                             (input.key == TuiKey::wheel ? input.steps * 3 : 0);
+            const int page = (input.key == TuiKey::page_down || key == ' ') - (input.key == TuiKey::page_up);
+            if (input.key == TuiKey::home)
+                help_first_ = 0;
+            else if (input.key == TuiKey::end)
+                help_first_ = std::numeric_limits<size_t>::max() / 2; // brought back when drawn
+            else if (line || page) {
+                const auto next = static_cast<std::int64_t>(help_first_) + line + page * 10;
+                help_first_ = static_cast<size_t>(std::max<std::int64_t>(next, 0));
+            } else if (input.key != TuiKey::click)
+                help_open_ = false;
+            return true;
+        }
+        if (key == 'h' || (key == '?' && !chat_)) {
+            help_open_ = true;
+            help_first_ = 0;
+            return true;
+        }
         if (screener_) {
+            if (input.key == TuiKey::wheel)
+                input = {input.steps > 0 ? TuiKey::down : TuiKey::up};
+            else if (pointer)
+                return true;
             if ((input.key == TuiKey::escape && !screener_->inspecting()) || key == 's' || key == 'r') {
                 close_screen();
                 if (key == 'r')
@@ -1186,13 +1316,17 @@ class Trader {
         const bool next =
             key == 'j' || input.key == TuiKey::down || input.key == TuiKey::right || input.key == TuiKey::tab;
         const int move = next - prev;
+        const int page = (key == ']' || input.key == TuiKey::page_down) -
+                         (key == '[' || input.key == TuiKey::page_up);
         auto &feed = active();
         std::lock_guard lock(feed.mutex);
         if (routes_open_) {
             if (move)
                 feed.routes.focus(move);
-            if (key == '[' || key == ']')
-                feed.routes.page(key == '[' ? -1 : 1);
+            if (input.key == TuiKey::wheel)
+                feed.routes.focus(input.steps);
+            if (page)
+                feed.routes.page(page);
             if (key == 'b')
                 feed.routes.toggle_capacity();
             else if (key == 'v' || key == ' ' || input.key == TuiKey::enter)
@@ -1200,8 +1334,14 @@ class Trader {
         } else {
             if (move)
                 feed.market.focus(move);
-            if (key == '[' || key == ']')
-                feed.market.page_depth(key == '[' ? -1 : 1);
+            if (input.key == TuiKey::home || input.key == TuiKey::end)
+                feed.market.focus_edge(input.key == TuiKey::end);
+            if (input.key == TuiKey::click)
+                feed.market.click(input.column, input.row);
+            if (input.key == TuiKey::wheel)
+                feed.market.scroll(input.column, input.row, input.steps);
+            if (page)
+                feed.market.page_depth(page);
             if (key == ',' || key == '.')
                 feed.market.page_tape(key == ',' ? -1 : 1);
             if (key == 'v')
@@ -1253,7 +1393,7 @@ bool interact(Terminal &terminal, Trader &model, int fps) {
         if (!screen.pending() && (now >= next || done)) {
             const auto size = terminal.dimensions();
             auto lines = model.render(size.first, size.second, color, screen.evidence().review);
-            screen.draw(std::move(lines), size != dimensions, model.painted_frame());
+            screen.draw(std::move(lines), size != dimensions, model.painted_frame(), model.mouse());
             dimensions = size;
             next = now + interval;
             final_frame = done;

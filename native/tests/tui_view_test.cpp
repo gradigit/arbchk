@@ -1,3 +1,4 @@
+#include "../src/tui_help.hpp"
 #include "../src/tui_view.hpp"
 #include "../src/tui_workspace.hpp"
 #include <algorithm>
@@ -26,8 +27,11 @@ struct Fixture {
         for (const string id : {"kraken", "upbit", "coinbase"}) {
             Adapter a;
             a.id = id;
+            a.docs = "https://docs.example/" + id;
             venues.push_back(std::move(a));
         }
+        // A target that would carry an escape to the terminal is not made a link.
+        venues.back().docs = "https://docs.example/\x1b]52;c;YWJj\x07";
     }
     TuiView view() const {
         TuiView v(scan, venues);
@@ -184,7 +188,7 @@ void dashboard(const Fixture &f) {
             for (const string token :
                  {"VENUES", "vs best", "12,345.67890", "12,345.67901", "spread 0.00011 USD",
                   "ORDER BOOK  kraken BTC/USD", "Bid USD", "Size BTC", "TRADE TAPE", "0.00000007", "3.01020",
-                  "OPPORTUNITIES", "q quit"})
+                  "OPPORTUNITIES", "h help", "q quit"})
                 shows(all, token);
             // One book in a quote currency has nothing to be compared with, and says so.
             if (occurrences(row_with(all, "> kraken"), " only") != 2)
@@ -302,6 +306,25 @@ void comparison(const Fixture &f) {
         shows(row_with(all, " coinbase "), "[wide]");
         shows(all, "49,196.83000000"); // The ladder has the room, and keeps the venue's spelling.
     }
+    // In colour a venue's name links to its documentation: opened and closed on its own row, with
+    // the target the adapter gave. Without colour the rows hold no escape at all, which the
+    // monochrome frames above have already been held to.
+    {
+        const auto painted = v.render(132, 24, stamp + 10, true);
+        const string open = "\x1b]8;;https://docs.example/kraken\x1b\\", close = "\x1b]8;;\x1b\\";
+        size_t links = 0;
+        for (const auto &row : painted) {
+            if (occurrences(row, "\x1b]8;;") != 2 * occurrences(row, close))
+                throw std::runtime_error("A row opened a link it did not close");
+            links += occurrences(row, close);
+            if (row.find("]52;") != string::npos)
+                throw std::runtime_error("A link target carried an escape to the terminal");
+        }
+        const auto row = std::find_if(painted.begin(), painted.end(),
+                                      [&](const string &text) { return text.find(open) != string::npos; });
+        if (row == painted.end() || row->find("kraken", row->find(open)) > row->find(close) || links != 2)
+            throw std::runtime_error("Venue names are not links to their documentation");
+    }
     // A stale book leaves the comparison, and the one left is alone.
     const auto later = flatten(132, 24, stamp + 1503);
     shows(row_with(later, "> kraken"), "STALE");
@@ -328,6 +351,10 @@ void comparison(const Fixture &f) {
     v.scroll(10, 4, -1);
     shows(flatten(132, 24, stamp + 10), "> coinbase");
     v.scroll(10, 4, -9);
+    shows(flatten(132, 24, stamp + 10), "> kraken");
+    v.focus_edge(true);
+    shows(flatten(132, 24, stamp + 10), "> upbit");
+    v.focus_edge(false);
     shows(flatten(132, 24, stamp + 10), "> kraken");
 }
 
@@ -876,8 +903,61 @@ void workspace_editor_keys() {
     require(screen.find("1 configured: kraken") != string::npos, "the configured venue was not listed");
 }
 
+// The help screen: every row within the terminal, nothing cut inside a word, and the page kept
+// within what there is to show.
+void help_screen() {
+    using detail::TuiHelp;
+    const auto screen = [](int width, int height, const TuiHelp &help, size_t &first) {
+        const auto rows = detail::render_tui_help(width, height, false, help, first);
+        if (static_cast<int>(rows.size()) != height)
+            throw std::runtime_error("The help screen did not fill its rows");
+        string all;
+        for (const auto &row : rows) {
+            if (static_cast<int>(row.size()) > width ||
+                std::any_of(row.begin(), row.end(), [](unsigned char c) { return c < 32 || c > 126; }))
+                throw std::runtime_error("A help row left the terminal or holds a control character");
+            all += row + "\n";
+        }
+        return all;
+    };
+    size_t first = 0;
+    const auto plain = screen(100, 60, {}, first);
+    for (const string token : {"Help", "MARKETS", "vs best", "Top of book", "h  ?", "PgUp PgDn", "click",
+                               "wheel", "It is on now", "Esc back", "q quit"})
+        shows(plain, token);
+    for (const string token : {"ROUTES", "SCREENER", "WORKSPACE", "j/k scroll"})
+        shows(plain, token, false);
+    // No line ends inside a word: each is followed by a space in the text it was cut from.
+    for (const string cut : {"whichever the pointer is ov\n", "bes\n", "basis poin\n"})
+        shows(plain, cut, false);
+
+    // What the session offers is what is listed, the screen asked from first.
+    const TuiHelp full{.screen = TuiHelp::Screen::routes, .workspace = true, .routes = true,
+                       .capture = true, .chat = true, .mouse = false};
+    const auto everything = screen(100, 120, full, first);
+    for (const string token : {"ROUTES", "Capture the books again", "SCREENER", "WORKSPACE",
+                               "Ask the agent", "The mouse is off now"})
+        shows(everything, token);
+    shows(everything, "h  ?", false);
+    if (!(everything.find("ROUTES") < everything.find("MARKETS")))
+        throw std::runtime_error("The help did not begin with the screen it was opened from");
+
+    // A short terminal pages, and a page beyond the end is brought back to the last one.
+    first = 1000;
+    const auto last = screen(60, 12, full, first);
+    shows(last, "q  Ctrl+C");
+    shows(last, "j/k scroll");
+    if (first == 1000 || first == 0)
+        throw std::runtime_error("The help page was not brought within its lines");
+    first = 0;
+    shows(screen(60, 12, full, first), "ROUTES");
+    (void)screen(1, 1, full, first);
+    (void)screen(12, 3, full, first);
+}
+
 void test_tui_view() {
     const Fixture f;
+    help_screen();
     freshness_and_gap(f);
     dashboard(f);
     comparison(f);

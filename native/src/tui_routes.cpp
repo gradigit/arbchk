@@ -1,5 +1,6 @@
 #include "tui_routes.hpp"
 #include "tui_amount.hpp"
+#include "tui_canvas.hpp"
 #include "tui_style.hpp"
 #include "tui_workspace.hpp"
 #include "desk_decision.hpp"
@@ -1845,6 +1846,17 @@ std::vector<string> RouteView::render(int cols, int rows, Millis now, bool color
                 append(page_body[i], text_ink, canvas, true);
             else
                 append(page_body[i]);
+            // A saved file's path opens the file, when the whole path is on the row.
+            if (color && !show_capacity && i >= first_private)
+                for (const auto *name : {"path", "missing_path"}) {
+                    const auto path = value(archive_, name, "");
+                    const auto url = tui_file_url(path);
+                    const auto at = url.empty() || !page_body[i].ends_with(" / " + path)
+                                        ? string::npos
+                                        : out.back().find(path);
+                    if (at != string::npos)
+                        out.back().replace(at, path.size(), tui_linked(path, url));
+                }
         }
         out.resize(height - 1, desk ? DeskLine(width, color).finish() : string{});
         const auto range = page_body.empty() ? string{}

@@ -18,6 +18,9 @@
 - Failures carry a stable code and, where one is known, a hint (a misspelt option, command or venue is answered with the nearest name). A command that prints JSON reports its failure as `{"error":{"code","message","hint","command","help"}}` on stderr; MCP tools report the same object.
 - `--fee-group ID=GROUP` on `scan`, `routes`, `screen`, `premium`, `watch`, `quotes`, `live`, `observe` and `tui`, as the help had said. Only `fees` accepted it before.
 - `quotes`, `live`, `observe` and `stream` accept `--json` and ignore it, since JSON is all they print.
+- `tui` takes the mouse: a click focuses the venue under it, and the wheel turns the venue list, the book or the tape it is over. `m` gives the mouse back to the terminal (as does holding Shift while selecting), `--no-mouse` starts that way, and the workspace editor and the chat never take it.
+- In `tui`, a venue's name is a link to its API documentation and the path of a saved route snapshot a link to the file (OSC 8), in colour and in a terminal that follows links.
+- `tui` keys: `h` (and `?` where there is no chat) opens a help screen with every key and how to read the venue table; Home and End focus the first and last venue; Page Up and Page Down turn the page of the book or of the routes.
 
 ### Changed
 

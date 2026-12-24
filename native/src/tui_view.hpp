@@ -10,6 +10,7 @@ class TuiView {
     TuiView(const ScanOptions &, const std::vector<Adapter> &);
     void apply(const Json &);
     void focus(int offset);
+    void focus_edge(bool last); // the first venue, or the last
     void page_depth(int offset);
     void page_tape(int offset);
     void toggle_omissions();
@@ -35,7 +36,7 @@ class TuiView {
         string price, amount, side, id;
     };
     struct MarketRow {
-        string venue, product, quote;
+        string venue, product, quote, docs;
         Channel book, tape;
         Millis oldest = 0;
         std::vector<std::pair<string, string>> bids, asks;

@@ -1043,6 +1043,7 @@ int run(int argc, char **argv, std::ostream &out, std::ostream &err) {
             workspace.native_quotes = !v.contains("--quote") && (!saved_selection || saved.state->native_quotes);
             if (saved.state)
                 workspace.watchlist = saved.state->watchlist;
+            workspace.mouse = !v.contains("--no-mouse");
             return run_tui(selected, opts, session, number(v, "--fps", 60, 1, 120), workspace);
         }
         if (cmd == "observe")

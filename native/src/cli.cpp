@@ -383,12 +383,15 @@ const std::vector<Command> &table() {
              Options{no_transfers,
                      worded(seconds, "Close after this many seconds"),
                      worded(events, "Close after this many book and trade records"),
-                     {"--fps", "N", "Most frames drawn per second, 1 to 120 (default 60)"}},
+                     {"--fps", "N", "Most frames drawn per second, 1 to 120 (default 60)"},
+                     {"--no-mouse", "",
+                      "Leave clicks and the wheel to the terminal (`m` switches in the session)"}},
          Output::terminal,
          true,
          {},
-         "Opens the saved workspace, or ASSET when one is given. Keys: / symbols, w workspace, s watchlist\n"
-         "screener, r routes, b capacity, j and k move the focus, q quits.",
+         "Opens the saved workspace, or ASSET when one is given. Keys: h help, / symbols, w workspace,\n"
+         "s watchlist screener, r routes, b capacity, j and k move the focus, q quits. A click focuses a\n"
+         "venue and the wheel turns the list it is over; hold Shift to select text, or press m.",
          {"tui", "tui ETH --preset korea"}},
         {"venues",
          Group::reference,

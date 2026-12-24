@@ -110,7 +110,8 @@ void options_are_read_as_listed() {
                 takes("tui", "--budget") && !takes("live", "--budget") && !takes("quotes", "--preset") &&
                 takes("live", "--preset") && !takes("premium", "--quote") &&
                 takes("premium", "--local-quote") && takes("tui", "--fps") && !takes("live", "--fps") &&
-                !takes("quotes", "--tape") && takes("watch", "--interval") && !takes("scan", "--interval"),
+                takes("tui", "--no-mouse") && !takes("live", "--no-mouse") && !takes("quotes", "--tape") &&
+                takes("watch", "--interval") && !takes("scan", "--interval"),
             "a command's options changed");
 }
 

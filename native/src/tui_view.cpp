@@ -117,6 +117,7 @@ TuiView::TuiView(const ScanOptions &options, const std::vector<Adapter> &venues)
     for (const auto &a : venues) {
         MarketRow row;
         row.venue = a.id;
+        row.docs = a.docs;
         row.quote = quote_;
         rows_.push_back(std::move(row));
     }
@@ -139,6 +140,10 @@ void TuiView::focus(int offset) {
             tape_page_.total = rows_[focus_].trades.size();
         }
     }
+}
+void TuiView::focus_edge(bool last) {
+    if (!rows_.empty())
+        focus(static_cast<int>(last ? rows_.size() - 1 : 0) - static_cast<int>(focus_));
 }
 void TuiView::Page::fit(size_t items, size_t visible) {
     total = items;
