@@ -1,14 +1,19 @@
 // Per-frame cost of the live hot path through the production codecs: thread
 // CPU time (best of several batches, so it survives a loaded machine) and
 // heap allocations per frame, which are deterministic: --check fails when a
-// case allocates more than it is allowed, and runs as a test.
+// case allocates more than it is allowed, and runs as a test. --reference
+// measures the reference decoders instead of the fast ones.
 #include "arb/pricing.hpp"
 #include "arb/wire.hpp"
 
+#include <zlib.h>
+
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <format>
 #include <new>
 #include <string>
 #include <vector>
@@ -100,10 +105,109 @@ string okx_frame(const char *action, int levels, int step, long long mid_tenths,
            std::to_string(time) + R"(","checksum":1,"prevSeqId":)" + std::to_string(previous) +
            R"(,"seqId":)" + std::to_string(sequence) + "}]}";
 }
+
+string iso(Millis ms) {
+    using namespace std::chrono;
+    return std::format("{:%FT%T}", sys_time<microseconds>{milliseconds{ms}}) + "Z";
+}
+
+// Kraken's ten-level book as the frames below leave it, to sign each frame
+// with the checksum the venue would send.
+struct KrakenBook {
+    static constexpr int depth = 10;
+    long long bid_tenths[depth], ask_tenths[depth], bid_units[depth], ask_units[depth];
+
+    explicit KrakenBook(long long mid_tenths) {
+        for (int i = 0; i < depth; ++i) {
+            bid_tenths[i] = mid_tenths - 1 - i;
+            ask_tenths[i] = mid_tenths + 1 + i;
+            bid_units[i] = 12345000 + i * 1000;
+            ask_units[i] = 22345000 + i * 1000;
+        }
+    }
+
+    static string row(long long tenths, long long units) {
+        return R"({"price":)" + fixed(tenths, 1) + R"(,"qty":)" + fixed(units, 8) + "}";
+    }
+
+    string side(const long long *tenths, const long long *units) const {
+        string out = "[";
+        for (int i = 0; i < depth; ++i)
+            out += (i ? "," : "") + row(tenths[i], units[i]);
+        return out + "]";
+    }
+
+    // Price and quantity digits without the point or leading zeros, asks then bids, best first.
+    std::uint32_t checksum() const {
+        string digits;
+        for (int i = 0; i < depth; ++i)
+            digits += std::to_string(ask_tenths[i]) + std::to_string(ask_units[i]);
+        for (int i = 0; i < depth; ++i)
+            digits += std::to_string(bid_tenths[i]) + std::to_string(bid_units[i]);
+        return static_cast<std::uint32_t>(crc32(crc32(0, nullptr, 0),
+                                                reinterpret_cast<const Bytef *>(digits.data()),
+                                                static_cast<uInt>(digits.size())));
+    }
+
+    string frame(const char *type, const string &bids, const string &asks, Millis time) const {
+        return string(R"({"channel":"book","type":")") + type + R"(","data":[{"symbol":"BTC/USD","bids":)" +
+               bids + R"(,"asks":)" + asks + R"(,"checksum":)" + std::to_string(checksum()) +
+               R"(,"timestamp":")" + iso(time) + R"("}]})";
+    }
+
+    string snapshot(Millis time) const {
+        return frame("snapshot", side(bid_tenths, bid_units), side(ask_tenths, ask_units), time);
+    }
+
+    // A new quantity at one resting bid and one resting ask.
+    string update(int i, Millis time) {
+        const int bid = i % depth, ask = (i * 7 + 3) % depth;
+        bid_units[bid] = 30000000 + i % 9973;
+        ask_units[ask] = 40000000 + i % 9967;
+        return frame("update", "[" + row(bid_tenths[bid], bid_units[bid]) + "]",
+                     "[" + row(ask_tenths[ask], ask_units[ask]) + "]", time);
+    }
+};
+
+string coinbase_change(const char *side, long long cents, long long units, const string &time) {
+    return string(R"({"side":")") + side + R"(","event_time":")" + time + R"(","price_level":")" +
+           fixed(cents, 2) + R"(","new_quantity":")" + fixed(units, 8) + R"("})";
+}
+
+string coinbase_frame(const char *type, std::uint64_t sequence, const string &changes, const string &time) {
+    return R"({"channel":"l2_data","client_id":"","timestamp":")" + time + R"(","sequence_num":)" +
+           std::to_string(sequence) + R"(,"events":[{"type":")" + type +
+           R"(","product_id":"BTC-USD","updates":[)" + changes + "]}]}";
+}
+
+// Every cent for `levels` cents on each side of the middle, best first: the
+// opening snapshot of a deep book.
+string coinbase_snapshot(std::uint64_t sequence, int levels, long long mid_cents, const string &time) {
+    string changes;
+    for (int i = 0; i < levels; ++i)
+        changes += (i ? "," : "") + coinbase_change("bid", mid_cents - 1 - i, 1000000 + i, time);
+    for (int i = 0; i < levels; ++i)
+        changes += "," + coinbase_change("offer", mid_cents + 1 + i, 2000000 + i, time);
+    return coinbase_frame("snapshot", sequence, changes, time);
+}
+
+// Six changes near the best prices: new quantities, a level removed, a level put back.
+string coinbase_update(std::uint64_t sequence, int i, long long mid_cents, const string &time) {
+    return coinbase_frame("update", sequence,
+                          coinbase_change("bid", mid_cents - 1 - i % 7, 3000000 + i % 997, time) + "," +
+                              coinbase_change("bid", mid_cents - 4 - i % 13, 3100000 + i % 991, time) + "," +
+                              coinbase_change("offer", mid_cents + 1 + i % 5, 3200000 + i % 983, time) + "," +
+                              coinbase_change("offer", mid_cents + 3 + i % 11, 3300000 + i % 977, time) +
+                              "," + coinbase_change("bid", mid_cents - 20 - i % 40, 0, time) + "," +
+                              coinbase_change("bid", mid_cents - 20 - (i + 20) % 40, 3400000 + i % 971, time),
+                          time);
+}
 } // namespace
 
 int main(int argc, char **argv) {
-    const bool check = argc == 2 && string(argv[1]) == "--check";
+    const string mode = argc == 2 ? argv[1] : "";
+    const bool check = mode == "--check";
+    wire_fast_decoding(mode != "--reference");
     const Millis received = 1'800'000'000'000;
     Json results = Json::array();
 
@@ -138,6 +242,39 @@ int main(int argc, char **argv) {
         deltas.push_back(okx_frame("update", 3, 7, 671234, 1000 + i, 1001 + i, received - 5));
     results.push_back(measure("okx_delta_3x3_on_400_levels", 125, 7, 400, [&](int i) {
         if (!okx.decode(deltas[static_cast<std::size_t>(i)], received).book)
+            std::abort();
+    }));
+
+    KrakenBook kraken_book(671234);
+    auto kraken = make_kraken_book_wire("BTC/USD");
+    if (!kraken.decode(kraken_book.snapshot(received - 5), received).book)
+        std::abort();
+    std::vector<string> kraken_updates;
+    for (int i = 0; i < 7 * 600; ++i)
+        kraken_updates.push_back(kraken_book.update(i, received - 5));
+    results.push_back(measure("kraken_update_1x1_on_10_levels", 2, 7, 600, [&](int i) {
+        if (!kraken.decode(kraken_updates[static_cast<std::size_t>(i)], received).book)
+            std::abort();
+    }));
+
+    const int coinbase_levels = 20000;
+    const long long coinbase_mid = 6712345;
+    const auto coinbase_time = iso(received - 5);
+    const auto coinbase_opening = coinbase_snapshot(1, coinbase_levels, coinbase_mid, coinbase_time);
+    // A fresh decoder each time: its buffers grow to the frame and are given back.
+    results.push_back(measure("coinbase_snapshot_40000_levels", 80, 3, 2, [&](int) {
+        if (!make_coinbase_book_wire("BTC-USD").decode(coinbase_opening, received).book)
+            std::abort();
+    }));
+    auto coinbase = make_coinbase_book_wire("BTC-USD");
+    if (!coinbase.decode(coinbase_opening, received).book)
+        std::abort();
+    std::vector<string> coinbase_updates;
+    for (int i = 0; i < 7 * 600; ++i)
+        coinbase_updates.push_back(
+            coinbase_update(2 + static_cast<std::uint64_t>(i), i, coinbase_mid, coinbase_time));
+    results.push_back(measure("coinbase_update_6_changes_on_40000_levels", 2, 7, 600, [&](int i) {
+        if (!coinbase.decode(coinbase_updates[static_cast<std::size_t>(i)], received).book)
             std::abort();
     }));
 

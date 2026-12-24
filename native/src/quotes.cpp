@@ -1,6 +1,4 @@
 #include "arb/quotes.hpp"
-#include "arb/coinbase_l2.hpp"
-#include "arb/kraken_l2.hpp"
 #include "ws_cooldown.hpp"
 #include "ws_session.hpp"
 #include <algorithm>
@@ -159,27 +157,10 @@ Metadata lookup_market(Producer &producer, const Adapter &a, const ScanOptions &
 
 WireFeed book_feed(const string &venue, const Metadata &meta, const Get &get) {
     const auto &product = meta.product;
-    if (venue == "kraken") {
-        KrakenL2 decoder(product);
-        return {decoder.endpoint(), decoder.subscription(),
-                [decoder = std::move(decoder)](const string &text, Millis received) mutable {
-                    WireFrame frame;
-                    frame.book = decoder.apply(parse_wire(text), received);
-                    return frame;
-                }};
-    }
-    if (venue == "coinbase") {
-        CoinbaseL2 decoder(product);
-        return {decoder.endpoint(), decoder.subscription(),
-                [decoder = std::move(decoder)](const string &text, Millis received) mutable {
-                    WireFrame frame;
-                    const auto data = parse_wire(text);
-                    frame.book = decoder.apply(data, received);
-                    if (frame.book)
-                        frame.sequence = data.at("sequence_num").get<std::uint64_t>();
-                    return frame;
-                }};
-    }
+    if (venue == "kraken")
+        return make_kraken_book_wire(product);
+    if (venue == "coinbase")
+        return make_coinbase_book_wire(product);
     return make_wire_feed(venue, product, true, get, meta.market.get());
 }
 

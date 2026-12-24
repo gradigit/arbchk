@@ -42,6 +42,10 @@ string wire_product(const string &venue, const string &base, const string &quote
 std::size_t live_depth_limit(const string &venue);
 WireFeed make_wire_feed(const string &venue, const string &product, bool book, const Get &get,
                         const Market *market = nullptr);
+// Kraken and Coinbase keep their books with their own decoders (kraken_l2.hpp,
+// coinbase_l2.hpp); these are the feeds that carry them.
+WireFeed make_kraken_book_wire(const string &product);
+WireFeed make_coinbase_book_wire(const string &product);
 WireFeed make_lbank_wire(const string &product, bool book, const Get &get);
 WireFeed make_bitstamp_wire(const string &product, bool book, const Get &get);
 

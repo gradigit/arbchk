@@ -215,7 +215,7 @@ if(BUILD_TESTING)
   arb_test_warnings(arb-hotpath-bench)
   # It replaces operator new and delete with counting malloc/free wrappers.
   target_compile_options(arb-hotpath-bench PRIVATE -Wno-mismatched-new-delete)
-  target_link_libraries(arb-hotpath-bench PRIVATE arbcore)
+  target_link_libraries(arb-hotpath-bench PRIVATE arbcore ZLIB::ZLIB)
   add_test(NAME hotpath-allocations COMMAND arb-hotpath-bench --check)
   add_executable(arb-live-pricing-bench EXCLUDE_FROM_ALL native/tests/live_pricing_bench.cpp)
   arb_test_warnings(arb-live-pricing-bench)

@@ -6,8 +6,6 @@
 #include "arb/route_research.hpp"
 #include "mixed_quote.hpp"
 #include "scan_fx.hpp"
-#include "arb/coinbase_l2.hpp"
-#include "arb/kraken_l2.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -42,24 +40,11 @@ WireFeed live_book_feed(const Adapter &adapter, const Market &market) {
         // The listing's base and quote are already in the stream's naming (BTC, not XBT).
         if (product != market.base + "/" + market.quote)
             throw std::invalid_argument("Kraken stream product disagrees with catalog");
-        return {KrakenL2(product).endpoint(), KrakenL2(product).subscription(),
-                [decoder = KrakenL2(product)](const string &text, Millis received) mutable {
-                    WireFrame frame;
-                    frame.book = decoder.apply(parse_wire(text), received);
-                    return frame;
-                }};
+        return make_kraken_book_wire(product);
     }
     if (market.id != product)
         throw std::invalid_argument("Coinbase stream product disagrees with catalog");
-    return {CoinbaseL2(product).endpoint(), CoinbaseL2(product).subscription(),
-            [decoder = CoinbaseL2(product)](const string &text, Millis received) mutable {
-                WireFrame frame;
-                const auto data = parse_wire(text);
-                frame.book = decoder.apply(data, received);
-                if (frame.book)
-                    frame.sequence = data.at("sequence_num").get<std::uint64_t>();
-                return frame;
-            }};
+    return make_coinbase_book_wire(product);
 }
 
 RegionalFxStream::RegionalFxStream(WireFeed feed, bool require_exchange_clock, std::size_t max_message_bytes,

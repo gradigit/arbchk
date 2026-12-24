@@ -865,26 +865,33 @@ Millis now_ms() {
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
-Millis iso_ms(const string &value) {
-    const string_view s(value);
+const char *read_iso_ms(std::string_view s, Millis &out) noexcept {
+    const char *why = nullptr;
     auto number = [&](size_t i, size_t n) {
-        if (i + n > s.size())
-            throw std::invalid_argument("incomplete ISO timestamp");
+        if (i + n > s.size()) {
+            why = why ? why : "incomplete ISO timestamp";
+            return 0;
+        }
         int x = 0;
         for (const char c : s.substr(i, n)) {
-            if (!digit(c))
-                throw std::invalid_argument("invalid ISO timestamp digit");
+            if (!digit(c)) {
+                why = why ? why : "invalid ISO timestamp digit";
+                return 0;
+            }
             x = 10 * x + c - '0';
         }
         return x;
     };
     if (s.size() < 20 || s[4] != '-' || s[7] != '-' || (s[10] != 'T' && s[10] != 't') || s[13] != ':' ||
         s[16] != ':')
-        throw std::invalid_argument("invalid ISO timestamp format");
-    const year_month_day date = year(number(0, 4)) / number(5, 2) / number(8, 2);
+        return "invalid ISO timestamp format";
+    const int y = number(0, 4), mon = number(5, 2), d = number(8, 2);
     const int h = number(11, 2), m = number(14, 2), sec = number(17, 2);
+    if (why)
+        return why;
+    const year_month_day date = year(y) / mon / d;
     if (!date.ok() || h > 23 || m > 59 || sec > 59)
-        throw std::invalid_argument("invalid ISO clock");
+        return "invalid ISO clock";
     size_t i = 19;
     int fraction = 0;
     if (s[i] == '.') {
@@ -892,21 +899,31 @@ Millis iso_ms(const string &value) {
         for (int scale = 100; i < s.size() && digit(s[i]); ++i, scale /= 10)
             fraction += scale * (s[i] - '0');
         if (i == first)
-            throw std::invalid_argument("empty fractional second");
+            return "empty fractional second";
     }
     int offset_minutes = 0;
     if (i + 6 == s.size() && (s[i] == '+' || s[i] == '-') && s[i + 3] == ':') {
-        int hours = number(i + 1, 2), mins = number(i + 4, 2);
+        const int hours = number(i + 1, 2), mins = number(i + 4, 2);
+        if (why)
+            return why;
         if (hours > 23 || mins > 59)
-            throw std::invalid_argument("invalid ISO offset");
+            return "invalid ISO offset";
         offset_minutes = (hours * 60 + mins) * (s[i] == '-' ? -1 : 1);
     } else if (i + 1 != s.size() || (s[i] != 'Z' && s[i] != 'z')) {
-        throw std::invalid_argument("ISO timestamp requires an offset");
+        return "ISO timestamp requires an offset";
     }
-    return duration_cast<milliseconds>(sys_days(date).time_since_epoch() + hours(h) +
-                                       minutes(m - offset_minutes) + seconds(sec))
-               .count() +
-           fraction;
+    out = duration_cast<milliseconds>(sys_days(date).time_since_epoch() + hours(h) +
+                                      minutes(m - offset_minutes) + seconds(sec))
+              .count() +
+          fraction;
+    return nullptr;
+}
+
+Millis iso_ms(const string &value) {
+    Millis result{};
+    if (const char *why = read_iso_ms(value, result))
+        throw std::invalid_argument(why);
+    return result;
 }
 
 Json pair_levels(const Json &rows) {

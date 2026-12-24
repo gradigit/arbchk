@@ -28,19 +28,21 @@ void count_frame() noexcept {
     fast_frames.fetch_add(1, std::memory_order_relaxed);
 }
 
-namespace {
-// The text between the quotes of a string token, or nothing for any other token.
-bool string_token(json::value value, std::string_view &text) {
-    text = value.raw_json_token();
+std::string_view token(json::value value) {
+    auto text = value.raw_json_token();
     while (!text.empty() &&
            (text.back() == ' ' || text.back() == '\t' || text.back() == '\n' || text.back() == '\r'))
         text.remove_suffix(1);
+    return text;
+}
+
+bool string_token(json::value value, std::string_view &text) {
+    text = token(value);
     if (text.size() < 2 || text.front() != '"' || text.back() != '"')
         return false;
     text = text.substr(1, text.size() - 2);
     return true;
 }
-} // namespace
 
 bool read_string_levels(json::value rows, Ladder &side, std::size_t limit) {
     json::array levels;

@@ -8,6 +8,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace arb {
@@ -56,6 +57,8 @@ std::vector<Adapter> regional();
 string scalar(const Json &value); // exact string or integer; throws on invalid types
 string upper(string), lower(string), escape(const string &);
 Millis now_ms(), iso_ms(const string &);
+// iso_ms without the exception: null and the time, or why the text is not one.
+const char *read_iso_ms(std::string_view text, Millis &out) noexcept;
 Json parse_wire(const string &); // decimal tokens retained as exact strings
 Book make_book(Response response, Json bids, Json asks, std::optional<Millis> exchange_ms = {});
 Json pair_levels(const Json &rows);   // first two elements as strings

@@ -34,6 +34,8 @@ class Ladder {
 
     Ladder() = default;
     explicit Ladder(bool bids) : order_(bids ? Order::descending : Order::ascending) {}
+    // For a side kept in an order of the holder's choosing, such as worst first.
+    explicit Ladder(Order order) : order_(order) {}
 
     // Bids descend and asks ascend. A snapshot built without a side learns its
     // order from the first two levels; one level fits either side.

@@ -34,11 +34,19 @@ void count_frame() noexcept;
 class Reader {
   public:
     simdjson::simdjson_result<json::document> open(std::string_view raw) {
-        if (padded_.capacity() < raw.size() + simdjson::SIMDJSON_PADDING)
-            padded_.reserve(2 * (raw.size() + simdjson::SIMDJSON_PADDING));
+        const auto needed = raw.size() + simdjson::SIMDJSON_PADDING;
+        if (padded_.capacity() < needed)
+            padded_.reserve(raw.size() < large_frame_bytes ? 2 * needed : needed);
         padded_.assign(raw);
         return parser_.iterate(padded_.data(), padded_.size(), padded_.capacity());
     }
+    // Gives back what one unusually large frame made the buffers grow to.
+    void release() {
+        padded_ = std::string();
+        parser_ = json::parser();
+    }
+
+    static constexpr std::size_t large_frame_bytes = 64 * 1024;
 
   private:
     json::parser parser_;
@@ -47,6 +55,13 @@ class Reader {
 
 // Frames larger than this are left to the reference decoder.
 inline constexpr std::size_t max_frame_bytes = 1 << 20;
+
+// A value's token exactly as the frame wrote it, for a scalar.
+std::string_view token(json::value value);
+// The text between the quotes of a string token; false for any other token.
+// Escapes are left as written, so a caller comparing or parsing the text
+// declines every string that uses one.
+bool string_token(json::value value, std::string_view &text);
 
 // Appends [["price","amount"],...] to `side`. False unless the rows are a
 // nonempty array of at most `limit` two-string levels, each a plain decimal,
