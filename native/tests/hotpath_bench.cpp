@@ -106,6 +106,24 @@ string okx_frame(const char *action, int levels, int step, long long mid_tenths,
            R"(,"seqId":)" + std::to_string(sequence) + "}]}";
 }
 
+string bybit_side(const char *name, int levels, long long first_tenths, int step, long long amount) {
+    string side = string("\"") + name + "\":[";
+    for (int i = 0; i < levels; ++i)
+        side += string(i ? "," : "") + "[\"" + fixed(first_tenths + static_cast<long long>(i) * step, 1) +
+                "\",\"" + fixed(amount + i, 6) + "\"]";
+    return side + "]";
+}
+
+string bybit_frame(const char *type, int levels, int step, long long mid_tenths, std::int64_t update,
+                   Millis time) {
+    return string(R"({"topic":"orderbook.50.BTCUSDT","type":")") + type + R"(","ts":)" +
+           std::to_string(time + 2) + R"(,"data":{"s":"BTCUSDT",)" +
+           bybit_side("b", levels, mid_tenths - 1, -step, 2000000 + update % 1000) + "," +
+           bybit_side("a", levels, mid_tenths + 1, step, 1000000 + update % 1000) + R"(,"u":)" +
+           std::to_string(update) + R"(,"seq":)" + std::to_string(7000000 + update) + R"(},"cts":)" +
+           std::to_string(time) + "}";
+}
+
 string iso(Millis ms) {
     using namespace std::chrono;
     return std::format("{:%FT%T}", sys_time<microseconds>{milliseconds{ms}}) + "Z";
@@ -240,8 +258,19 @@ int main(int argc, char **argv) {
     std::vector<string> deltas;
     for (int i = 0; i < 7 * 400; ++i)
         deltas.push_back(okx_frame("update", 3, 7, 671234, 1000 + i, 1001 + i, received - 5));
-    results.push_back(measure("okx_delta_3x3_on_400_levels", 125, 7, 400, [&](int i) {
+    results.push_back(measure("okx_delta_3x3_on_400_levels", 2, 7, 400, [&](int i) {
         if (!okx.decode(deltas[static_cast<std::size_t>(i)], received).book)
+            std::abort();
+    }));
+
+    auto bybit = make_wire_feed("bybit", "BTCUSDT", true, {});
+    if (!bybit.decode(bybit_frame("snapshot", 50, 1, 671234, 1, received - 5), received).book)
+        std::abort();
+    std::vector<string> bybit_deltas;
+    for (int i = 0; i < 7 * 400; ++i)
+        bybit_deltas.push_back(bybit_frame("delta", 3, 7, 671234, 2 + i, received - 5));
+    results.push_back(measure("bybit_delta_3x3_on_50_levels", 2, 7, 400, [&](int i) {
+        if (!bybit.decode(bybit_deltas[static_cast<std::size_t>(i)], received).book)
             std::abort();
     }));
 

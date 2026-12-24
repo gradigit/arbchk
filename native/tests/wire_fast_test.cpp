@@ -1280,6 +1280,453 @@ void coinbase_returns_to_fixed_point() {
                                std::to_string(updates) + " further updates, not on the thirty-second");
 }
 
+// ---- OKX and Bybit: absolute sizes inside a fixed depth, each frame chained to the one before
+// it by sequence numbers.
+
+struct DepthVenue {
+    const char *id, *product;
+    std::size_t limit;
+    bool okx;
+};
+constexpr DepthVenue okx_books{"okx", "BTC-USDT", 400, true}, bybit_books{"bybit", "BTCUSDT", 50, false};
+
+using LevelTokens = std::vector<std::pair<string, string>>;
+
+// One book frame as tokens, so that any part can be replaced by any JSON text.
+struct DepthText {
+    bool okx = true, snapshot = false, shuffled = false, spaced = false;
+    string product, topic, kind, time, sent, previous, sequence, update, checksum = "-855196043";
+    LevelTokens bids, asks;
+    string bids_override, asks_override, root_extra, row_extra, arg_extra, level_tail;
+    std::size_t rows = 1;
+
+    string side(const LevelTokens &levels, const string &replacement) const {
+        if (!replacement.empty())
+            return replacement;
+        std::vector<string> out;
+        for (const auto &[price, size] : levels)
+            out.push_back("[" + price + (spaced ? " , " : ",") + size + level_tail + "]");
+        return list(out);
+    }
+
+    string text(Random &random) const {
+        const auto bid_side = side(bids, bids_override), ask_side = side(asks, asks_override);
+        if (okx) {
+            const auto arg =
+                object(random, {{"channel", R"("books")"}, {"instId", product}}, shuffled, spaced, arg_extra);
+            const auto row = object(random,
+                                    {{"asks", ask_side},
+                                     {"bids", bid_side},
+                                     {"ts", time},
+                                     {"checksum", checksum},
+                                     {"prevSeqId", previous},
+                                     {"seqId", sequence}},
+                                    shuffled, spaced, row_extra);
+            return object(random,
+                          {{"arg", arg}, {"action", kind}, {"data", list(std::vector<string>(rows, row))}},
+                          shuffled, spaced, root_extra);
+        }
+        const auto data = object(
+            random, {{"s", product}, {"b", bid_side}, {"a", ask_side}, {"u", update}, {"seq", sequence}},
+            shuffled, spaced, row_extra);
+        return object(random, {{"topic", topic}, {"type", kind}, {"ts", sent}, {"data", data}, {"cts", time}},
+                      shuffled, spaced, root_extra);
+    }
+};
+
+const char *const wide_tokens[] = {R"("67123.1234567890123456789")", R"("12345678901234567890.5")",
+                                   R"("0.00000000000000000001")", R"("1234567890123456789")"};
+
+const char *const odd_kinds[] = {R"("partial")", R"("Snapshot")",      R"("snapshot")", R"("update")",
+                                 R"("delta")",   R"("snap\u0073hot")", "null",          "7",
+                                 R"("")"};
+
+const char *const odd_stamps[] = {"0",
+                                  R"("0")",
+                                  "-5",
+                                  R"("abc")",
+                                  "99999999999999999999",
+                                  "1700001410533",
+                                  R"("1700001410533")",
+                                  R"("1700001410533.5")",
+                                  "1700001410533.5",
+                                  "null",
+                                  R"("")",
+                                  R"("9223372036854775808")",
+                                  "1e12",
+                                  R"(" 1700001410533")"};
+
+const char *const odd_checksums[] = {R"("12")", "1.5", "null", "99999999999999999999", "-0", "[1]", "012"};
+
+// What may follow the price and the size in a level. The reference decoder reads those fields
+// only as JSON, so a string that is not valid JSON there is the case that matters.
+const char *const odd_tails[] = {
+    R"(,"0")",          R"(,"0","3","9")", ",0,3", R"(,"\u0030","3")", R"(,"0",null)",
+    R"(,"0","")",       R"(,"0","3")",     "",     R"(,"\q","3")",     R"(,"0","\u12")",
+    R"(,"\ud83d","3")", R"(,"0","a\")"};
+
+class DepthStream {
+  public:
+    DepthStream(DepthVenue venue, std::uint64_t seed) : venue_(venue), random_(seed) {}
+
+    // The next frame, and whether it is one the venue would ordinarily send.
+    std::pair<string, bool> next() {
+        candidate_ = model_;
+        time_ = received - 5 - static_cast<Millis>(pick(random_, 200));
+        const bool chained = live_ ? !chance(random_, 40) : chance(random_, 10);
+        ordinary_ = live_ || !chained ? !chance(random_, 3) : false;
+        auto frame = chained ? delta() : snapshot();
+        return {ordinary_ ? frame.text(random_) : irregular(std::move(frame)), ordinary_};
+    }
+
+    // What the reference decoder made of it.
+    void saw(const string &expected) {
+        if (expected.starts_with("threw ")) {
+            live_ = false; // the caller starts both decoders again
+            return;
+        }
+        if (expected.find("\"book\"") == string::npos)
+            return; // a heartbeat or an acknowledgement
+        sequence_ = Json::parse(expected).at("sequence").get<std::uint64_t>();
+        update_ = pending_update_;
+        // An irregular frame that was taken may have changed more than this model knows. Most of
+        // the time the venue is made to start again; otherwise the chain carries on from it.
+        live_ = ordinary_ || chance(random_, 4);
+        if (ordinary_)
+            model_ = candidate_;
+    }
+
+  private:
+    using Side = std::map<std::uint64_t, std::uint64_t>; // price in tenths to size in ten-thousandths
+    struct Model {
+        Side bids, asks;
+    };
+
+    DepthVenue venue_;
+    Random random_;
+    Model model_, candidate_;
+    bool live_ = false, ordinary_ = true;
+    std::uint64_t sequence_ = 1000, update_ = 0, pending_update_ = 0;
+    Millis time_ = received - 5;
+
+    string price(std::uint64_t tenths) {
+        return in_quotes(chance(random_, 8) ? respelled(random_, tenths, 1) : decimal(tenths, 1));
+    }
+    string amount(std::uint64_t units) {
+        return in_quotes(chance(random_, 8) ? respelled(random_, units, 4) : decimal(units, 4));
+    }
+
+    DepthText blank(bool snapshot) {
+        DepthText frame;
+        frame.okx = venue_.okx;
+        frame.snapshot = snapshot;
+        frame.product = in_quotes(venue_.product);
+        frame.topic = in_quotes(string("orderbook.50.") + venue_.product);
+        frame.kind = snapshot ? R"("snapshot")" : venue_.okx ? R"("update")" : R"("delta")";
+        frame.time = venue_.okx ? in_quotes(std::to_string(time_)) : std::to_string(time_);
+        frame.sent = std::to_string(time_ + 2);
+        frame.level_tail = venue_.okx ? R"(,"0","3")" : "";
+        frame.shuffled = chance(random_, 12);
+        frame.spaced = chance(random_, 12);
+        return frame;
+    }
+
+    DepthText snapshot() {
+        auto frame = blank(true);
+        const auto levels =
+            chance(random_, 10) ? venue_.limit : 1 + pick(random_, std::min<std::size_t>(venue_.limit, 30));
+        const std::uint64_t middle = 100'000 + pick(random_, 5'000'000);
+        candidate_ = {};
+        for (std::size_t i = 0; i < levels; ++i) {
+            candidate_.bids[middle - 1 - 3 * i] = 1 + pick(random_, 90'000'000);
+            candidate_.asks[middle + 1 + 3 * i] = 1 + pick(random_, 90'000'000);
+        }
+        for (auto level = candidate_.bids.rbegin(); level != candidate_.bids.rend(); ++level)
+            frame.bids.emplace_back(price(level->first), amount(level->second));
+        for (const auto &[tenths, units] : candidate_.asks)
+            frame.asks.emplace_back(price(tenths), amount(units));
+        frame.previous = "-1";
+        frame.sequence = std::to_string(sequence_ + 1 + pick(random_, 1000));
+        pending_update_ = 1 + pick(random_, 1000);
+        frame.update = std::to_string(pending_update_);
+        return frame;
+    }
+
+    // A few levels resized, removed or added on each side, never crossing the book.
+    DepthText delta() {
+        auto frame = blank(false);
+        auto changes = pick(random_, 16); // two bits a side
+        if (changes == 0)
+            changes = 1 + pick(random_, 15);
+        const auto change = [&](Side &side, bool bids, LevelTokens &rows, std::size_t count) {
+            const auto &other = bids ? candidate_.asks : candidate_.bids;
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto kind = pick(random_, 4);
+                if (side.empty() || kind == 0) {
+                    // A new level, or a new size at a price near the touch.
+                    std::uint64_t tenths = 100'000 + pick(random_, 1000);
+                    if (!other.empty())
+                        tenths = bids ? other.begin()->first - 1 - pick(random_, 60)
+                                      : other.rbegin()->first + 1 + pick(random_, 60);
+                    else if (!side.empty())
+                        tenths = side.begin()->first + pick(random_, 30);
+                    side[tenths] = 1 + pick(random_, 90'000'000);
+                    rows.emplace_back(price(tenths), amount(side[tenths]));
+                    if (side.size() > venue_.limit) {
+                        // The venue drops the level that fell out of the depth.
+                        const auto worst = bids ? side.begin() : std::prev(side.end());
+                        if (worst->first != tenths) {
+                            rows.emplace_back(price(worst->first), R"("0")");
+                            side.erase(worst);
+                        }
+                    }
+                    continue;
+                }
+                auto level = std::next(side.begin(), static_cast<std::ptrdiff_t>(pick(random_, side.size())));
+                if (kind == 1 && side.size() > 1) {
+                    rows.emplace_back(price(level->first), chance(random_, 2) ? R"("0")" : R"("0.0000")");
+                    side.erase(level);
+                } else {
+                    level->second = 1 + pick(random_, 90'000'000);
+                    rows.emplace_back(price(level->first), amount(level->second));
+                }
+            }
+        };
+        change(candidate_.bids, true, frame.bids, changes & 3);
+        change(candidate_.asks, false, frame.asks, changes >> 2);
+        frame.previous = std::to_string(sequence_);
+        frame.sequence = std::to_string(sequence_ + (venue_.okx ? 1 : 0) + pick(random_, 5));
+        pending_update_ = update_ + 1;
+        frame.update = std::to_string(pending_update_);
+        return frame;
+    }
+
+    string control() {
+        static const char *const okx[] = {
+            "pong",
+            R"({"event":"subscribe","arg":{"channel":"books","instId":"BTC-USDT"},"connId":"a4d3ae55"})",
+            R"({"event":"subscribe","arg":{"channel":"books","instId":"ETH-USDT"}})",
+            R"({"event":"error","code":"60012","msg":"Illegal request"})",
+            R"({"event":"error","code":"60014","msg":"Requests too frequent"})",
+            R"({"event":"error","code":"64008","msg":"The connection will soon be closed"})",
+            R"({"event":"notice","code":"64008"})"};
+        static const char *const bybit[] = {
+            R"({"success":true,"ret_msg":"pong","conn_id":"0970e817","op":"ping"})",
+            R"({"op":"pong","args":["1700001410538"],"conn_id":"0970e817"})",
+            R"({"success":true,"ret_msg":"subscribe","conn_id":"0970e817","req_id":"arb-check","op":"subscribe"})",
+            R"({"success":false,"ret_msg":"error:handler not found","req_id":"arb-check","op":"subscribe"})",
+            R"({"success":true,"ret_msg":"","req_id":"other","op":"subscribe"})"};
+        return venue_.okx ? okx[pick(random_, std::size(okx))] : bybit[pick(random_, std::size(bybit))];
+    }
+
+    // One irregularity, chosen at random.
+    string irregular(DepthText frame) {
+        auto &levels = chance(random_, 2) ? frame.bids : frame.asks;
+        auto *level = levels.empty() ? nullptr : &levels[pick(random_, levels.size())];
+        switch (pick(random_, 26)) {
+        case 0: // a price or size written unusually
+            if (level)
+                (chance(random_, 2) ? level->first : level->second) =
+                    odd_tokens[pick(random_, std::size(odd_tokens))];
+            break;
+        case 1:
+            frame.sequence = odd_sequences[pick(random_, std::size(odd_sequences))];
+            break;
+        case 2:
+            (venue_.okx ? frame.previous : frame.update) =
+                odd_sequences[pick(random_, std::size(odd_sequences))];
+            break;
+        case 3:
+            (chance(random_, 2) ? frame.bids_override : frame.asks_override) =
+                odd_sides[pick(random_, std::size(odd_sides))];
+            break;
+        case 4:
+            (chance(random_, 3)   ? frame.root_extra
+             : chance(random_, 2) ? frame.row_extra
+                                  : frame.arg_extra) = odd_fields[pick(random_, std::size(odd_fields))];
+            break;
+        case 5: {
+            const char *const products[] = {
+                R"("ETH-USDT")",      R"("ETHUSDT")",      "7",    "null", R"("BTC-USDT ")",
+                R"("BTC\u002dUSDT")", R"("BTCUSD\u0054")", R"("")"};
+            (venue_.okx || chance(random_, 2) ? frame.product : frame.topic) =
+                products[pick(random_, std::size(products))];
+            break;
+        }
+        case 6:
+            frame.kind = odd_kinds[pick(random_, std::size(odd_kinds))];
+            break;
+        case 7:
+            (chance(random_, 4) ? frame.sent : frame.time) = odd_stamps[pick(random_, std::size(odd_stamps))];
+            break;
+        case 8: // a frame went missing
+            if (venue_.okx)
+                frame.previous = std::to_string(sequence_ + 1 + pick(random_, 3));
+            else
+                frame.update = std::to_string(update_ + 2 + pick(random_, 3));
+            break;
+        case 9: // the sequence number stands still, or goes back
+            if (venue_.okx) {
+                frame.sequence = frame.previous;
+                if (chance(random_, 2)) {
+                    frame.bids.clear();
+                    frame.asks.clear();
+                }
+            } else {
+                frame.sequence = std::to_string(sequence_ > 3 ? sequence_ - 1 - pick(random_, 3) : 0);
+            }
+            break;
+        case 10: // nothing changed, yet the chain moved on
+            frame.bids.clear();
+            frame.asks.clear();
+            break;
+        case 11: // a bid at an ask's price
+            if (!frame.asks.empty())
+                frame.bids.insert(frame.bids.begin(), frame.asks.front());
+            else if (!model_.asks.empty())
+                frame.bids.emplace_back(in_quotes(decimal(model_.asks.begin()->first, 1)), R"("1.5")");
+            break;
+        case 12: // out of order, or a price twice
+            if (levels.size() > 1)
+                std::swap(levels.front(), levels.back());
+            else if (level)
+                levels.push_back(*level);
+            break;
+        case 13: { // more levels than the depth, or than an update may carry
+            const auto most = venue_.limit * (frame.snapshot ? 1 : 2) + pick(random_, 2);
+            std::uint64_t tenths = 90'000'000;
+            while (frame.asks.size() < most)
+                frame.asks.emplace_back(in_quotes(decimal(tenths += 3, 1)), R"("1.5")");
+            break;
+        }
+        case 14: // nothing at a price, said in a snapshot too
+            if (level)
+                level->second = chance(random_, 2) ? R"("0")" : R"("0.000")";
+            break;
+        case 15: // more digits than fixed point holds
+            if (level)
+                (chance(random_, 2) ? level->first : level->second) =
+                    wide_tokens[pick(random_, std::size(wide_tokens))];
+            break;
+        case 16:
+            if (venue_.okx)
+                frame.checksum = odd_checksums[pick(random_, std::size(odd_checksums))];
+            else
+                frame.root_extra = chance(random_, 2) ? R"(,"op":"pong")" : R"(,"op":"subscribe")";
+            break;
+        case 17: // no row, or two
+            if (venue_.okx)
+                frame.rows = chance(random_, 2) ? 0 : 2;
+            else
+                frame.row_extra = chance(random_, 2) ? R"(,"s":"BTCUSDT")" : R"(,"u":7)";
+            break;
+        case 18:
+            frame.level_tail = odd_tails[pick(random_, std::size(odd_tails))];
+            break;
+        case 19:
+            frame.row_extra =
+                venue_.okx ? (chance(random_, 2) ? R"(,"instId":"BTC-USDT")" : R"(,"instId":"ETH-USDT")")
+                           : (chance(random_, 2) ? R"(,"t":1700001410533)" : R"(,"seq":"12")");
+            break;
+        case 20:
+            return control();
+        case 21: // the same JSON in another order and spacing
+            frame.shuffled = true;
+            frame.spaced = chance(random_, 2);
+            break;
+        case 22: // one side missing altogether
+            (chance(random_, 2) ? frame.bids_override : frame.asks_override) = "[]";
+            break;
+        default:
+            return damaged(random_, frame.text(random_));
+        }
+        return frame.text(random_);
+    }
+};
+
+void depth_matches_reference(DepthVenue venue, std::uint64_t seed, std::uint64_t frames) {
+    DepthStream stream(venue, seed);
+    const auto fresh = [&] { return make_wire_feed(venue.id, venue.product, true, {}); };
+    auto reference = fresh(), subject = fresh();
+    const auto fast_before = wire_fast_frames();
+    std::uint64_t published = 0, plain_published = 0, ordinary = 0, irregular = 0, thrown = 0;
+    for (std::uint64_t i = 0; i < frames; ++i) {
+        const auto [text, plain] = stream.next();
+        ++(plain ? ordinary : irregular);
+        const auto expected = outcome(reference, text, false);
+        const auto actual = outcome(subject, text, true);
+        require(expected == actual, string("fast and reference ") + venue.id +
+                                        " book decoders disagree on\n" + text + "\nreference: " + expected +
+                                        "\nfast:      " + actual);
+        if (expected.starts_with("threw ")) {
+            // A decoder that threw is discarded with its connection.
+            ++thrown;
+            reference = fresh();
+            subject = fresh();
+        } else if (expected.find("\"book\"") != string::npos) {
+            ++published;
+            plain_published += plain;
+        }
+        stream.saw(expected);
+    }
+    const auto fast_frames = wire_fast_frames() - fast_before;
+    const auto mix = " (" + std::to_string(ordinary) + " ordinary, " + std::to_string(irregular) +
+                     " irregular, " + std::to_string(published) + " published, " + std::to_string(thrown) +
+                     " thrown, " + std::to_string(fast_frames) + " fast)";
+    require(published > frames / 2, string("the ") + venue.id + " generator published too few books" + mix);
+    require(irregular > frames / 5 && thrown > frames / 20 && plain_published * 10 > ordinary * 9,
+            string("the ") + venue.id + " generator lost its mix of frames" + mix);
+    // An ordinary frame goes through the fast decoder unless a value beyond fixed point came first.
+    require(fast_frames * 10 > plain_published * 8,
+            string("the fast ") + venue.id + " decoder handled too few ordinary frames" + mix);
+}
+
+// A value beyond fixed point moves the book to exact arithmetic until the venue sends the book
+// whole again; the fast decoder stands aside for that long and no longer.
+void depth_returns_to_fixed_point() {
+    for (const auto venue : {okx_books, bybit_books}) {
+        auto feed = make_wire_feed(venue.id, venue.product, true, {});
+        std::uint64_t sequence = 10, update = 1;
+        const auto frame = [&](bool snapshot, const string &bids, const string &asks) {
+            const auto before = sequence++;
+            if (venue.okx)
+                return R"({"arg":{"channel":"books","instId":"BTC-USDT"},"action":")" +
+                       string(snapshot ? "snapshot" : "update") + R"(","data":[{"asks":)" + asks +
+                       R"(,"bids":)" + bids + R"(,"ts":"1700001410533","checksum":1,"prevSeqId":)" +
+                       (snapshot ? string("-1") : std::to_string(before)) + R"(,"seqId":)" +
+                       std::to_string(sequence) + "}]}";
+            return R"({"topic":"orderbook.50.BTCUSDT","type":")" + string(snapshot ? "snapshot" : "delta") +
+                   R"(","ts":1700001410535,"data":{"s":"BTCUSDT","b":)" + bids + R"(,"a":)" + asks +
+                   R"(,"u":)" + std::to_string(update++) + R"(,"seq":)" + std::to_string(sequence) +
+                   R"(},"cts":1700001410533})";
+        };
+        const string tail = venue.okx ? R"(,"0","1")" : "";
+        const auto level = [&](const string &price, const string &size) {
+            return R"([[")" + price + R"(",")" + size + '"' + tail + "]]";
+        };
+        const auto fast_frames = [&](const string &text) {
+            const auto before = wire_fast_frames();
+            const auto seen = outcome(feed, text, true);
+            require(seen.find("\"book\"") != string::npos,
+                    string(venue.id) + " frame was not published: " + seen);
+            return wire_fast_frames() - before;
+        };
+        require(fast_frames(frame(true, level("100.1", "1"), level("100.3", "2"))) == 1,
+                string(venue.id) + " snapshot did not use the fast decoder");
+        require(fast_frames(frame(false, level("100.0", "3"), "[]")) == 1,
+                string(venue.id) + " update did not use the fast decoder");
+        require(fast_frames(frame(false, level("99.9", "0.12345678901234567890"), "[]")) == 0,
+                string(venue.id) + " value beyond fixed point used the fast decoder");
+        require(fast_frames(frame(false, level("99.8", "1"), "[]")) == 0,
+                string(venue.id) + " fast decoder ran on a book held in exact arithmetic");
+        update = 1;
+        require(fast_frames(frame(true, level("100.1", "1"), level("100.3", "2"))) == 1,
+                string(venue.id) + " did not return to fixed point with a new snapshot");
+        require(fast_frames(frame(false, "[]", level("100.2", "5"))) == 1,
+                string(venue.id) + " update after the return did not use the fast decoder");
+    }
+}
+
 void fast_decoder_can_be_switched_off() {
     auto feed = make_binance_wire("BTCUSDT", true, {});
     const auto frame = [](int id) {
@@ -1303,6 +1750,9 @@ void test_wire_fast() {
     coinbase_returns_to_fixed_point();
     binance_depth_matches_reference();
     kraken_matches_reference(20261225, rounds);
+    depth_returns_to_fixed_point();
+    depth_matches_reference(okx_books, 20261228, rounds / 2);
+    depth_matches_reference(bybit_books, 20261229, rounds / 2);
     coinbase_matches_reference(20261226, 150000, 120, rounds / 2);
     // Books that reach the level cap.
     coinbase_matches_reference(20261227, 48, 30, rounds / 4);
