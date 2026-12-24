@@ -455,7 +455,8 @@ void verify_summary_precision(const ScanOptions &scan) {
     view.toggle_detail();
     screen = view.render(132, 34, 100001, false);
     require(contains(screen, "Native after fees"), "native estimate label still duplicates reporting");
-    require(contains(screen, "+" + cash + " USD / +" + bps + " bps"), "detail lost full precision");
+    require(contains(screen, "+" + cash + " USD / +86.25 bps"),
+            "detail lost the exact cash figure, or left the rate unrounded");
     view.toggle_detail();
 
     valuation.update({{"profit", "-0.0000000000001234567"}, {"bps", "-9.9999"}});

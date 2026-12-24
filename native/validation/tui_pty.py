@@ -270,8 +270,11 @@ class Terminal:
                 self.receive(0.02)
             else:
                 time.sleep(0.01)
-        if self.child.poll() != expected:
-            raise AssertionError(f"exit {self.child.poll()}, expected {expected}; screen={self.screen}")
+        # A crash is told by any failing status: the signal itself, or a sanitizer's own exit code.
+        code = self.child.poll()
+        if not (expected(code) if callable(expected) else code == expected):
+            wanted = "a failing status" if callable(expected) else expected
+            raise AssertionError(f"exit {code}, expected {wanted}; screen={self.screen}")
         while self.receive(0):
             pass
         self.check_mode()
@@ -530,6 +533,22 @@ def exercise(binary):
             t.until(lambda s: "78881" in plain(s), "screen before signal")
             t.child.send_signal(sig)
             t.finish(128 + sig)
+    # A crash gives the terminal back before the process dies: the screen, the cursor, the
+    # keyboard mode, the mouse and the line discipline. Four ways to die: a fatal signal sent
+    # from outside, twice, then a fault and an uncaught failure on the thread that feeds the
+    # screen, which is not the thread that paints it.
+    for cause in (signal.SIGSEGV, signal.SIGABRT, "fault", "terminate"):
+        with Terminal(binary) as t:
+            start(t)
+            book(t, 78883)
+            t.until(lambda s: "78883" in plain(s), "screen before the crash")
+            assert t.output.count(b"\x1b[?1000h") == 1, "the mouse was not on before the crash"
+            if isinstance(cause, str):
+                t.send("fixture_crash", how=cause)
+            else:
+                t.child.send_signal(cause)
+            # What is asserted on the way out is the reset: the modes above, each switched off.
+            t.finish(lambda code: code not in (None, 0))
     with Terminal(binary, fps=120) as t:
         start(t)
         book(t, 78882)
@@ -560,7 +579,7 @@ def exercise(binary):
     result = subprocess.run([binary, "0", "60"], input=b"", capture_output=True, timeout=2, check=False)
     assert result.returncode != 0 and b"\x1b" not in result.stdout, "invalid non-TTY invocation"
     print("PTY focus, depth/tape/omission paging, large market grid, resize, gap, history, output stall, suspend/resume, "
-          "SIGINT/SIGTERM, completion summary and terminal restoration passed.")
+          "SIGINT/SIGTERM, crash recovery, completion summary and terminal restoration passed.")
 
 
 def route_panel(screen, target):

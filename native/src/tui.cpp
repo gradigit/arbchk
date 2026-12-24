@@ -9,12 +9,14 @@
 #include "tui_workspace.hpp"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <charconv>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <fcntl.h>
 #include <limits>
 #include <memory>
@@ -51,16 +53,85 @@ extern "C" void signal_terminal(int sig) {
     throw std::system_error(errno, std::generic_category(), what);
 }
 
+// What gives the terminal back. CAN cancels a partial ANSI command. A frame cut short is
+// released (2026), a link left open is closed, and the keyboard mode pushed on the alternate
+// screen is popped before that screen is left: it has its own stack. Mouse reporting is switched
+// off whether or not it was on: a terminal that never had it ignores the request, and one left
+// reporting would type at the shell on every click.
+constexpr std::string_view terminal_reset{
+    "\x18\x1b]8;;\x1b\\\x1b[0m\x1b[?2026l\x1b[?1006l\x1b[?1000l\x1b[<u\x1b[?2004l\x1b[?25h\x1b[?1049l"};
+
+// A crash must not leave the reader in the alternate screen with no cursor, no echo and a mouse
+// that types. While the terminal is in the program's hands this holds what puts it back: plain
+// data and a lock-free flag, because it is read from a signal handler on whichever thread failed.
+struct CrashRestore {
+    std::atomic<bool> armed{false};
+    int fd = -1;
+    termios saved{};
+} crash_restore;
+static_assert(std::atomic<bool>::is_always_lock_free);
+
+// Only calls that may be made from a signal handler, and one attempt at each: a handler does
+// not wait. Paint still queued for the terminal is discarded so that the reset fits. Whichever
+// thread gets here first does it, once.
+void restore_terminal_now() noexcept {
+    if (!crash_restore.armed.exchange(false))
+        return;
+    tcflush(crash_restore.fd, TCOFLUSH);
+    if (write(crash_restore.fd, terminal_reset.data(), terminal_reset.size()) < 0) {
+        // Nothing more can be done about the screen; the line discipline is still put back.
+    }
+    tcsetattr(STDIN_FILENO, TCSANOW, &crash_restore.saved);
+}
+
+constexpr std::array fatal_signals{SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT};
+std::array<struct sigaction, fatal_signals.size()> fatal_previous{};
+std::terminate_handler previous_terminate = nullptr;
+
+extern "C" void signal_fatal(int sig, siginfo_t *info, void *) {
+    const int error = errno;
+    restore_terminal_now();
+    // The signal goes back to whoever had it: the default action, or a sanitizer's reporter. A
+    // fault happens again when the handler returns, with its true address. A signal that was
+    // sent would not, and the program would carry on with the screen gone, so that one is raised.
+    for (size_t i = 0; i < fatal_signals.size(); ++i)
+        if (fatal_signals[i] == sig)
+            sigaction(sig, &fatal_previous[i], nullptr);
+    if (!info || info->si_code <= 0)
+        raise(sig);
+    errno = error;
+}
+
+[[noreturn]] void terminate_with_terminal() {
+    restore_terminal_now();
+    if (previous_terminate)
+        previous_terminate();
+    std::abort();
+}
+
 class Signals {
     static constexpr std::array numbers{SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGTSTP};
     std::array<struct sigaction, numbers.size()> previous_{};
-    size_t count_ = 0;
+    size_t count_ = 0, fatal_ = 0;
+    stack_t previous_stack_{};
+    bool stacked_ = false;
 
     void restore() noexcept {
         while (count_ > 0) {
             --count_;
             sigaction(numbers[count_], &previous_[count_], nullptr);
         }
+        while (fatal_ > 0) {
+            --fatal_;
+            // A handler that already ran has put the earlier disposition back itself.
+            struct sigaction current{};
+            if (sigaction(fatal_signals[fatal_], nullptr, &current) == 0 &&
+                (current.sa_flags & SA_SIGINFO) && current.sa_sigaction == signal_fatal)
+                sigaction(fatal_signals[fatal_], &fatal_previous[fatal_], nullptr);
+        }
+        if (stacked_)
+            sigaltstack(&previous_stack_, nullptr);
+        stacked_ = false;
     }
 
   public:
@@ -78,8 +149,24 @@ class Signals {
             }
             ++count_;
         }
+        // The crash handlers run on a stack of their own, so that running out of stack on this
+        // thread can still be answered. Failing to install any of this costs only the tidy exit.
+        static std::array<char, 64 * 1024> stack;
+        const stack_t alternate{.ss_sp = stack.data(), .ss_flags = 0, .ss_size = stack.size()};
+        stacked_ = sigaltstack(&alternate, &previous_stack_) == 0;
+        struct sigaction fatal{};
+        fatal.sa_sigaction = signal_fatal;
+        fatal.sa_flags = SA_SIGINFO | SA_ONSTACK;
+        sigemptyset(&fatal.sa_mask);
+        for (int sig : fatal_signals) {
+            if (sigaction(sig, &fatal, &fatal_previous[fatal_]) < 0)
+                break;
+            ++fatal_;
+        }
+        previous_terminate = std::set_terminate(terminate_with_terminal);
     }
     ~Signals() {
+        std::set_terminate(previous_terminate);
         restore();
     }
 };
@@ -145,20 +232,19 @@ class Terminal {
         if (!set_attributes(t))
             fail("enter terminal mode");
         active_ = true;
+        crash_restore.fd = fd_;
+        crash_restore.saved = saved_;
+        crash_restore.armed.store(true);
     }
     void leave() noexcept {
         if (!active_)
             return;
         active_ = false;
+        crash_restore.armed.store(false);
         set_attributes(saved_);
-        // CAN cancels a partial ANSI command. Normally the reader drains immediately.
-        // If a blocked writer fills the tty, discard queued paint so cleanup can fit.
-        // A frame cut short is released (2026), and the keyboard mode pushed on the
-        // alternate screen is popped before that screen is left: it has its own stack.
-        // Mouse reporting is switched off whether or not it was on: a terminal that never had
-        // it ignores the request, and one left reporting would type at the shell on every click.
-        constexpr std::string_view reset{
-            "\x18\x1b[0m\x1b[?2026l\x1b[?1006l\x1b[?1000l\x1b[<u\x1b[?2004l\x1b[?25h\x1b[?1049l"};
+        // Normally the reader drains immediately. If a blocked writer fills the tty, discard
+        // queued paint so cleanup can fit.
+        constexpr auto reset = terminal_reset;
         size_t offset = 0;
         auto deadline = Clock::now() + 150ms;
         bool flushed = false;
@@ -276,7 +362,8 @@ class Screen {
         record_evidence();
     }
     void flush(int fd) {
-        if (!pending())
+        // Once a failing thread has given the terminal back, nothing more is painted on it.
+        if (!pending() || !crash_restore.armed.load(std::memory_order_relaxed))
             return;
         const auto n = write(fd, pending_.data() + sent_, pending_.size() - sent_);
         if (n > 0) {

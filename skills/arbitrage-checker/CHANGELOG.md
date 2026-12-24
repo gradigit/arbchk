@@ -31,6 +31,12 @@
 - The MCP `schema` tool lists the schema names when called without one, as its description says. It printed the `venues` schema.
 - The first screen of `tui` compares the venues. Each venue's bid and ask is followed by its distance in bps from the best bid and the best ask among the venues that quote in the same currency (`best` marks those, `only` a venue with no peer), a `Top of book` line per currency gives the gap between the two best before fees and size, and the priced opportunities sit above the focused venue's book and trades. Wider screens add each venue's own spread and a band that places every bid-to-ask interval on one scale. Venues of one quote currency are listed together. The four tiles for the focused venue are gone; its spread and last trade moved to the headings of its book and tape.
 - Prices on that screen are grouped in threes where the column has room. A price that does not fit as the venue spelled it is shown without the zeros that end its fraction before it is shown as `[wide]`.
+- In `tui`, slippage and profit in basis points are rounded to two places in a route's detail rows, as they already were in its summary. The amounts beside them and the fee rates stay exact; the JSON still carries every digit.
+- The detail view of `tui` (`v`), the list of skipped venues (`o`) and the screen it falls back to in a small terminal keep a market name or a venue's message that is not ASCII (Korean, Chinese) on a UTF-8 terminal, with the columns beside it in place. They were shown as one `?` a byte.
+
+### Fixed
+
+- A crash no longer leaves the terminal in `tui`'s hands. On a fault, an abort or an exception that nothing catches (on any thread), the alternate screen is left, the cursor shown, the keyboard mode popped, mouse reporting and bracketed paste switched off and the line discipline put back before the process dies with the signal it would have died with.
 
 ## [1.10.2] - 2026-12-07
 

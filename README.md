@@ -44,9 +44,11 @@ env ARBCHK_MARKET_DATA=1 ./build/arb-check screen BTC,ETH --venues kraken,coinba
 | Compare the watchlist and inspect a decision | **s**, then **Enter** |
 | Filter positive or full-size results | **p** or **f** in the screener |
 | Inspect routes and capacity | **r**, then **b** |
+| Focus a venue, or page the book or tape under the pointer | click, wheel (**m** gives the mouse back to the terminal) |
+| Read every key, and how to read the venue table | **h** |
 | Leave a panel or quit | **Esc** or **q** |
 
-The terminal asks for two things a recent emulator provides and an older one ignores. Each frame is sent as one synchronized update, so it appears whole however its writes are split. The Kitty keyboard protocol's first level makes **Esc** arrive as a complete sequence, so it acts at once instead of after the 40 ms a lone escape byte must wait; the control keys then arrive as sequences too and keep their meaning, **Ctrl+C** and **Ctrl+Z** included.
+The terminal asks for things a recent emulator provides and an older one ignores. Each frame is sent as one synchronized update, so it appears whole however its writes are split. The Kitty keyboard protocol's first level makes **Esc** arrive as a complete sequence, so it acts at once instead of after the 40 ms a lone escape byte must wait; the control keys then arrive as sequences too and keep their meaning, **Ctrl+C** and **Ctrl+Z** included. It also takes button presses and the wheel (SGR mouse reports) and marks venue names and saved snapshot paths as links (OSC 8). Whatever it switched on is switched off when it leaves, and that includes leaving by a crash: a fault, an abort or an uncaught exception puts the screen, the cursor, the mouse and the line discipline back before the process dies.
 
 For an initial screen, compare the trade and return-cycle results at the same budget. Check the evidence timestamps, depth consumed, FX direction, fee assumptions, native token identity, compatible transfer networks and account limits. A missing input remains unknown. Modelled cash flows assume pre-positioned inventory and may change before any trade or settlement. Each asset uses a separate hypothetical budget. Do not add those rows together.
 

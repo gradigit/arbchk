@@ -1,3 +1,4 @@
+#include "../src/tui_canvas.hpp"
 #include "../src/tui_help.hpp"
 #include "../src/tui_view.hpp"
 #include "../src/tui_workspace.hpp"
@@ -666,6 +667,67 @@ void skipped_venue_pages(const Fixture &f) {
     shows(compact(), "> kraken");
 }
 
+// A market or a venue's message in Korean is kept where the terminal reads UTF-8, with every
+// column where it was, and is plain bytes of the same width where it does not.
+void names_beyond_ascii(const Fixture &f) {
+    TuiView v(f.scan, f.venues);
+    const string korean = "\xed\x95\x9c\xea\xb8\x80/USD", syllable = "\xea\xb0\x80"; // 한글/USD, 가
+    string reason;
+    for (int i = 0; i < 40; ++i)
+        reason += syllable;
+    Json lanes = {{{"venue", "kraken"}, {"channel", "book"}, {"product", korean}, {"quote", "USD"}},
+                  {{"venue", "coinbase"}, {"channel", "book"}, {"product", "BTC-USD"}, {"quote", "USD"}}};
+    Json skipped = Json::array({{{"venue", "bithumb"}, {"channels", {"book"}}, {"reason", reason}}});
+    v.apply({{"event", "start"}, {"asset", "BTC"}, {"size", "0.003"}, {"quote", "USD"},
+             {"max_age_ms", 1500}, {"feeds", lanes}, {"omitted_venues", skipped}});
+    v.apply(book_of("kraken", korean, "USD", "100.25", "100.75"));
+    v.apply(book_of("coinbase", "BTC-USD", "USD", "100.50", "100.80"));
+
+    const auto plain = screen(v); // throws on a byte that is not printable ASCII
+    shows(plain, "kraken     " + string(6, '?') + "/USD"); // six bytes, six marks
+    const auto before = [](const string &row, const string &price) {
+        const auto at = row.find(price);
+        return at == string::npos ? -1 : detail::tui_cells(row.substr(0, at));
+    };
+    for (const bool unicode : {false, true}) {
+        const auto rows = v.lines(120, 32, stamp + 10, unicode);
+        int named = -1, other = -1;
+        for (const auto &row : rows) {
+            if (detail::tui_cells(row) > 120)
+                throw std::runtime_error("a row is wider than the terminal");
+            if (row.find("kraken") != string::npos && before(row, "100.25") >= 0 && named < 0)
+                named = before(row, "100.25");
+            if (row.find("coinbase") != string::npos && before(row, "100.50") >= 0 && other < 0)
+                other = before(row, "100.50");
+            if (unicode && row.starts_with("> kraken") && row.find(korean) == string::npos)
+                throw std::runtime_error("a Korean market name was not kept on a UTF-8 terminal");
+        }
+        if (named < 0 || named != other)
+            throw std::runtime_error("a Korean market name moved the columns beside it");
+    }
+    // A long name is cut at a character and marked, never through the middle of one.
+    for (const int width : {73, 76, 80}) {
+        for (const auto &row : v.lines(width, 24, stamp + 10, true)) {
+            if (detail::tui_cells(row) > width || row.find('?') != string::npos)
+                throw std::runtime_error("a narrow row broke a character or ran past the terminal");
+        }
+    }
+
+    // Eighty cells of reason on a screen 54 wide: two rows, broken between characters. Cut by
+    // bytes, a syllable would be split and lost.
+    v.toggle_omissions();
+    size_t kept = 0;
+    for (const auto &row : v.lines(54, 10, stamp + 10, true)) {
+        if (detail::tui_cells(row) > 54 || row.find('?') != string::npos)
+            throw std::runtime_error("a skipped venue's reason broke a character or ran past the terminal");
+        kept += occurrences(row, syllable);
+    }
+    if (kept != 40)
+        throw std::runtime_error("a skipped venue's reason lost characters");
+    v.toggle_omissions();
+    shows(screen(v), "> kraken");
+}
+
 void bounded_quoted_edges(const Fixture &f) {
     std::vector<Adapter> venues;
     Json feeds = Json::array();
@@ -967,6 +1029,7 @@ void test_tui_view() {
     many_markets(f);
     full_depth_and_tape_pages(f);
     skipped_venue_pages(f);
+    names_beyond_ascii(f);
     bounded_quoted_edges(f);
     workspace_files(f);
     workspace_editor_keys();

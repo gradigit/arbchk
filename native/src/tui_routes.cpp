@@ -136,6 +136,19 @@ string signed_amount(string s) {
     return s;
 }
 
+// Slippage and profit in basis points are worked out, not quoted by a venue, so they are rounded
+// wherever they are shown: twenty digits of a rate say nothing more. The amounts beside them
+// stay exact, and so does a fee rate, which is an input. Text that is not a number is shown as
+// it came.
+string rate(const string &amount, int places, bool show_sign = false) {
+    auto text = compact_amount(amount, places);
+    if (text == "-")
+        return amount;
+    if (!show_sign && text.starts_with('+'))
+        text.erase(0, 1);
+    return text;
+}
+
 string legs(const Json &route, bool products = false) {
     auto market = [&](const Json &leg) {
         return value(leg, "venue") + (products ? " " + value(leg, "market_id") : "") +
@@ -419,12 +432,11 @@ void capacity_leg(std::vector<string> &out, const Json &leg, const string &label
         return;
     out.push_back("    " + label + " / VWAP " + value(leg, "vwap") + " / top " + value(leg, "top_price") +
                   " " + quote);
-    const auto bps = [&](const char *key) {
-        const auto rate = value(leg, key, "");
-        return rate.empty() ? rate : " (" + rate + " bps)";
-    };
-    out.push_back("      Fee " + value(leg, "fee_quote") + " " + quote + bps("fee_bps") +
-                  " / slippage " + value(leg, "slippage_quote") + " " + quote + bps("slippage_bps"));
+    const auto bps = [&](const string &raw) { return raw.empty() ? raw : " (" + raw + " bps)"; };
+    const auto slippage = value(leg, "slippage_bps", "");
+    out.push_back("      Fee " + value(leg, "fee_quote") + " " + quote + bps(value(leg, "fee_bps", "")) +
+                  " / slippage " + value(leg, "slippage_quote") + " " + quote +
+                  bps(slippage.empty() ? slippage : rate(slippage, 2)));
 }
 
 string mixed_closure_summary(const Json &closure, Millis now, const string &quote) {
@@ -868,7 +880,7 @@ void cash(std::vector<string> &out, const Json &scenario, const string &label, c
     out.push_back("  " + label + " / cost " + value(scenario, "cost") + " / proceeds " +
                   value(scenario, "proceeds") + " " + unit);
     out.push_back("    P&L " + signed_amount(value(scenario, "profit")) + " " + unit + " / " +
-                  signed_amount(value(scenario, "bps")) + " bps");
+                  rate(value(scenario, "bps"), 2, true) + " bps");
 }
 
 bool buys(const Json &leg) {
@@ -934,7 +946,7 @@ void conversion(std::vector<string> &out, const Json &leg, const string &label) 
                   " / fee amount " + value(leg, "fee_amount") + " " + value(leg, "fee_currency"));
     if (const auto slippage = value(leg, "slippage_amount", ""); !slippage.empty())
         out.push_back("    Slippage " + slippage + " " + value(leg, "slippage_currency") + " (" +
-                      value(leg, "slippage_bps") + " bps) / top " + value(leg, "best_price"));
+                      rate(value(leg, "slippage_bps"), 2) + " bps) / top " + value(leg, "best_price"));
     const auto residual = value(leg, "residual_amount", "0");
     if (residual != "0")
         out.push_back("    Residual " + residual + " " + value(leg, "residual_currency"));
@@ -1575,7 +1587,7 @@ std::vector<string> RouteView::capacity_details(const Json &decision, Millis now
                               value(leg, "best_price") + " " + quote + " / fee " + value(leg, "fee_amount") +
                               " " + quote + " (" + fee(leg) + ")");
                 out.push_back("      Slippage " + value(leg, "slippage_amount") + " " + quote + " (" +
-                              value(leg, "slippage_bps") + " bps)");
+                              rate(value(leg, "slippage_bps"), 2) + " bps)");
             }
             conversion(out, field(result, "buy_conversion"), "Buy-side FX");
             conversion(out, field(result, "sell_conversion"), "Sell-side FX");

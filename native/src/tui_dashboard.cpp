@@ -207,7 +207,8 @@ std::vector<string> TuiView::render(int width, int height, Millis now, bool colo
     height = std::min(height, 160);
     regions_.clear();
     if (detail_ || show_omissions_ || rows_.empty() || width < 76 || height < 20) {
-        auto rows = lines(width, height, now);
+        const bool unicode = tui_unicode_terminal();
+        auto rows = lines(width, height, now, unicode);
         if (detail_ && !show_omissions_ && !rows.empty() && width >= 76)
             rows.back() += "   v overview";
         for (auto &s : rows) {
@@ -224,8 +225,8 @@ std::vector<string> TuiView::render(int width, int height, Millis now, bool colo
                 ink = Ink::mint;
             else if (s.starts_with(" Ask "))
                 ink = Ink::rose;
-            line.put(0, width, s, ink);
-            s = line.paint(color, false);
+            line.put_name(0, width, s, ink, unicode);
+            s = line.paint(color, unicode);
         }
         return rows;
     }

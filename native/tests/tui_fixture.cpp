@@ -7,8 +7,14 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
+#include <exception>
 #include <iostream>
 #include <poll.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <unistd.h>
 
 using namespace arb;
@@ -150,6 +156,17 @@ int replay(int input, const LiveSink &sink, const std::atomic_bool &stop, const 
         size_t start = 0, next;
         while ((next = pending.find('\n', start)) != string::npos) {
             const auto record = Json::parse(pending.begin() + start, pending.begin() + next);
+            if (record.at("event") == "fixture_crash") {
+                // The program fails here, on the feed's thread and not the one that paints, the
+                // way a real defect would: a write to memory it may not touch, or an exception
+                // that nothing catches. The page is a real one with no access, since a null
+                // pointer is caught by a sanitizer's own check before the processor sees it.
+                if (record.at("how") == "fault") {
+                    void *page = mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                    *static_cast<volatile int *>(page) = 1;
+                }
+                std::terminate();
+            }
             if (workspace && record.at("event") == "fixture_feed_ended") {
                 sink({{"event", "summary"}, {"status", "unavailable"}, {"reason", "sources_ended"}});
                 return 1;
@@ -176,6 +193,14 @@ int replay(int input, const LiveSink &sink, const std::atomic_bool &stop, const 
 // The test controller supplies live-schema records on a separate pipe. Stdin
 // remains the actual terminal keyboard throughout the exercise.
 int main(int argc, char **argv) {
+    // The terminal test kills this program on purpose; those deaths leave no core file. Where
+    // cores are piped to a collector the limit is not asked, and a sanitized process takes
+    // seconds to hand over, so the process is also marked as one that is not dumped.
+    const rlimit no_core{0, 0};
+    setrlimit(RLIMIT_CORE, &no_core);
+#ifdef __linux__
+    prctl(PR_SET_DUMPABLE, 0);
+#endif
     try {
         if (argc == 2 && string(argv[1]) == "--chat-available") {
 #ifdef ARB_LOCAL_ONLY

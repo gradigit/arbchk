@@ -24,7 +24,7 @@ class TuiView {
     string chat_focus() const;
     string chat_panel() const;
     std::vector<string> render(int columns, int height, Millis as_of, bool color);
-    std::vector<string> lines(int columns, int height, Millis as_of);
+    std::vector<string> lines(int columns, int height, Millis as_of, bool unicode = false);
 
   private:
     struct Channel {
