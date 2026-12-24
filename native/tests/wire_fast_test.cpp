@@ -10,6 +10,7 @@
 #include <zlib.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <format>
 #include <map>
@@ -1727,6 +1728,300 @@ void depth_returns_to_fixed_point() {
     }
 }
 
+// ---- Upbit and Bithumb: the whole book in every frame, prices and sizes as JSON numbers.
+
+// One book frame as tokens, so that any part can be replaced by any JSON text.
+struct KoreanText {
+    string type = R"("orderbook")", code = R"("KRW-BTC")", time, stream = R"("REALTIME")", level;
+    string ask_total = "7.3262086", bid_total = "29.27948667";
+    std::vector<std::array<string, 4>> units; // ask price, bid price, ask size, bid size
+    string units_override, root_extra, unit_extra;
+    bool shuffled = false, spaced = false;
+
+    // A field with no text is left out of the frame.
+    static string kept(Random &random, Fields fields, bool shuffled, bool spaced, const string &extra) {
+        std::erase_if(fields, [](const auto &field) { return field.second.empty(); });
+        return object(random, std::move(fields), shuffled, spaced, extra);
+    }
+
+    string text(Random &random) const {
+        std::vector<string> rows;
+        for (const auto &unit : units)
+            rows.push_back(kept(random,
+                                {{"ask_price", unit[0]},
+                                 {"bid_price", unit[1]},
+                                 {"ask_size", unit[2]},
+                                 {"bid_size", unit[3]}},
+                                shuffled, false, unit_extra));
+        return kept(random,
+                    {{"type", type},
+                     {"code", code},
+                     {"timestamp", time},
+                     {"total_ask_size", ask_total},
+                     {"total_bid_size", bid_total},
+                     {"orderbook_units", units_override.empty() ? list(rows) : units_override},
+                     {"stream_type", stream},
+                     {"level", level}},
+                    shuffled, spaced, root_extra);
+    }
+};
+
+const char *const korean_numbers[] = {"8.0E-8",
+                                      "1.2e-7",
+                                      "1E+2",
+                                      "-1",
+                                      "-0.5",
+                                      "0.00000000",
+                                      "0",
+                                      "0.0",
+                                      "01",
+                                      "1.",
+                                      ".5",
+                                      "1234567890123456789.5",
+                                      "0.1234567890123456789",
+                                      "123456789012345678",
+                                      R"("61820000.0")",
+                                      R"("0.5")",
+                                      "null",
+                                      "true",
+                                      "[1]",
+                                      R"({"a":1})",
+                                      "1e999",
+                                      "61820000.0",
+                                      "0.00000001"};
+
+const char *const korean_roots[] = {R"(,"error":{"name":"INVALID_AUTH","message":"x"})",
+                                    R"(,"status":"UP")",
+                                    R"(,"code":"KRW-BTC")",
+                                    R"(,"level":0)",
+                                    R"(,"is_trading_suspended":false)",
+                                    R"(,"timestamp":1700001410533)"};
+
+const char *const korean_controls[] = {R"({"status":"UP"})",
+                                       R"({"status":"UP","x":1})",
+                                       R"({"status":"DOWN"})",
+                                       R"({"error":{"name":"WRONG_FORMAT","message":"x"}})",
+                                       "[]",
+                                       "null",
+                                       R"("UP")"};
+
+class KoreanStream {
+  public:
+    KoreanStream(bool bithumb, std::uint64_t seed) : bithumb_(bithumb), random_(seed) {}
+
+    // The next frame, and whether it is one the venue would ordinarily send. A repeated or an
+    // older book is ordinary: the venues send them, and the decoder answers with nothing.
+    std::pair<string, bool> next() {
+        const bool ordinary = !chance(random_, 3);
+        auto frame = book();
+        return {ordinary ? frame.text(random_) : irregular(std::move(frame)), ordinary};
+    }
+
+  private:
+    bool bithumb_;
+    Random random_;
+    std::uint64_t frames_ = 0;
+    std::vector<std::array<string, 4>> previous_;
+
+    string number(std::uint64_t units, int scale) {
+        auto text = chance(random_, 6) ? respelled(random_, units, scale) : decimal(units, scale);
+        // Upbit writes a whole price as 61820000.0.
+        if (scale == 0 && !bithumb_ && text.find('.') == string::npos && !chance(random_, 4))
+            text += ".0";
+        return text;
+    }
+
+    KoreanText book() {
+        KoreanText frame;
+        // Five frames to a millisecond, so that ties are common, and now and then a step back.
+        auto time = received - 5000 + static_cast<Millis>(frames_++ / 5);
+        if (chance(random_, 15))
+            time -= 1 + static_cast<Millis>(pick(random_, 3));
+        frame.time = bithumb_ ? std::to_string(time * 1000 + static_cast<Millis>(pick(random_, 1000)))
+                              : std::to_string(time);
+        frame.level = bithumb_ ? "1" : "0";
+        frame.stream = chance(random_, 25) ? R"("SNAPSHOT")" : R"("REALTIME")";
+        frame.shuffled = chance(random_, 12);
+        frame.spaced = chance(random_, 12);
+        if (!previous_.empty() && chance(random_, 6)) {
+            frame.units = previous_; // the same book again, at the same time or another
+            return frame;
+        }
+        const std::size_t depth = bithumb_ ? 15 : 30;
+        const auto count = chance(random_, 10) ? depth + 3 : 1 + pick(random_, depth);
+        const int scale = chance(random_, 4) ? 2 : 0;
+        const std::uint64_t middle = 1'000'000 + pick(random_, 140'000'000), step = 1 + pick(random_, 1000);
+        const auto padded = !bithumb_ && chance(random_, 8) ? pick(random_, count) : count;
+        for (std::size_t i = 0; i < count; ++i) {
+            std::array<string, 4> unit{
+                number(middle + step * (i + 1), scale), number(middle - step * i, scale),
+                decimal(1 + pick(random_, 9'000'000'000), 8), decimal(1 + pick(random_, 9'000'000'000), 8)};
+            if (i > padded) { // a sparse side, padded with pairs of zeros
+                unit[0] = chance(random_, 2) ? "0" : "0.0";
+                unit[2] = chance(random_, 2) ? "0" : "0.0";
+            } else if (bithumb_ && chance(random_, 20)) {
+                unit[3] = "0"; // nothing at a real price
+            }
+            frame.units.push_back(std::move(unit));
+        }
+        previous_ = frame.units;
+        return frame;
+    }
+
+    // One irregularity, chosen at random.
+    string irregular(KoreanText frame) {
+        auto *unit = frame.units.empty() ? nullptr : &frame.units[pick(random_, frame.units.size())];
+        switch (pick(random_, 22)) {
+        case 0: // a price or size written another way
+            if (unit)
+                (*unit)[pick(random_, 4)] = korean_numbers[pick(random_, std::size(korean_numbers))];
+            break;
+        case 1:
+            if (unit)
+                (*unit)[pick(random_, 4)] = odd_tokens[pick(random_, std::size(odd_tokens))];
+            break;
+        case 2:
+            frame.time = odd_stamps[pick(random_, std::size(odd_stamps))];
+            break;
+        case 3: {
+            const char *const levels[] = {"0", "1", "0.0", R"("0")", "2", "null", "-0", "1.0", "10000"};
+            frame.level = levels[pick(random_, std::size(levels))];
+            break;
+        }
+        case 4: {
+            const char *const streams[] = {R"("OTHER")",         "null", R"("realtime")",
+                                           R"("SNAP\u0053HOT")", "7",    R"("SNAPSHOT")"};
+            frame.stream = streams[pick(random_, std::size(streams))];
+            break;
+        }
+        case 5: {
+            const char *const names[] = {R"("trade")",        R"("KRW-ETH")", "7",
+                                         R"("KRW\u002dBTC")", "null",         R"("orderbook ")"};
+            (chance(random_, 2) ? frame.type : frame.code) = names[pick(random_, std::size(names))];
+            break;
+        }
+        case 6:
+            frame.root_extra = chance(random_, 2) ? korean_roots[pick(random_, std::size(korean_roots))]
+                                                  : odd_fields[pick(random_, std::size(odd_fields))];
+            break;
+        case 7: {
+            const char *const extras[] = {R"(,"x":1)", R"(,"ask_price":1)",
+                                          R"(,"bid_size":0.5,"bid_size":0.5)", R"(,"level":0)", ","};
+            frame.unit_extra = extras[pick(random_, std::size(extras))];
+            break;
+        }
+        case 8: {
+            const char *const sides[] = {"[]",
+                                         "{}",
+                                         "null",
+                                         "[[]]",
+                                         R"([{"ask_price":1}])",
+                                         "[1]",
+                                         R"([{"ask_price":2,"bid_price":1,"ask_size":1}])"};
+            frame.units_override = sides[pick(random_, std::size(sides))];
+            break;
+        }
+        case 9: // a bid at or above an ask
+            if (unit)
+                (*unit)[1] = frame.units.back()[0];
+            break;
+        case 10: // out of order, or a price twice
+            if (frame.units.size() > 1)
+                std::swap(frame.units.front(), frame.units.back());
+            else if (unit)
+                frame.units.push_back(*unit);
+            break;
+        case 11: // nothing at a real price, which only Bithumb sends
+            if (unit)
+                (*unit)[chance(random_, 2) ? 2 : 3] = chance(random_, 2) ? "0" : "0.00000000";
+            break;
+        case 12: {
+            const char *const totals[] = {R"("7.3")", "null", "1e999", "01", "-1", "1.5E+3", "[]"};
+            (chance(random_, 2) ? frame.ask_total : frame.bid_total) =
+                totals[pick(random_, std::size(totals))];
+            break;
+        }
+        case 13: // one side with nothing in it
+            for (auto &each : frame.units)
+                each[2] = each[0] = "0";
+            break;
+        case 14:
+            return korean_controls[pick(random_, std::size(korean_controls))];
+        case 15: { // far more levels than the venue sends
+            const auto last =
+                frame.units.empty() ? std::array<string, 4>{"2", "1", "1", "1"} : frame.units.back();
+            std::uint64_t ask = 900'000'000, bid = 900;
+            while (frame.units.size() < 1030)
+                frame.units.push_back({std::to_string(ask += 7), bid > 7 ? std::to_string(bid -= 7) : "0",
+                                       last[2], bid > 7 ? last[3] : "0"});
+            break;
+        }
+        case 16: // a clock ahead of this one
+            frame.time = std::to_string((received + 60'000) * (bithumb_ ? 1000 : 1));
+            break;
+        case 17: // the same JSON in another order and spacing
+            frame.shuffled = true;
+            frame.spaced = chance(random_, 2);
+            break;
+        case 18: { // a field the venue always sends, or one of its two sums, missing
+            string *const fields[] = {&frame.type,  &frame.code,      &frame.time,     &frame.stream,
+                                      &frame.level, &frame.ask_total, &frame.bid_total};
+            fields[pick(random_, std::size(fields))]->clear();
+            break;
+        }
+        case 19: // a level without its price, its size or both
+            if (unit) {
+                const auto side = pick(random_, 2), part = pick(random_, 3);
+                if (part != 1)
+                    (*unit)[side].clear();
+                if (part != 0)
+                    (*unit)[side + 2].clear();
+            }
+            break;
+        default:
+            return damaged(random_, frame.text(random_));
+        }
+        return frame.text(random_);
+    }
+};
+
+void korean_matches_reference(bool bithumb, std::uint64_t seed, std::uint64_t frames) {
+    const char *const venue = bithumb ? "bithumb" : "upbit";
+    KoreanStream stream(bithumb, seed);
+    const auto fresh = [&] { return make_wire_feed(venue, "KRW-BTC", true, {}); };
+    auto reference = fresh(), subject = fresh();
+    const auto fast_before = wire_fast_frames();
+    std::uint64_t published = 0, silent = 0, ordinary = 0, plain_taken = 0, irregular = 0, thrown = 0;
+    for (std::uint64_t i = 0; i < frames; ++i) {
+        const auto [text, plain] = stream.next();
+        ++(plain ? ordinary : irregular);
+        const auto expected = outcome(reference, text, false);
+        const auto actual = outcome(subject, text, true);
+        require(expected == actual, string("fast and reference ") + venue + " book decoders disagree on\n" +
+                                        text + "\nreference: " + expected + "\nfast:      " + actual);
+        if (expected.starts_with("threw ")) {
+            // A decoder that threw is discarded with its connection.
+            ++thrown;
+            reference = fresh();
+            subject = fresh();
+            continue;
+        }
+        plain_taken += plain;
+        ++(expected.find("\"book\"") != string::npos ? published : silent);
+    }
+    const auto fast_frames = wire_fast_frames() - fast_before;
+    const auto mix = " (" + std::to_string(ordinary) + " ordinary, " + std::to_string(irregular) +
+                     " irregular, " + std::to_string(published) + " published, " + std::to_string(silent) +
+                     " answered with nothing, " + std::to_string(thrown) + " thrown, " +
+                     std::to_string(fast_frames) + " fast)";
+    require(published > frames / 3 && silent > frames / 20,
+            string("the ") + venue + " generator published too few books, or repeated too few" + mix);
+    require(irregular > frames / 5 && thrown > frames / 20 && plain_taken * 20 > ordinary * 19,
+            string("the ") + venue + " generator lost its mix of frames" + mix);
+    require(fast_frames * 20 > ordinary * 19,
+            string("the fast ") + venue + " decoder handled too few ordinary frames" + mix);
+}
+
 void fast_decoder_can_be_switched_off() {
     auto feed = make_binance_wire("BTCUSDT", true, {});
     const auto frame = [](int id) {
@@ -1753,6 +2048,8 @@ void test_wire_fast() {
     depth_returns_to_fixed_point();
     depth_matches_reference(okx_books, 20261228, rounds / 2);
     depth_matches_reference(bybit_books, 20261229, rounds / 2);
+    korean_matches_reference(false, 20261230, rounds / 4);
+    korean_matches_reference(true, 20261231, rounds / 4);
     coinbase_matches_reference(20261226, 150000, 120, rounds / 2);
     // Books that reach the level cap.
     coinbase_matches_reference(20261227, 48, 30, rounds / 4);

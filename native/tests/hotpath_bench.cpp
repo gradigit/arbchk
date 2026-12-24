@@ -124,6 +124,21 @@ string bybit_frame(const char *type, int levels, int step, long long mid_tenths,
            std::to_string(time) + "}";
 }
 
+// The whole book in every frame, prices and sizes as JSON numbers: the form Upbit and Bithumb
+// share. Bithumb counts time in microseconds and sends fifteen levels.
+string korean_book(const char *code, int levels, long long mid, long long step, Millis time, bool micros,
+                   int level) {
+    string frame = string(R"({"type":"orderbook","code":")") + code + R"(","timestamp":)" +
+                   std::to_string(micros ? time * 1000 : time) +
+                   R"(,"total_ask_size":7.3262086,"total_bid_size":29.27948667,"orderbook_units":[)";
+    for (int i = 0; i < levels; ++i)
+        frame += string(i ? "," : "") + R"({"ask_price":)" + std::to_string(mid + step * (i + 1)) +
+                 R"(,"bid_price":)" + std::to_string(mid - step * (i + 1)) + R"(,"ask_size":)" +
+                 fixed(1441251 + i + time % 1000, 8) + R"(,"bid_size":)" +
+                 fixed(10265073 + i + time % 1000, 8) + "}";
+    return frame + R"(],"stream_type":"REALTIME","level":)" + std::to_string(level) + "}";
+}
+
 string iso(Millis ms) {
     using namespace std::chrono;
     return std::format("{:%FT%T}", sys_time<microseconds>{milliseconds{ms}}) + "Z";
@@ -273,6 +288,19 @@ int main(int argc, char **argv) {
         if (!bybit.decode(bybit_deltas[static_cast<std::size_t>(i)], received).book)
             std::abort();
     }));
+
+    for (const bool bithumb : {false, true}) {
+        auto korean = make_wire_feed(bithumb ? "bithumb" : "upbit", "KRW-BTC", true, {});
+        std::vector<string> books;
+        for (int i = 0; i < 7 * 400; ++i)
+            books.push_back(korean_book("KRW-BTC", bithumb ? 15 : 30, 141250000, 1000, received - 3000 + i,
+                                        bithumb, bithumb ? 1 : 0));
+        results.push_back(
+            measure(bithumb ? "bithumb_book_15_levels" : "upbit_book_30_levels", 2, 7, 400, [&](int i) {
+                if (!korean.decode(books[static_cast<std::size_t>(i)], received).book)
+                    std::abort();
+            }));
+    }
 
     KrakenBook kraken_book(671234);
     auto kraken = make_kraken_book_wire("BTC/USD");
