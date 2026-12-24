@@ -609,7 +609,10 @@ class Client {
         // A threaded resolver can still be inside getaddrinfo. At final session shutdown,
         // let libcurl's own resolver state finish independently of the easy handle. Ordinary
         // per-request failures and catalog retries keep the usual cleanup policy.
-        if (curl_version_info(CURLVERSION_NOW)->version_num >= 0x075700)
+        // Asked once: libcurl fills a buffer of its own on every call, which threads
+        // whose sessions end together would write at the same time.
+        static const auto version = curl_version_info(CURLVERSION_NOW)->version_num;
+        if (version >= 0x075700)
             curl_ok(curl_easy_setopt(easy, CURLOPT_QUICK_EXIT, 1L));
 #else
         (void)easy;
