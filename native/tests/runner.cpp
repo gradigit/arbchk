@@ -67,6 +67,7 @@ void test_wire_binance();
 void test_wire_fast();
 void test_mcp();
 void test_brief();
+void test_cli();
 void test_uring_server();
 void test_daemon();
 void test_ws_client();
@@ -116,7 +117,7 @@ int main(int argc, char **argv) {
         {"wire", test_wire},
         {"wire_korea_ab", test_wire_korea_ab},
         {"wire_korea_cd", test_wire_korea_cd},
-        {"wire_binance", test_wire_binance}, {"wire_fast", test_wire_fast}, {"mcp", test_mcp}, {"brief", test_brief},
+        {"wire_binance", test_wire_binance}, {"wire_fast", test_wire_fast}, {"mcp", test_mcp}, {"brief", test_brief}, {"cli", test_cli},
         {"uring_server", test_uring_server}, {"daemon", test_daemon}, {"ws_client", test_ws_client},
         {"wire_okx_bybit", test_wire_okx_bybit},
         {"wire_bitget_gate", test_wire_bitget_gate},

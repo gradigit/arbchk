@@ -11,6 +11,13 @@ metadata:
 
 Start with `arb-check --version`, `arb-check --help`, and `arb-check venues --json`. Use the installed public CLI for exchange requests and synthetic files or loopback fixtures for evaluation.
 
+## Call it
+
+- `arb-check --help` is a one-page index of the commands. `arb-check COMMAND --help` gives one command in full: its options with defaults, what it prints, and examples. Read that page for the command you are about to run rather than `help --all`.
+- If this session has the `arb-check` MCP server (`arb-check mcp`), call its tools (`scan`, `routes`, `screen`, `evidence_detail` and the rest) instead of the shell. They take typed arguments, return the same JSON, and the server stays warm between calls.
+- For a first look at one asset, run `scan ASSET --venues ID,ID --brief`. It prints a few kilobytes (best bid and ask per market, positive spreads, issues) and saves the full capture at `archive.path`; read parts of it with `evidence detail FILE --line 1 --pointer POINTER`. Reserve `scan --json` for when the whole document is needed.
+- A failure is one line on stderr with nothing on stdout, and exit status 2 (the command line, or a network command without `ARBCHK_MARKET_DATA=1`) or 1 (nothing usable, or an unreadable file). From a command that prints JSON the line is `{"error":{"code","message","hint","command","help"}}`: act on `hint`, run the command in `help` when unsure, and branch on `code`, which is stable (`arb-check help --json` lists the codes). An MCP tool reports the same object as its text with `isError` set.
+
 ## Workflow
 
 - [ ] Specify the asset or watchlist, exact venue IDs, native and reporting quotes, base size or cash target, fees, and observation window. Honor the operator's allowlist. Label assumptions and resolve asset and quote identity when symbols can refer to different assets.

@@ -305,8 +305,8 @@ void archived_decision(const Scratch &scratch) {
     require(encoded_size >= 1024, "fixture is too small to exercise the decision output limit");
     fails({"decision", path, "--max-bytes", std::to_string(encoded_size)}, 1, "requested byte limit");
     require(run({"decision", path}, encoded_size + 1) == replay, "output limit did not include exactly one newline");
-    fails({"decision", path, "--max-rows", "1"}, 2, "unexpected option --max-rows");
-    fails({"decision", path, "--event", "route"}, 2, "unexpected option --event");
+    fails({"decision", path, "--max-rows", "1"}, 2, "unexpected option: --max-rows");
+    fails({"decision", path, "--event", "route"}, 2, "unexpected option: --event");
     fails({"decision", scratch.path.string()}, 1, "readable regular file");
     fails({"decision", scratch.input("short.json", "{")}, 1, "valid native routes JSON snapshot");
     fails({"decision", scratch.input("decision-events.ndjson", "{\"event\":\"start\"}\n")}, 1,

@@ -14,10 +14,18 @@
 - `coverage --summary-only`, `venues --limit N`, `gaps --json`, `help`, and consistent unknown-command diagnostics.
 - `evidence export FILE --format csv|tsv` projects summary rows as a tidy table for desk reports.
 - `carry --input FILE` re-analyses a saved carry report offline and annualizes each recorded funding rate from its interval.
+- `arb-check COMMAND --help` (also `help COMMAND`, and `--help` anywhere on the line) prints one command: options with defaults, output and examples. `help --all` prints every command and `help --json` the commands, options and error codes as data.
+- Failures carry a stable code and, where one is known, a hint (a misspelt option, command or venue is answered with the nearest name). A command that prints JSON reports its failure as `{"error":{"code","message","hint","command","help"}}` on stderr; MCP tools report the same object.
+- `--fee-group ID=GROUP` on `scan`, `routes`, `screen`, `premium`, `watch`, `quotes`, `live`, `observe` and `tui`, as the help had said. Only `fees` accepted it before.
+- `quotes`, `live`, `observe` and `stream` accept `--json` and ignore it, since JSON is all they print.
 
 ### Changed
 
 - Documented the nested-member meaning of `--max-rows` and the 0/1/2 exit-status contract.
+- `arb-check --help` is now a one-page index (about 3 kB, down from 8 kB); the option lists moved to each command's own help.
+- `fee_provenance` and `venue_fee_bps` in `scan`, `routes`, `premium`, `quotes`, `live` and `observe` output list the venues the command asked, no longer every adapter that has a default fee (about 6 kB less per result).
+- A value that is not a decimal is reported with its option: `--size expects a decimal number, got abc`. An evidence subcommand reports `unexpected option: --name`, with the colon the other commands use.
+- The MCP `schema` tool lists the schema names when called without one, as its description says. It printed the `venues` schema.
 
 ## [1.10.2] - 2026-12-07
 

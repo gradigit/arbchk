@@ -41,7 +41,7 @@ jobs:
           toolchain/run sh -c 'build/install/bin/arb-check coverage --json' | jq -e '.source == "native_adapters" and .summary.native_operators == (.venues | length) and .summary.native_surfaces == ([.venues[].native_surfaces[]] | length) and any(.venues[].native_surfaces[]; .id == "binance" and .catalog and .book and .live_book)'
           test -s build/install/share/arbchk/skills/arbitrage-checker/SKILL.md
           test -s build/install/share/arbchk/skills/public-market-research/SKILL.md
-          help_text=$(toolchain/run sh -c 'build/install/bin/arb-check --help')
+          help_text=$(toolchain/run sh -c 'build/install/bin/arb-check help --all')
           grep -F 'arb-check live ASSET' <<< "$help_text"
           grep -F 'arb-check tui [ASSET]' <<< "$help_text"
           grep -F 'arb-check evidence summary FILE' <<< "$help_text"

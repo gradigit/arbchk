@@ -2,6 +2,7 @@
 #include "arb/fee_defaults.hpp"
 #include "arb/archive_parts.hpp"
 #include "arb/capacity.hpp"
+#include "arb/cli.hpp"
 #include "arb/conversion.hpp"
 #include "arb/mixed_capacity.hpp"
 #include "arb/pricing.hpp"
@@ -77,13 +78,23 @@ std::uint64_t number(std::string_view key, std::string_view value, std::uint64_t
     return n;
 }
 
+constexpr std::string_view subcommands[] = {"summary", "detail", "decision", "stats", "book",
+                                            "tape",    "walk",   "replay",   "export"};
+
 Options options(const std::vector<string> &args) {
-    if (args.size() < 2 ||
-        (args[0] != "summary" && args[0] != "detail" && args[0] != "decision" && args[0] != "stats" &&
-         args[0] != "replay" && args[0] != "export" && args[0] != "walk" && args[0] != "book" &&
-         args[0] != "tape"))
-        throw std::invalid_argument(
-            "expected evidence summary FILE, evidence detail FILE --line N, evidence decision FILE, evidence stats FILE, evidence replay FILE, evidence export FILE, or evidence walk FILE");
+    static constexpr std::string_view choose =
+        "Choose summary, detail, decision, stats, book, tape, walk, replay or export.";
+    if (args.empty())
+        throw Failure("missing_argument", "evidence needs a subcommand and FILE", string(choose));
+    if (std::ranges::find(subcommands, std::string_view(args[0])) == std::end(subcommands)) {
+        const auto near =
+            nearest_name(args[0], std::vector<std::string_view>(std::begin(subcommands), std::end(subcommands)));
+        throw Failure("unknown_command", "unknown evidence subcommand: " + args[0],
+                      (near.empty() ? string() : "Did you mean " + near + "? ") + string(choose));
+    }
+    if (args.size() < 2)
+        throw Failure("missing_argument", "evidence " + args[0] + " needs FILE",
+                      "FILE is a path a previous result reported, such as `archive.path`.");
     Options o;
     if (args[0] == "detail")
         o.mode = Mode::detail;
@@ -278,7 +289,8 @@ Options options(const std::vector<string> &args) {
         else if (o.mode == Mode::replay && key == "--max-skew-ms")
             o.max_skew_ms = number(key, value, 0, 3600000);
         else
-            throw std::invalid_argument("unexpected option " + key);
+            throw Failure(key.starts_with("--") ? "unknown_option" : "unexpected_argument",
+                          (key.starts_with("--") ? "unexpected option: " : "unexpected argument: ") + key);
     }
     if (o.mode == Mode::detail && !o.line) {
         // A pointer implies a record to address; JSON snapshots are line 1.
@@ -2761,12 +2773,14 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
         if (!out)
             throw std::runtime_error("cannot write evidence result");
         return 0;
-    } catch (const std::invalid_argument &e) {
-        err << "arb-check: evidence: " << detail::diagnostic_text(e.what()) << '\n';
-        return 2;
     } catch (const std::exception &e) {
-        err << "arb-check: evidence: " << detail::diagnostic_text(e.what()) << '\n';
-        return 1;
+        // Status 2 for a command line that cannot be run, 1 for a file that cannot be read. The
+        // line is JSON like the result, except for `export`, which prints a table.
+        string command = "evidence";
+        if (!args.empty() && std::ranges::find(subcommands, std::string_view(args[0])) != std::end(subcommands))
+            command += " " + args[0];
+        cli::write(err, cli::describe(e, command), args.empty() || args[0] != "export");
+        return dynamic_cast<const std::invalid_argument *>(&e) ? 2 : 1;
     }
 }
 

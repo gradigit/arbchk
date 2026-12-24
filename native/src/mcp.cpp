@@ -1,5 +1,6 @@
 #include "arb/mcp.hpp"
 #include "arb/brief.hpp"
+#include "arb/cli.hpp"
 
 #include <algorithm>
 #include <condition_variable>
@@ -29,7 +30,9 @@ constexpr auto instructions =
     "`carry`, `quotes` and `stream` contact exchanges and need ARBCHK_MARKET_DATA=1 in the server's "
     "environment. Prices and sizes are exact decimal strings; pass decimals as strings too. Results name "
     "the local snapshot they came from (`archive.path` or `snapshot_path`); use the `evidence_*` tools on "
-    "that file to inspect a book, a fill or one record instead of asking for larger output.";
+    "that file to inspect a book, a fill or one record instead of asking for larger output. A call that "
+    "fails has isError set and {\"error\":{\"code\",\"message\",\"hint\"}} as its text: `code` is stable, "
+    "and `hint` says what to change when that is known.";
 
 enum class Kind { text, decimal, integer, flag, list, map, choice };
 
@@ -57,6 +60,7 @@ struct Tool {
     const Json &(*output_schema)() = nullptr;
     // Options given to the command when the caller leaves an argument out,
     // where the right default for an agent differs from the command line's.
+    // An empty value gives the option alone, as a flag.
     struct Preset {
         std::string_view argument, option, value;
     };
@@ -284,7 +288,13 @@ const std::vector<Tool> &tools() {
          "JSON Schema of one result type, or the list of names when name is omitted.",
          {"schema"},
          {{"name", "", Kind::text, "Schema name from the list."}},
-         false},
+         false,
+         false,
+         false,
+         false,
+         {},
+         nullptr,
+         {{"name", "--list", ""}}},
         {"evidence_decision",
          "Decision from a snapshot",
          "Recompute the compact route decision from a saved routes snapshot.",
@@ -430,8 +440,11 @@ Json input_schema(const Tool &tool) {
     return schema;
 }
 
-struct BadArgument : std::invalid_argument {
-    using std::invalid_argument::invalid_argument;
+// What is wrong with a call's arguments. The codes are those of the command line,
+// an argument being what an option is there.
+struct BadArgument : Failure {
+    explicit BadArgument(const string &message, std::string_view code = "invalid_value", string hint = {})
+        : Failure(code, message, std::move(hint)) {}
 };
 
 bool decimal_text(std::string_view text) {
@@ -473,16 +486,22 @@ std::vector<string> command_line(const Tool &tool, const Json &arguments) {
     for (const auto &[name, value] : arguments.items())
         if (std::ranges::none_of(tool.arguments, [&](const Argument &known) { return known.name == name; })) {
             string names;
-            for (const auto &known : tool.arguments)
+            std::vector<std::string_view> known_names;
+            for (const auto &known : tool.arguments) {
                 names += (names.empty() ? "" : ", ") + string(known.name);
-            throw BadArgument("unknown argument " + name + "; " + string(tool.name) + " takes: " + names);
+                known_names.push_back(known.name);
+            }
+            const auto near = nearest_name(name, known_names);
+            throw BadArgument("unknown argument " + name, "unknown_option",
+                              (near.empty() ? string() : "Did you mean " + near + "? ") + string(tool.name) +
+                                  " takes: " + names + ".");
         }
     std::vector<string> line(tool.command.begin(), tool.command.end()), options;
     for (const auto &argument : tool.arguments) {
         const auto found = arguments.find(string(argument.name));
         if (found == arguments.end() || found->is_null()) {
             if (argument.required)
-                throw BadArgument("missing required argument " + string(argument.name));
+                throw BadArgument("missing required argument " + string(argument.name), "missing_argument");
             continue;
         }
         auto &target = argument.option.empty() ? line : options;
@@ -540,8 +559,13 @@ std::vector<string> command_line(const Tool &tool, const Json &arguments) {
             break;
         case Kind::choice: {
             const auto text = word(argument, *found);
-            if (std::ranges::find(argument.choices, std::string_view(text)) == argument.choices.end())
-                throw BadArgument(string(argument.name) + " is not one of the allowed values");
+            if (std::ranges::find(argument.choices, std::string_view(text)) == argument.choices.end()) {
+                string allowed;
+                for (const auto choice : argument.choices)
+                    allowed += (allowed.empty() ? "" : ", ") + string(choice);
+                throw BadArgument(string(argument.name) + " is not one of the allowed values", "invalid_value",
+                                  "Choose one of: " + allowed + ".");
+            }
             add(text);
             break;
         }
@@ -551,7 +575,8 @@ std::vector<string> command_line(const Tool &tool, const Json &arguments) {
     for (const auto &preset : tool.presets)
         if (const auto given = arguments.find(string(preset.argument)); given == arguments.end() || given->is_null()) {
             line.emplace_back(preset.option);
-            line.emplace_back(preset.value);
+            if (!preset.value.empty())
+                line.emplace_back(preset.value);
         }
     if (!tool.bounded_option.empty())
         line.emplace_back(tool.bounded_option);
@@ -569,8 +594,13 @@ string trimmed(string text) {
     return text;
 }
 
-Json tool_error(const string &message) {
-    return {{"content", Json::array({{{"type", "text"}, {"text", message}}})}, {"isError", true}};
+// A failed call: the error as one JSON document, the way every result's text is JSON. The
+// command-line pointers are left out, since a client of this server has no command line.
+Json tool_error(cli::Problem problem) {
+    problem.command.clear();
+    problem.help.clear();
+    return {{"content", Json::array({{{"type", "text"}, {"text", cli::to_json(problem).dump()}}})},
+            {"isError", true}};
 }
 
 // What the command printed, as one JSON value: the document itself, or the
@@ -659,7 +689,7 @@ Json McpSession::call_tool(const Json &params) {
     try {
         line = command_line(*tool, params.value("arguments", Json::object()));
     } catch (const BadArgument &bad) {
-        return tool_error(bad.what());
+        return tool_error(cli::describe(bad, {}));
     }
     std::ostringstream out, err;
     int status = 2;
@@ -671,8 +701,10 @@ Json McpSession::call_tool(const Json &params) {
     const auto output = out.str();
     auto value = output.empty() ? Json(Json::value_t::discarded) : printed(output, tool->lines);
     if (value.is_discarded() || status > 1) {
-        const auto message = trimmed(err.str());
-        return tool_error(message.empty() ? string(tool->name) + " produced no result" : message);
+        auto problem = cli::read_problem(err.str());
+        if (problem.message.empty())
+            problem.message = string(tool->name) + " produced no result";
+        return tool_error(std::move(problem));
     }
     if (!value.is_object())
         value = Json{{"result", std::move(value)}};

@@ -1,5 +1,6 @@
 #include "arb/schema.hpp"
 #include "arb/brief.hpp"
+#include "arb/failure.hpp"
 
 #include <map>
 
@@ -204,7 +205,8 @@ Json output_schema(const string &name, bool list) {
     }
     const auto found = schemas.find(name.empty() ? "venues" : name);
     if (found == schemas.end())
-        throw std::invalid_argument("unknown schema: " + name + " (see schema --list)");
+        throw Failure("unknown_schema", "unknown schema: " + name,
+                      "`schema --list` prints the names, as does the schema tool called without one.");
     return found->second;
 }
 

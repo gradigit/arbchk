@@ -118,7 +118,7 @@ set(ARB_MODULES transport book_side pricing conversion western asian korean glob
   evidence archive_parts transfer route_research capacity mixed_capacity size_closure account_limits fee_profile research_store desk_decision tui_catalog tui_chat tui_routes observe
   opportunity tui_opportunities tui_screener schema fee_defaults keys signing funding_basket options pnl portfolio
   wire wire_korea_ab wire_korea_cd wire_binance wire_okx_bybit wire_bitget_gate wire_kucoin_htx wire_mexc
-  wire_cryptocom_bitfinex wire_bingx_xt wire_regionals wire_lbank_bitstamp wire_fast mcp brief uring_server daemon ws_client)
+  wire_cryptocom_bitfinex wire_bingx_xt wire_regionals wire_lbank_bitstamp wire_fast mcp brief uring_server daemon ws_client cli)
 set(ARB_SOURCES ${ARB_MODULES})
 list(TRANSFORM ARB_SOURCES PREPEND "native/src/")
 list(TRANSFORM ARB_SOURCES APPEND ".cpp")
@@ -221,6 +221,10 @@ if(BUILD_TESTING)
   arb_test_warnings(arb-live-pricing-bench)
   target_link_libraries(arb-live-pricing-bench PRIVATE arbcore)
   add_test(NAME cli-help COMMAND arb-check --help)
+  set_tests_properties(cli-help PROPERTIES PASS_REGULAR_EXPRESSION "scan ASSET .*arb-check COMMAND --help")
+  add_test(NAME cli-help-all COMMAND arb-check help --all)
+  set_tests_properties(cli-help-all PROPERTIES PASS_REGULAR_EXPRESSION
+    "arb-check live ASSET.*arb-check tui \\[ASSET\\].*arb-check evidence summary FILE")
   # The licence, the NOTICE file and the third-party notices, in that order.
   add_test(NAME cli-notices COMMAND arb-check notices)
   set_tests_properties(cli-notices PROPERTIES PASS_REGULAR_EXPRESSION

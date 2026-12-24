@@ -12,6 +12,8 @@ arb-check venues --json
 arb-check coverage --json
 ```
 
+`arb-check --help` lists the commands on one page, and `arb-check COMMAND --help` describes one in full: options with defaults, output and examples. A failed command says what to change in one line on stderr; from a command that prints JSON that line is `{"error":{"code","message","hint","command","help"}}`, and `code` stays the same between versions. An agent whose session has the `arb-check mcp` server calls the same commands as typed tools.
+
 The inventory describes implemented catalog, book, tape, and live feed capabilities for the installed build. Check an actual observation for the specific product, quote, feed status, eligibility, or wallet permissions. The `--preset live` selection uses the registered spot adapters with both live book and tape support and can span many operators. For a bounded question, specify exact `--venues` and use a local `--allowlist` where appropriate.
 
 Get operator permission for the selected venues and purpose before live acquisition. Enable public market network access only for the authorized command. This example asks two venues for a 20-second observation using a hypothetical size and fee assumption.

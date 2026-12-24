@@ -1,5 +1,6 @@
 #include "arb/wire.hpp"
 #include "arb/scanner.hpp"
+#include "arb/failure.hpp"
 #include "arb/capacity.hpp"
 #include "arb/mixed_capacity.hpp"
 #include "arb/conversion.hpp"
@@ -622,7 +623,7 @@ std::vector<Adapter> select_adapters(const std::vector<Adapter> &adapters, const
                                      const std::vector<string> &allowlist) {
     const std::set<string> defaults = {"kraken", "krakenfutures", "coinbase", "bitflyer", "bitstamp"};
     if (preset != "default" && preset != "live" && preset != "korea" && preset != "all")
-        throw std::invalid_argument("unknown preset: " + preset);
+        throw Failure("unknown_preset", "unknown preset: " + preset, "Choose default, live, korea or all.");
     auto contains = [](const auto &set, const string &id) {
         return std::find(set.begin(), set.end(), id) != set.end();
     };
@@ -630,8 +631,15 @@ std::vector<Adapter> select_adapters(const std::vector<Adapter> &adapters, const
         for (const auto &id : *names) {
             if (!valid_venue_id(id))
                 throw std::invalid_argument("invalid venue ID");
-            if (std::none_of(adapters.begin(), adapters.end(), [&](const Adapter &a) { return a.id == id; }))
-                throw std::invalid_argument("unknown venue ID: " + id);
+            if (std::none_of(adapters.begin(), adapters.end(), [&](const Adapter &a) { return a.id == id; })) {
+                std::vector<std::string_view> known;
+                for (const auto &a : adapters)
+                    known.push_back(a.id);
+                const auto near = nearest_name(id, known);
+                throw Failure("unknown_venue", "unknown venue ID: " + id,
+                              (near.empty() ? string() : "Did you mean " + near + "? ") +
+                                  "`venues` lists the adapter IDs.");
+            }
         }
     }
     std::vector<Adapter> result;

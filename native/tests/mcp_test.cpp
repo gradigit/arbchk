@@ -1,4 +1,5 @@
 #include "arb/mcp.hpp"
+#include "arb/cli.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -170,7 +171,7 @@ void calls_become_command_lines() {
             "a line stream was not returned as events");
     recorder.out = R"(["accounts","coverage"])";
     reply = call(session, "schema", Json::object());
-    require(joined(recorder.lines.at(4)) == "schema" &&
+    require(joined(recorder.lines.at(4)) == "schema --list" &&
                 reply.at("result").at("structuredContent").at("result").size() == 2,
             "an array result was not wrapped in an object");
 
@@ -190,28 +191,103 @@ void calls_become_command_lines() {
                 reply.at("result").at("content").at(0).at("text") == "{\"venues\":[],\"asset\":\"BTC\"}" &&
                 reply.at("result").at("content").at(1).at("text") == "no usable observations",
             "a bounded result was reworded or its note was put inside it");
+    // A failure is the command's own report, without the pointers to its command line.
     recorder.out.clear();
-    recorder.err = "arb-check: market data access disabled. Check venue terms\n";
+    recorder.err = "a warning that came first\n"
+                   R"({"error":{"code":"market_data_disabled","message":"market data access disabled",)"
+                   R"("hint":"Set ARBCHK_MARKET_DATA=1.","command":"scan","help":"arb-check scan --help"}})"
+                   "\n";
     recorder.status = 2;
     reply = call(session, "scan", {{"asset", "BTC"}});
     require(reply.at("result").at("isError") == true && !reply.at("result").contains("structuredContent") &&
-                reply.at("result").at("content").at(0).at("text") ==
-                    "market data access disabled. Check venue terms",
-            "a failed command was not reported as a tool error with its message");
+                Json::parse(reply.at("result").at("content").at(0).at("text").get<string>()) ==
+                    Json{{"error",
+                          {{"code", "market_data_disabled"},
+                           {"message", "market data access disabled"},
+                           {"hint", "Set ARBCHK_MARKET_DATA=1."}}}},
+            "a failed command was not reported as a tool error with its code and hint: " + reply.dump());
+    // Anything else a command printed is still reported, as a failure without a known cause.
+    recorder.err = "arb-check: the disk is full\n";
+    reply = call(session, "scan", {{"asset", "BTC"}});
+    require(Json::parse(reply.at("result").at("content").at(0).at("text").get<string>()) ==
+                Json{{"error", {{"code", "failed"}, {"message", "the disk is full"}}}},
+            "a plain diagnostic was not reported: " + reply.dump());
+    recorder.err.clear();
+    reply = call(session, "scan", {{"asset", "BTC"}});
+    require(Json::parse(reply.at("result").at("content").at(0).at("text").get<string>())
+                    .at("error")
+                    .at("message") == "scan produced no result",
+            "a silent failure was not reported");
+}
+
+// What a schema property accepts, for a call that names every argument of a tool.
+Json sample(const Json &property) {
+    if (property.contains("enum"))
+        return property.at("enum").at(0);
+    const auto &type = property.at("type");
+    if (type == "integer")
+        return property.value("minimum", 1);
+    if (type == "boolean")
+        return true;
+    if (type == "array")
+        return Json::array({"a"});
+    if (type == "object")
+        return Json{{"a", "b"}};
+    return property.contains("pattern") ? "1" : "x";
+}
+
+// The tools are described here and the commands in the command table. A tool that passed an
+// option its command does not take would fail on every call that used it.
+void every_tool_runs_a_command_that_takes_its_options() {
+    Recorder recorder;
+    McpSession session(recorder.command(), "1");
+    for (const auto &tool : mcp_tools()) {
+        const auto name = tool.at("name").get<string>();
+        Json arguments = Json::object();
+        for (const auto &[property, definition] : tool.at("inputSchema").at("properties").items())
+            arguments[property] = sample(definition);
+        recorder.lines.clear();
+        const auto reply = call(session, name, arguments);
+        require(reply.at("result").at("isError") == false && recorder.lines.size() == 1,
+                name + " refused a call with every argument: " + reply.dump());
+        const auto &line = recorder.lines.front();
+        const auto &command = cli::command(line.at(0));
+        if (command.own_options)
+            continue; // evidence reads its own arguments
+        std::vector<const char *> options;
+        bool reached = false;
+        for (std::size_t i = 1; i < line.size(); ++i) {
+            reached = reached || line[i].starts_with("--");
+            if (reached)
+                options.push_back(line[i].c_str());
+        }
+        try {
+            (void)cli::parse(command, options);
+        } catch (const std::exception &refused) {
+            throw std::runtime_error("the " + name + " tool runs `" + joined(line) + "`: " + refused.what());
+        }
+    }
 }
 
 void bad_calls_are_explained() {
     Recorder recorder;
     McpSession session(recorder.command(), "1");
-    const auto refused = [&](const string &tool, Json arguments, const string &fragment) {
+    const auto refused = [&](const string &tool, Json arguments, const string &fragment,
+                             const string &code = "invalid_value") {
         const auto reply = call(session, tool, std::move(arguments));
-        require(reply.contains("result") && reply.at("result").at("isError") == true &&
-                    reply.at("result").at("content").at(0).at("text").get<string>().find(fragment) !=
-                        string::npos,
-                tool + " did not explain: " + fragment + " (" + reply.dump() + ")");
+        require(reply.contains("result") && reply.at("result").at("isError") == true,
+                tool + " accepted a bad call (" + reply.dump() + ")");
+        const auto failure =
+            Json::parse(reply.at("result").at("content").at(0).at("text").get<string>()).at("error");
+        const auto said = failure.at("message").get<string>() + " " + failure.value("hint", "");
+        require(said.find(fragment) != string::npos && failure.at("code") == code &&
+                    !failure.contains("help") && !failure.contains("command"),
+                tool + " did not explain: " + fragment + " [" + code + "] (" + reply.dump() + ")");
     };
-    refused("scan", Json::object(), "missing required argument asset");
-    refused("scan", {{"asset", "BTC"}, {"sise", "1"}}, "unknown argument sise; scan takes: asset, venues");
+    refused("scan", Json::object(), "missing required argument asset", "missing_argument");
+    refused("scan", {{"asset", "BTC"}, {"sise", "1"}},
+            "unknown argument sise Did you mean size? scan takes: asset, venues", "unknown_option");
+    refused("scan", {{"asset", "BTC"}, {"preset", "everything"}}, "Choose one of: default, live, korea, all.");
     refused("scan", {{"asset", "--json"}}, "does not start with '-'");
     refused("scan", {{"asset", "BTC"}, {"size", 0.5}}, "decimal written as a string");
     refused("scan", {{"asset", "BTC"}, {"size", "1e3"}}, "decimal written as a string");
@@ -394,6 +470,7 @@ void serving_answers_pings_and_drops_cancelled_calls() {
 void test_mcp() {
     handshake_and_listing();
     calls_become_command_lines();
+    every_tool_runs_a_command_that_takes_its_options();
     bad_calls_are_explained();
     stateless_requests();
     serving_answers_pings_and_drops_cancelled_calls();
