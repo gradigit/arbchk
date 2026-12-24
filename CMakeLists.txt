@@ -88,9 +88,6 @@ if(NOT nlohmann_json_FOUND)
     SYSTEM) # third-party headers are not held to first-party warning levels
   FetchContent_MakeAvailable(nlohmann_json)
 endif()
-set(USE_TLS ON CACHE BOOL "" FORCE)
-set(USE_ZLIB OFF CACHE BOOL "" FORCE)
-set(IXWEBSOCKET_INSTALL OFF CACHE BOOL "" FORCE)
 option(ARB_WARNINGS_AS_ERRORS "Treat first-party compiler warnings as errors" OFF)
 function(arb_warnings target)
   if(NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -113,13 +110,15 @@ function(arb_test_warnings target)
   # argument is a temporary string. The test helpers use that pattern.
   target_compile_options(${target} PRIVATE -Wno-dangling-reference)
 endfunction()
-include(native/cmake/ixwebsocket.cmake)
+if(BUILD_TESTING)
+  include(native/cmake/ixwebsocket.cmake)
+endif()
 set(ARB_MODULES transport book_side pricing conversion western asian korean global_a global_b global_c extra_a extra_b extra_c
   funding universe stream scanner display watch kraken_l2 coinbase_l2 quotes regional carry live live_pricing live_output tui_view
   evidence archive_parts transfer route_research capacity mixed_capacity size_closure account_limits fee_profile research_store desk_decision tui_catalog tui_chat tui_routes observe
   opportunity tui_opportunities tui_screener schema fee_defaults keys signing funding_basket options pnl portfolio
   wire wire_korea_ab wire_korea_cd wire_binance wire_okx_bybit wire_bitget_gate wire_kucoin_htx wire_mexc
-  wire_cryptocom_bitfinex wire_bingx_xt wire_regionals wire_lbank_bitstamp wire_fast mcp brief uring_server daemon uring_ws)
+  wire_cryptocom_bitfinex wire_bingx_xt wire_regionals wire_lbank_bitstamp wire_fast mcp brief uring_server daemon ws_client)
 set(ARB_SOURCES ${ARB_MODULES})
 list(TRANSFORM ARB_SOURCES PREPEND "native/src/")
 list(TRANSFORM ARB_SOURCES APPEND ".cpp")
@@ -130,7 +129,7 @@ target_compile_definitions(arbcore PUBLIC ARB_LOCAL_ONLY=1)
 target_include_directories(arbcore PUBLIC native/include)
 # stdc++exp holds the standard handler that reports a violated contract.
 target_link_libraries(arbcore PUBLIC nlohmann_json::nlohmann_json arb_boost Threads::Threads stdc++exp
-                      PRIVATE arb_curl arb_simdjson arb_glaze arb_uring ixwebsocket)
+                      PRIVATE arb_curl arb_simdjson arb_glaze arb_uring)
 # ccache does not know that #embed reads a file, so it would hand back the object
 # built from the old licence texts. This one small file is compiled without it.
 add_library(arb_notices OBJECT native/src/notices.cpp)
@@ -172,8 +171,9 @@ if(BUILD_TESTING)
     add_test(NAME ${module} COMMAND arb-tests ${module})
   endforeach()
   # Docker's default seccomp profile refuses io_uring: `toolchain/run --io-uring` allows it,
-  # and without that these two report themselves as skipped rather than passed.
-  set_tests_properties(uring_server daemon uring_ws PROPERTIES
+  # and without that these two report themselves as skipped rather than passed. (ws_client
+  # then runs its epoll pass only and says so.)
+  set_tests_properties(uring_server daemon PROPERTIES
     SKIP_REGULAR_EXPRESSION "skipped: io_uring is not permitted")
   add_test(NAME live_queue COMMAND arb-tests live_queue)
   add_test(NAME ladder COMMAND arb-tests ladder)

@@ -331,11 +331,8 @@ int run_tape(const string &endpoint, const string &venue, const string &product,
         auto last_input = Clock::now();
         std::mutex mutex;
         std::condition_variable changed;
-        ix::WebSocket socket;
         detail::WireHeartbeat heartbeat(wire ? &*wire : nullptr);
         const bool omit_origin = venue == "upbit" || (wire && wire->omit_origin);
-        detail::configure_wire_socket(socket, url, 1024 * 1024, wire ? 5 : 8,
-                                      heartbeat.enabled() ? -1 : 15, omit_origin);
         auto accept = [&](Json row) {
             if (row["event"] == "trade")
                 ++trades;
@@ -358,49 +355,49 @@ int run_tape(const string &endpoint, const string &venue, const string &product,
             interruption = reason;
             disconnected_ms = now_ms();
         };
-        socket.setOnMessageCallback([&](const ix::WebSocketMessagePtr &message) {
-            const auto received = now_ms();
+        // The connection has a thread to itself, which receives and decodes
+        // each message and hands the rows on; a slow reader of the output
+        // holds up nothing else. It subscribes the moment it opens.
+        using Kind = detail::WireSocket::Kind;
+        const auto handle = [&](const detail::WireSocket::Event &message, const detail::WireSocket::Send &send) {
+            const auto received = message.received_ms;
             std::lock_guard lock(mutex);
-            if (message->type == ix::WebSocketMessageType::Error)
-                retry_after_ms = cooldown.on_error(message->errorInfo);
+            if (message.kind == Kind::refused)
+                retry_after_ms = message.retry_after_ms;
             if (stopping || stop.load() || disconnected || rejected || reached_limit || sink_failed ||
                 Clock::now() >= deadline)
                 return;
-            last_input = Clock::now();
+            last_input = message.arrival;
             try {
-                switch (message->type) {
-                case ix::WebSocketMessageType::Open:
+                switch (message.kind) {
+                case Kind::opened:
                     opened_at = last_input;
                     heartbeat.opened(opened_at);
                     emit(legacy ? legacy->on_open(received) : event("connected", received));
-                    if (!sink_failed && !stop.load()) {
-                        const auto sent = legacy ? detail::subscribe_wire(socket, legacy->subscription())
-                                                 : detail::subscribe_wire(socket, *wire, received);
-                        if (!sent)
-                            disconnect("subscription_send_failed");
-                    }
+                    if (!message.greeted && !sink_failed && !stop.load())
+                        disconnect("subscription_send_failed");
                     changed.notify_one();
                     break;
-                case ix::WebSocketMessageType::Error:
-                    transport_status = message->errorInfo.http_status;
+                case Kind::refused:
+                    transport_status = message.number;
                     disconnect(retry_after_ms ? "rate_limited_" + std::to_string(transport_status)
                                               : "connection_failed");
                     break;
-                case ix::WebSocketMessageType::Close:
-                    transport_status = message->closeInfo.code;
+                case Kind::closed:
+                    transport_status = message.number;
                     disconnect("socket_closed");
                     break;
-                case ix::WebSocketMessageType::Message: {
+                case Kind::message: {
                     if (legacy) {
-                        for (auto &row : legacy->decode(message->str, received))
+                        for (auto &row : legacy->decode(message.text, received))
                             if (!accept(std::move(row)))
                                 break;
                         break;
                     }
-                    auto frame = wire->decode(message->str, received);
+                    auto frame = wire->decode(message.text, received);
                     if (stop.load() || Clock::now() >= deadline)
                         break;
-                    if (!detail::reply_wire(socket, frame.reply)) {
+                    if (!detail::reply_wire(send, frame.reply)) {
                         disconnect("heartbeat_reply_failed");
                         break;
                     }
@@ -430,8 +427,6 @@ int run_tape(const string &endpoint, const string &venue, const string &product,
                     }
                     break;
                 }
-                default:
-                    break;
                 }
             } catch (const WireSubscriptionRejected &error) {
                 accept(rejection(error, received));
@@ -445,8 +440,16 @@ int run_tape(const string &endpoint, const string &venue, const string &product,
             }
             if (disconnected || rejected || reached_limit || sink_failed || stop.load())
                 changed.notify_one();
-        });
-        socket.start();
+        };
+        std::optional<detail::WireSocket> socket;
+        socket.emplace(detail::WireSocket::Settings{.endpoint = url,
+                                                    .max_message_bytes = 1024 * 1024,
+                                                    .handshake_seconds = wire ? 5 : 8,
+                                                    .ping_seconds = heartbeat.enabled() ? 0 : 15,
+                                                    .omit_origin = omit_origin},
+                       cooldown,
+                       legacy ? detail::wire_greeting(legacy->subscription()) : detail::wire_greeting(*wire),
+                       handle);
         {
             std::unique_lock lock(mutex);
             while (!stop.load() && !disconnected && !rejected && !reached_limit && !sink_failed &&
@@ -465,7 +468,7 @@ int run_tape(const string &endpoint, const string &venue, const string &product,
                     break;
                 }
                 try {
-                    if (!heartbeat.tick(socket, now)) {
+                    if (!heartbeat.tick(*socket, now)) {
                         disconnect("heartbeat_send_failed");
                         break;
                     }
@@ -479,10 +482,7 @@ int run_tape(const string &endpoint, const string &venue, const string &product,
             }
             stopping = true;
         }
-        if (wire)
-            socket.stop(ix::WebSocketCloseConstants::kAbnormalCloseCode, {});
-        else
-            socket.stop();
+        socket.reset(); // its handler is not running once this returns
         if (disconnected && !rejected && !sink_failed && !reached_limit) {
             if (trades + aggregates > prints_before)
                 backoff = 1s;

@@ -3,7 +3,6 @@
 #include "ws_cooldown.hpp"
 
 #include <curl/curl.h>
-#include <ixwebsocket/IXWebSocketErrorInfo.h>
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -428,20 +427,6 @@ WsCooldown::WsCooldown(const string &endpoint) {
 
 Millis WsCooldown::remaining_ms() const {
     return remaining_cooldown(origin_, monotonic_ms());
-}
-
-Millis WsCooldown::on_error(const ix::WebSocketErrorInfo &error) const {
-    if (error.http_status != 418 && error.http_status != 429)
-        return 0;
-    std::vector<string> delays;
-    std::optional<string> date;
-    if (auto it = error.headers.find("Retry-After"); it != error.headers.end())
-        delays.push_back(it->second);
-    if (auto it = error.headers.find("Date"); it != error.headers.end())
-        date = it->second;
-    const auto steady = monotonic_ms();
-    note_rate_limit(origin_, error.http_status, delays, date, now_ms(), steady);
-    return remaining_cooldown(origin_, steady);
 }
 
 Millis WsCooldown::on_refusal(int http_status, const std::map<string, string> &headers) const {

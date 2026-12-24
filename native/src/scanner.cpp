@@ -69,34 +69,20 @@ RegionalFxStream::RegionalFxStream(WireFeed feed, bool require_exchange_clock, s
         failure_ = "origin_cooldown";
         return;
     }
-    // One io_uring loop carries every such stream when this process may use
-    // one (ARBCHK_WEBSOCKET=ix keeps the older client, a thread per stream).
-    const char *chosen = std::getenv("ARBCHK_WEBSOCKET");
-    if (UringWebSocket::available() && !(chosen && std::string_view(chosen) == "ix")) {
-        try {
-            uring_ = std::make_unique<UringWebSocket>(
-                UringWebSocket::Options{.url = feed_.endpoint,
-                                        .max_message_bytes = max_message_bytes,
-                                        .handshake_seconds = handshake_seconds,
-                                        .omit_origin = feed_.omit_origin},
-                [this](const UringWebSocket::Event &event) { on_event(event); });
-            return;
-        } catch (const std::runtime_error &) {
-            // The loop could not be started; the older client still can.
-        }
+    try {
+        socket_ = std::make_unique<WebSocketClient>(
+            WebSocketClient::Options{.url = feed_.endpoint,
+                                     .max_message_bytes = max_message_bytes,
+                                     .handshake_seconds = handshake_seconds,
+                                     .omit_origin = feed_.omit_origin},
+            [this](const WebSocketClient::Event &event) { on_event(event); });
+    } catch (const std::exception &) {
+        failure_ = "connection_error_0";
     }
-    configure_wire_socket(socket_, feed_.endpoint, max_message_bytes, handshake_seconds, -1, feed_.omit_origin);
-    socket_.setOnMessageCallback([this](const ix::WebSocketMessagePtr &message) { on_message(message); });
-    socket_.start();
 }
 
 RegionalFxStream::~RegionalFxStream() {
-    if (uring_) {
-        uring_.reset(); // no event arrives after this
-        return;
-    }
-    socket_.stop(ix::WebSocketCloseConstants::kAbnormalCloseCode,
-                 ix::WebSocketCloseConstants::kAbnormalCloseMessage);
+    socket_.reset(); // no event arrives after this
 }
 
 void RegionalFxStream::finish(string reason) {
@@ -104,42 +90,22 @@ void RegionalFxStream::finish(string reason) {
     latest_.reset();
 }
 
-void RegionalFxStream::on_message(const ix::WebSocketMessagePtr &message) {
+void RegionalFxStream::on_event(const WebSocketClient::Event &event) {
     const auto received = now_ms();
-    if (message->type == ix::WebSocketMessageType::Error)
-        (void)cooldown_.on_error(message->errorInfo);
-    const Send send = [this](const string &text) { return socket_.sendText(text).success; };
-    std::lock_guard lock(mutex_);
-    switch (message->type) {
-    case ix::WebSocketMessageType::Open:
-        return handle(Signal::opened, {}, 0, received, send);
-    case ix::WebSocketMessageType::Message:
-        return handle(Signal::message, message->str, 0, received, send);
-    case ix::WebSocketMessageType::Error:
-        return handle(Signal::error, {}, message->errorInfo.http_status, received, send);
-    case ix::WebSocketMessageType::Close:
-        return handle(Signal::closed, {}, message->closeInfo.code, received, send);
-    default:
-        break;
-    }
-}
-
-void RegionalFxStream::on_event(const UringWebSocket::Event &event) {
-    const auto received = now_ms();
-    if (event.kind == UringWebSocket::Kind::failed && event.headers)
+    if (event.kind == WebSocketClient::Kind::failed && event.headers)
         (void)cooldown_.on_refusal(event.http_status, *event.headers);
-    // Answer through the event: uring_ is not this thread's to read.
+    // Answer through the event: socket_ is not this thread's to read.
     const Send send = [&event](const string &text) { return event.send_text(text); };
     std::lock_guard lock(mutex_);
     switch (event.kind) {
-    case UringWebSocket::Kind::opened:
+    case WebSocketClient::Kind::opened:
         return handle(Signal::opened, {}, 0, received, send);
-    case UringWebSocket::Kind::message:
+    case WebSocketClient::Kind::message:
         text_.assign(event.text);
         return handle(Signal::message, text_, 0, received, send);
-    case UringWebSocket::Kind::failed:
+    case WebSocketClient::Kind::failed:
         return handle(Signal::error, {}, event.http_status, received, send);
-    case UringWebSocket::Kind::closed:
+    case WebSocketClient::Kind::closed:
         return handle(Signal::closed, {}, event.close_code, received, send);
     }
 }

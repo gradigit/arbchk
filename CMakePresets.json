@@ -67,7 +67,7 @@
       "configurePreset": "tsan",
       "output": {"outputOnFailure": true},
       "filter": {"exclude": {"name": "bench-gate|hotpath-allocations"}},
-      "environment": {"TSAN_OPTIONS": "halt_on_error=1 second_deadlock_stack=1 suppressions=${sourceDir}/native/cmake/tsan.supp"}
+      "environment": {"TSAN_OPTIONS": "halt_on_error=1 second_deadlock_stack=1"}
     }
   ]
 }

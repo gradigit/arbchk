@@ -1,6 +1,5 @@
 #include "arb/api.hpp"
 #include "../src/ws_cooldown.hpp"
-#include <ixwebsocket/IXWebSocketErrorInfo.h>
 #include "test_certificate.hpp"
 #include <openssl/ssl.h>
 #include <arpa/inet.h>
@@ -409,11 +408,8 @@ void check_cooldowns() {
 
     detail::WsCooldown book("wss://TEST.invalid.:443/markets/book");
     detail::WsCooldown tape("wss://test.invalid/trades");
-    ix::WebSocketErrorInfo limited;
-    limited.http_status = 418;
-    limited.headers["dAtE"] = "Sun, 06 Nov 1994 08:49:37 GMT";
-    limited.headers["rEtRy-AfTeR"] = "Sun, 06 Nov 1994 08:50:07 GMT";
-    const auto delay = book.on_error(limited);
+    const auto delay = book.on_refusal(418, {{"date", "Sun, 06 Nov 1994 08:49:37 GMT"},
+                                             {"retry-after", "Sun, 06 Nov 1994 08:50:07 GMT"}});
     check(delay == 30000 && tape.remaining_ms() > 0, "shared WSS cooldown from dated headers");
     check(blocked([&] { primary("https://test.invalid/check"); }), "WSS cooldown skipped REST client");
     check(detail::WsCooldown("ws://test.invalid:443/trades").remaining_ms() == 0,

@@ -1,34 +1,45 @@
-#include "../src/uring_ws.hpp"
+#include "../src/ws_client.hpp"
+
+#include "../src/uring_server.hpp"
+#include "test_certificate.hpp"
 
 #include <ixwebsocket/IXWebSocketServer.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/x509v3.h>
 #include <atomic>
+#include <barrier>
 #include <chrono>
 #include <condition_variable>
+#include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <thread>
 #include <vector>
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 namespace {
-using arb::UringWebSocket;
-using Kind = UringWebSocket::Kind;
+using arb::WebSocketClient;
+using Kind = WebSocketClient::Kind;
 using namespace std::chrono_literals;
 namespace fs = std::filesystem;
 
+// Which loop the connections of this pass are expected to run on.
+std::string backend;
+
 void require(bool condition, const std::string &message) {
     if (!condition)
-        throw std::runtime_error(message);
+        throw std::runtime_error(message + " (" + backend + ")");
 }
 
 // What a socket reported, kept for the test thread to wait on.
@@ -45,8 +56,8 @@ struct Seen {
     std::vector<Event> events;
     std::string greeting; // sent from the handler when the connection opens
 
-    UringWebSocket::Handler handler() {
-        return [this](const UringWebSocket::Event &event) {
+    WebSocketClient::Handler handler() {
+        return [this](const WebSocketClient::Event &event) {
             if (event.kind == Kind::opened && !greeting.empty())
                 require(event.send_text(greeting), "a reply from the open handler was refused");
             {
@@ -89,7 +100,7 @@ void rejects_unusable_urls() {
           "ws://example.com:99999/", "ws://exa mple.com/", "example.com"}) {
         bool refused = false;
         try {
-            UringWebSocket socket({.url = url}, [](const UringWebSocket::Event &) {});
+            WebSocketClient socket({.url = url}, [](const WebSocketClient::Event &) {});
         } catch (const std::invalid_argument &) {
             refused = true;
         } catch (const std::runtime_error &) {
@@ -149,7 +160,7 @@ void talks_to_a_server() {
     {
         Seen seen;
         seen.greeting = "hello";
-        UringWebSocket socket({.url = server.url()}, seen.handler());
+        WebSocketClient socket({.url = server.url()}, seen.handler());
         require(seen.at(0, "opened").kind == Kind::opened, "the connection did not open");
         const auto echoed = seen.at(1, "echo of the greeting");
         require(echoed.kind == Kind::message && echoed.text == "echo:hello" && !echoed.binary,
@@ -180,7 +191,7 @@ void talks_to_a_server() {
         // A limit on message size ends the connection instead of buffering past it.
         Seen seen;
         seen.greeting = "large";
-        UringWebSocket socket({.url = server.url(), .max_message_bytes = 64 * 1024}, seen.handler());
+        WebSocketClient socket({.url = server.url(), .max_message_bytes = 64 * 1024}, seen.handler());
         const auto failed = seen.at(1, "oversized message");
         require(failed.kind == Kind::failed && failed.reason == "message_too_large",
                 "an oversized message was accepted");
@@ -190,7 +201,7 @@ void talks_to_a_server() {
         Seen seen;
         seen.greeting = "mark";
         {
-            UringWebSocket socket({.url = server.url()}, seen.handler());
+            WebSocketClient socket({.url = server.url()}, seen.handler());
             require(seen.at(1, "echo before leaving").text == "echo:mark", "the connection did not open");
         }
         for (int attempt = 0; attempt < 2000 && server.marked_closes == 0; ++attempt)
@@ -202,14 +213,14 @@ void talks_to_a_server() {
         // Many connections share the one loop without mixing their bytes.
         constexpr int many = 40;
         std::vector<std::unique_ptr<Seen>> seen;
-        std::vector<std::unique_ptr<UringWebSocket>> sockets;
+        std::vector<std::unique_ptr<WebSocketClient>> sockets;
         for (int index = 0; index < many; ++index) {
             seen.push_back(std::make_unique<Seen>());
             seen.back()->greeting = "client-" + std::to_string(index);
             // A burst can overflow the test server's accept queue, and the kernel then
             // retries the connection after seconds: allow for that on a busy machine.
-            sockets.push_back(std::make_unique<UringWebSocket>(
-                UringWebSocket::Options{.url = server.url(), .handshake_seconds = 30},
+            sockets.push_back(std::make_unique<WebSocketClient>(
+                WebSocketClient::Options{.url = server.url(), .handshake_seconds = 30},
                 seen.back()->handler()));
         }
         for (int index = 0; index < many; ++index)
@@ -219,16 +230,75 @@ void talks_to_a_server() {
     }
 }
 
+void serves_a_connection_on_a_thread_of_its_own() {
+    EchoServer server;
+    std::mutex mutex;
+    std::map<std::string, std::thread::id> ran_on;
+    // The socket's handler, noting which thread calls it.
+    const auto watched = [&](Seen &seen, std::string name) {
+        return [&, name = std::move(name), inner = seen.handler()](const WebSocketClient::Event &event) {
+            {
+                const std::lock_guard lock(mutex);
+                ran_on[name] = std::this_thread::get_id();
+            }
+            inner(event);
+        };
+    };
+    Seen own_a, own_b, shared_a, shared_b;
+    own_a.greeting = "mark";
+    own_b.greeting = shared_a.greeting = shared_b.greeting = "hello";
+    {
+        WebSocketClient first({.url = server.url(), .dedicated = true}, watched(own_a, "own a"));
+        WebSocketClient second({.url = server.url(), .dedicated = true}, watched(own_b, "own b"));
+        WebSocketClient third({.url = server.url()}, watched(shared_a, "shared a"));
+        WebSocketClient fourth({.url = server.url()}, watched(shared_b, "shared b"));
+        require(first.backend() == backend, "a dedicated connection runs on " + std::string(first.backend()));
+        require(own_a.at(1, "echo on its own loop").text == "echo:mark" &&
+                    own_b.at(1, "echo on the other own loop").text == "echo:hello" &&
+                    shared_a.at(1, "echo on the shared loop").text == "echo:hello" &&
+                    shared_b.at(1, "second echo on the shared loop").text == "echo:hello",
+                "a greeting did not come back");
+        {
+            const std::lock_guard lock(mutex);
+            require(ran_on.at("own a") != ran_on.at("own b") && ran_on.at("own a") != ran_on.at("shared a") &&
+                        ran_on.at("own b") != ran_on.at("shared a"),
+                    "a dedicated connection shares its thread");
+            require(ran_on.at("shared a") == ran_on.at("shared b"),
+                    "the shared loop has more than one thread");
+        }
+        require(first.send_text("large"), "refused");
+        require(own_a.at(2, "large message on its own loop").text == server.large,
+                "a 300 KiB message arrived changed on a dedicated loop");
+    }
+    // Its goodbye leaves although its loop ends with it.
+    for (int attempt = 0; attempt < 2000 && server.marked_closes == 0; ++attempt)
+        std::this_thread::sleep_for(5ms);
+    require(server.marked_closes == 1, "the server was not told that a dedicated connection left");
+}
+
+// The port a connection was accepted on.
+int server_port(int peer) {
+    sockaddr_in name{};
+    socklen_t size = sizeof name;
+    require(::getsockname(peer, reinterpret_cast<sockaddr *>(&name), &size) == 0,
+            "no name for an accepted socket");
+    return ntohs(name.sin_port);
+}
+
 // A server written out by hand, for what a well-behaved one never does.
 struct RawServer {
     int listener = ::socket(AF_INET, SOCK_STREAM, 0);
     int port = 0;
     std::thread thread;
 
-    explicit RawServer(std::function<void(int)> serve) {
+    // On 127.0.0.1 and a port of the system's choosing unless told otherwise.
+    explicit RawServer(std::function<void(int)> serve, const char *address = "127.0.0.1",
+                       int wanted_port = 0) {
         sockaddr_in name{};
         name.sin_family = AF_INET;
-        name.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        name.sin_port = htons(static_cast<std::uint16_t>(wanted_port));
+        require(::inet_pton(AF_INET, address, &name.sin_addr) == 1,
+                "the raw test server's address is not one");
         socklen_t size = sizeof name;
         require(listener >= 0 && ::bind(listener, reinterpret_cast<sockaddr *>(&name), sizeof name) == 0 &&
                     ::listen(listener, 8) == 0 &&
@@ -257,6 +327,11 @@ struct RawServer {
     }
     std::string url() const {
         return "ws://127.0.0.1:" + std::to_string(port) + "/";
+    }
+    // Whether a further connection has arrived, which the one-client server never takes.
+    bool another_waiting() const {
+        pollfd waiting{listener, POLLIN, 0};
+        return ::poll(&waiting, 1, 0) > 0;
     }
     std::string failure;
     std::atomic<bool> done{false};
@@ -290,8 +365,8 @@ struct RawServer {
         }
         return bytes;
     }
-    // Completes the upgrade the way RFC 6455 says a server must.
-    static void accept_upgrade(int peer) {
+    // Completes the upgrade the way RFC 6455 says a server must, and returns the request.
+    static std::string accept_upgrade(int peer) {
         const auto asked = request(peer);
         const std::string name = "Sec-WebSocket-Key: ";
         const auto at = asked.find(name);
@@ -306,6 +381,7 @@ struct RawServer {
              "HTTP/1.1 101 Switching Protocols\r\nUpgrade: WebSocket\r\nConnection: keep-alive, Upgrade\r\n"
              "Sec-WebSocket-Accept: " +
                  std::string(reinterpret_cast<char *>(encoded)) + "\r\n\r\n");
+        return asked;
     }
 };
 
@@ -319,7 +395,7 @@ void survives_servers_that_misbehave() {
                                   "2026 00:00:00 GMT\r\n\r\n");
         });
         Seen seen;
-        UringWebSocket socket({.url = server.url()}, seen.handler());
+        WebSocketClient socket({.url = server.url()}, seen.handler());
         const auto failed = seen.at(0, "refused upgrade");
         require(failed.kind == Kind::failed && failed.reason == "upgrade" && failed.http_status == 429 &&
                     failed.headers.at("retry-after") == "7" && failed.headers.contains("date"),
@@ -334,19 +410,32 @@ void survives_servers_that_misbehave() {
                     asked.find("Sec-WebSocket-Extensions") == std::string::npos,
                 "the upgrade request is not what a server expects:\n" + asked);
     }
-    {
+    // A redirect is a refusal, wherever it points: to the same origin, to
+    // another one, to a path, or nowhere.
+    for (const auto &[status, location] :
+         std::vector<std::pair<int, std::string>>{{301, "ws://127.0.0.1:{port}/moved"},
+                                                  {302, "ws://example.invalid/"},
+                                                  {303, "/moved"},
+                                                  {307, "wss://127.0.0.1:{port}/moved"},
+                                                  {308, ""}}) {
         std::string asked;
         RawServer server([&](int peer) {
             asked = RawServer::request(peer);
-            RawServer::send(peer, "HTTP/1.1 302 Found\r\nLocation: ws://example.invalid/\r\n\r\n");
+            auto target = location;
+            if (const auto at = target.find("{port}"); at != std::string::npos)
+                target.replace(at, 6, std::to_string(server_port(peer)));
+            RawServer::send(peer, "HTTP/1.1 " + std::to_string(status) +
+                                      " Redirect\r\nContent-Length: 0\r\n" +
+                                      (target.empty() ? "" : "Location: " + target + "\r\n") + "\r\n");
         });
         Seen seen;
-        UringWebSocket socket({.url = server.url(), .omit_origin = true}, seen.handler());
+        WebSocketClient socket({.url = server.url(), .omit_origin = true}, seen.handler());
         const auto failed = seen.at(0, "redirect");
-        require(failed.kind == Kind::failed && failed.http_status == 302,
-                "a redirect was not reported as a refusal");
+        require(failed.kind == Kind::failed && failed.reason == "upgrade" && failed.http_status == status,
+                "a redirect was not reported as a refusal: " + std::to_string(status));
         std::this_thread::sleep_for(100ms);
-        require(seen.count() == 1, "a redirect was followed");
+        require(seen.count() == 1 && !server.another_waiting(),
+                "a redirect was followed: " + std::to_string(status));
         server.finished();
         require(asked.find("Origin:") == std::string::npos, "Origin was sent although it was to be left out");
     }
@@ -359,7 +448,7 @@ void survives_servers_that_misbehave() {
                       "Sec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n\r\n");
         });
         Seen seen;
-        UringWebSocket socket({.url = server.url()}, seen.handler());
+        WebSocketClient socket({.url = server.url()}, seen.handler());
         const auto failed = seen.at(0, "wrong accept value");
         require(failed.kind == Kind::failed && failed.reason == "upgrade" && failed.http_status == 0,
                 "an upgrade with the wrong accept value was taken");
@@ -373,7 +462,7 @@ void survives_servers_that_misbehave() {
         });
         Seen seen;
         const auto started = std::chrono::steady_clock::now();
-        UringWebSocket socket({.url = server.url(), .handshake_seconds = 1}, seen.handler());
+        WebSocketClient socket({.url = server.url(), .handshake_seconds = 1}, seen.handler());
         const auto failed = seen.at(0, "handshake timeout");
         const auto waited = std::chrono::steady_clock::now() - started;
         require(failed.kind == Kind::failed && failed.reason == "handshake_timeout" && waited >= 900ms,
@@ -387,7 +476,7 @@ void survives_servers_that_misbehave() {
             port = unused.port;
         }
         Seen seen;
-        UringWebSocket socket({.url = "ws://127.0.0.1:" + std::to_string(port) + "/"}, seen.handler());
+        WebSocketClient socket({.url = "ws://127.0.0.1:" + std::to_string(port) + "/"}, seen.handler());
         const auto failed = seen.at(0, "refused connection");
         require(failed.kind == Kind::failed && failed.reason == "connect",
                 "a refused connection was not reported");
@@ -417,7 +506,7 @@ void survives_servers_that_misbehave() {
             farewell = RawServer::exactly(peer, 2); // the client's close frame starts
         });
         Seen seen;
-        UringWebSocket socket({.url = server.url()}, seen.handler());
+        WebSocketClient socket({.url = server.url()}, seen.handler());
         require(seen.at(0, "opened").kind == Kind::opened, "the hand-written upgrade was not accepted");
         const auto message = seen.at(1, "fragmented message");
         require(message.kind == Kind::message && message.text == "hello",
@@ -432,57 +521,134 @@ void survives_servers_that_misbehave() {
     }
 }
 
-// A certificate for "localhost" that signs itself, written with its key as PEM files.
-struct Certificate {
-    fs::path directory;
-    explicit Certificate(const char *subject_alt_name) {
-        auto pattern = (fs::temp_directory_path() / "arbchk-tls-XXXXXX").string();
-        require(::mkdtemp(pattern.data()) != nullptr, "cannot make a scratch directory");
-        directory = pattern;
-        EVP_PKEY *key = EVP_RSA_gen(2048);
-        X509 *certificate = X509_new();
-        require(key && certificate, "cannot make a key and certificate");
-        X509_set_version(certificate, 2);
-        ASN1_INTEGER_set(X509_get_serialNumber(certificate), 1);
-        X509_gmtime_adj(X509_getm_notBefore(certificate), -3600);
-        X509_gmtime_adj(X509_getm_notAfter(certificate), 3600);
-        X509_set_pubkey(certificate, key);
-        X509_NAME *name = X509_get_subject_name(certificate);
-        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
-                                   reinterpret_cast<const unsigned char *>("localhost"), -1, -1, 0);
-        X509_set_issuer_name(certificate, name);
-        X509V3_CTX context;
-        X509V3_set_ctx_nodb(&context);
-        X509V3_set_ctx(&context, certificate, certificate, nullptr, nullptr, 0);
-        for (const auto &[kind, value] : {std::pair{NID_subject_alt_name, subject_alt_name},
-                                          std::pair{NID_basic_constraints, "critical,CA:TRUE"}}) {
-            X509_EXTENSION *extension = X509V3_EXT_conf_nid(nullptr, &context, kind, value);
-            require(extension != nullptr, "cannot add a certificate extension");
-            X509_add_ext(certificate, extension, -1);
-            X509_EXTENSION_free(extension);
+// A listening socket nobody accepts from, with its queue filled: a further
+// connection attempt to it gets no answer at all.
+struct DeafAddress {
+    int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    int port = 0;
+    std::vector<int> fillers;
+
+    DeafAddress() {
+        sockaddr_in name{};
+        name.sin_family = AF_INET;
+        name.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t size = sizeof name;
+        require(listener >= 0 && ::bind(listener, reinterpret_cast<sockaddr *>(&name), sizeof name) == 0 &&
+                    ::listen(listener, 0) == 0 &&
+                    ::getsockname(listener, reinterpret_cast<sockaddr *>(&name), &size) == 0,
+                "the deaf address could not listen");
+        port = ntohs(name.sin_port);
+        // Connect until one attempt is left hanging.
+        for (int count = 0; count < 16; ++count) {
+            const int filler = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+            require(filler >= 0, "no socket to fill the deaf address with");
+            fillers.push_back(filler);
+            ::connect(filler, reinterpret_cast<sockaddr *>(&name), sizeof name);
+            pollfd wait{filler, POLLOUT, 0};
+            if (::poll(&wait, 1, 300) == 0)
+                return;
         }
-        require(X509_sign(certificate, key, EVP_sha256()) > 0, "cannot sign the certificate");
-        std::FILE *file = std::fopen(cert().c_str(), "w");
-        require(file && PEM_write_X509(file, certificate) == 1, "cannot write the certificate");
-        std::fclose(file);
-        file = std::fopen(key_file().c_str(), "w");
-        require(file && PEM_write_PrivateKey(file, key, nullptr, nullptr, 0, nullptr, nullptr) == 1,
-                "cannot write the key");
-        std::fclose(file);
-        X509_free(certificate);
-        EVP_PKEY_free(key);
+        throw std::runtime_error("the deaf address kept answering");
     }
-    ~Certificate() {
-        std::error_code ignored;
-        fs::remove_all(directory, ignored);
-    }
-    std::string cert() const {
-        return (directory / "cert.pem").string();
-    }
-    std::string key_file() const {
-        return (directory / "key.pem").string();
+    ~DeafAddress() {
+        for (const int filler : fillers)
+            ::close(filler);
+        ::close(listener);
     }
 };
+
+void reaches_a_host_past_a_dead_address() {
+    // The name has two addresses. The first answers nothing; the second is
+    // tried alongside it after a moment and serves the connection.
+    DeafAddress deaf;
+    std::string asked;
+    RawServer server(
+        [&](int peer) {
+            asked = RawServer::accept_upgrade(peer);
+            RawServer::exactly(peer, 2); // the client's close frame starts
+        },
+        "127.0.0.2", deaf.port);
+    Seen seen;
+    const auto started = std::chrono::steady_clock::now();
+    {
+        WebSocketClient socket({.url = "ws://two-addresses.test:" + std::to_string(deaf.port) + "/",
+                                .addresses = {"127.0.0.1", "127.0.0.2"}},
+                               seen.handler());
+        require(seen.at(0, "the second address").kind == Kind::opened,
+                "a host whose first address is dead was not reached through its second");
+        const auto waited = std::chrono::steady_clock::now() - started;
+        require(waited >= 200ms, "the second address was tried before the first had its moment");
+    }
+    server.finished();
+    require(asked.find("\r\nHost: two-addresses.test:" + std::to_string(deaf.port) + "\r\n") !=
+                std::string::npos,
+            "the request did not name the host that was asked for:\n" + asked);
+    {
+        // With only dead addresses the handshake runs out of time.
+        Seen alone;
+        WebSocketClient socket({.url = "ws://two-addresses.test:" + std::to_string(deaf.port) + "/",
+                                .handshake_seconds = 1,
+                                .addresses = {"127.0.0.1"}},
+                               alone.handler());
+        const auto failed = alone.at(0, "dead address");
+        require(failed.kind == Kind::failed && failed.reason == "handshake_timeout",
+                "a dead address was not given up on: " + failed.reason);
+    }
+}
+
+void keeps_a_quiet_connection_alive() {
+    // Reads one client frame without a payload: its first byte.
+    const auto empty_frame = [](int peer) {
+        return static_cast<unsigned char>(RawServer::exactly(peer, 6)[0]); // opcode, length, mask
+    };
+    {
+        // A server that answers pings keeps its connection however little it says.
+        std::atomic<int> pings{0};
+        RawServer server([&](int peer) {
+            RawServer::accept_upgrade(peer);
+            for (int round = 0; round < 2; ++round) {
+                require(empty_frame(peer) == 0x89, "the client sent something other than a ping");
+                ++pings;
+                RawServer::send(peer, std::string("\x8a\x00", 2));
+            }
+            RawServer::send(peer, std::string("\x81\x02ok", 4));
+            RawServer::exactly(peer, 2); // the client's close frame starts
+        });
+        Seen seen;
+        const auto started = std::chrono::steady_clock::now();
+        {
+            WebSocketClient socket({.url = server.url(), .ping_seconds = 1}, seen.handler());
+            require(socket.backend() == backend, "the connection runs on " + std::string(socket.backend()));
+            require(seen.at(0, "opened for pings").kind == Kind::opened, "the upgrade was not accepted");
+            const auto message = seen.at(1, "message after two pings");
+            require(message.kind == Kind::message && message.text == "ok" && pings == 2,
+                    "a connection that answered its pings did not stay open");
+            require(std::chrono::steady_clock::now() - started >= 1900ms, "pings came sooner than asked for");
+        }
+        server.finished();
+    }
+    {
+        // One that stops answering is closed, and told so.
+        std::string farewell;
+        RawServer server([&](int peer) {
+            RawServer::accept_upgrade(peer);
+            require(empty_frame(peer) == 0x89, "the client sent something other than a ping");
+            const auto header = RawServer::exactly(peer, 6); // close, length 2, mask
+            farewell = RawServer::exactly(peer, 2);
+            for (std::size_t index = 0; index < farewell.size(); ++index)
+                farewell[index] = static_cast<char>(farewell[index] ^ header[2 + index % 4]);
+            farewell.insert(farewell.begin(), header[0]);
+        });
+        Seen seen;
+        WebSocketClient socket({.url = server.url(), .ping_seconds = 1}, seen.handler());
+        require(seen.at(0, "opened for silence").kind == Kind::opened, "the upgrade was not accepted");
+        const auto closed = seen.at(1, "silent peer");
+        require(closed.kind == Kind::closed && closed.close_code == 1011,
+                "a peer that stopped answering pings was not given up on");
+        server.finished();
+        require(farewell == std::string("\x88\x03\xf3", 3), "the silent peer was not sent close code 1011");
+    }
+}
 
 void verifies_the_server_over_tls() {
     const Certificate certificate("DNS:localhost");
@@ -496,8 +662,8 @@ void verifies_the_server_over_tls() {
         // The name resolves to more than one address; only one of them listens.
         Seen seen;
         seen.greeting = "over tls";
-        UringWebSocket socket({.url = server.url("wss", "localhost"), .ca_file = certificate.cert()},
-                              seen.handler());
+        WebSocketClient socket({.url = server.url("wss", "localhost"), .ca_file = certificate.cert()},
+                               seen.handler());
         require(seen.at(0, "TLS open").kind == Kind::opened,
                 "a trusted certificate for the right name was refused");
         require(seen.at(1, "TLS echo").text == "echo:over tls", "a message over TLS came back changed");
@@ -508,8 +674,8 @@ void verifies_the_server_over_tls() {
     {
         // The same certificate does not speak for another name.
         Seen seen;
-        UringWebSocket socket({.url = server.url("wss", "127.0.0.1"), .ca_file = certificate.cert()},
-                              seen.handler());
+        WebSocketClient socket({.url = server.url("wss", "127.0.0.1"), .ca_file = certificate.cert()},
+                               seen.handler());
         const auto failed = seen.at(0, "certificate for another name");
         require(failed.kind == Kind::failed && failed.reason == "tls",
                 "a certificate for another name was accepted");
@@ -517,21 +683,93 @@ void verifies_the_server_over_tls() {
     {
         // Nor is it trusted by a client that was not given it.
         Seen seen;
-        UringWebSocket socket({.url = server.url("wss", "localhost")}, seen.handler());
+        WebSocketClient socket({.url = server.url("wss", "localhost")}, seen.handler());
         const auto failed = seen.at(0, "untrusted certificate");
         require(failed.kind == Kind::failed && failed.reason == "tls",
                 "an untrusted certificate was accepted");
     }
 }
+
+// What a program that follows many streams does when it stops: every
+// connection, each with a loop of its own, ends at the same moment, whatever
+// it was in the middle of.
+void ends_many_connections_at_once() {
+    const Certificate certificate("DNS:localhost");
+    ix::SocketTLSOptions tls;
+    tls.tls = true;
+    tls.certFile = certificate.cert();
+    tls.keyFile = certificate.key_file();
+    tls.caFile = "NONE";
+    EchoServer server(&tls);
+    // The test's server writes to connections that have just gone.
+    struct IgnoredPipeSignal {
+        void (*before)(int) = std::signal(SIGPIPE, SIG_IGN);
+        ~IgnoredPipeSignal() {
+            std::signal(SIGPIPE, before);
+        }
+    } ignored;
+    constexpr int streams = 24, rounds = 6;
+    std::atomic<int> opened{0}, unfinished{0};
+    for (int round = 0; round < rounds; ++round) {
+        std::barrier together(streams);
+        std::vector<std::thread> threads;
+        for (int stream = 0; stream < streams; ++stream) {
+            threads.emplace_back([&, round, stream] {
+                Seen seen;
+                seen.greeting = "large"; // 300 KiB comes back
+                std::optional<WebSocketClient> socket;
+                try {
+                    socket.emplace(WebSocketClient::Options{.url = server.url("wss", "localhost"),
+                                                            .ca_file = certificate.cert(),
+                                                            .dedicated = true},
+                                   seen.handler());
+                    // Some leave while the name is looked up or the handshake runs,
+                    // the others with the large message on its way to them.
+                    if ((round + stream) % 3 != 0) {
+                        if (seen.at(0, "open before a common end").kind == Kind::opened)
+                            ++opened;
+                        if ((round + stream) % 3 == 2)
+                            (void)seen.at(1, "message before a common end");
+                    }
+                } catch (const std::exception &) {
+                    ++unfinished;
+                }
+                together.arrive_and_wait();
+                socket.reset();
+                const auto reported = seen.count();
+                std::this_thread::sleep_for(20ms);
+                if (seen.count() != reported)
+                    ++unfinished; // its handler ran after it was gone
+            });
+        }
+        for (auto &thread : threads)
+            thread.join();
+    }
+    require(unfinished == 0, std::to_string(unfinished.load()) + " connections did not end cleanly");
+    require(opened == streams * rounds * 2 / 3,
+            "only " + std::to_string(opened.load()) + " connections opened before the common end");
+}
 } // namespace
 
-void test_uring_ws() {
+void test_ws_client() {
     rejects_unusable_urls();
-    if (!UringWebSocket::available()) {
-        std::cout << "skipped: io_uring is not permitted here\n";
-        return;
+    // Everything else twice: on epoll, which always works, and on io_uring
+    // where this process may use it.
+    for (const std::string wanted : {"epoll", "io_uring"}) {
+        if (wanted == "io_uring" && !arb::io_uring_available()) {
+            std::cout << "the io_uring pass was left out: this process may not use io_uring\n";
+            continue;
+        }
+        backend = wanted;
+        ::setenv("ARBCHK_IO_URING", wanted == "epoll" ? "0" : "1", 1);
+        talks_to_a_server();
+        serves_a_connection_on_a_thread_of_its_own();
+        survives_servers_that_misbehave();
+        reaches_a_host_past_a_dead_address();
+        keeps_a_quiet_connection_alive();
+        verifies_the_server_over_tls();
+        ends_many_connections_at_once();
     }
-    talks_to_a_server();
-    survives_servers_that_misbehave();
-    verifies_the_server_over_tls();
+    ::unsetenv("ARBCHK_IO_URING");
+    backend.clear();
 }

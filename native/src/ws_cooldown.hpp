@@ -5,10 +5,6 @@
 #include <map>
 #include <thread>
 
-namespace ix {
-struct WebSocketErrorInfo;
-}
-
 namespace arb::detail {
 // An HTTP Upgrade uses the same origin as the corresponding HTTP(S) request.
 // Book, trade and REST clients therefore share the transport's existing cooldown table.
@@ -16,8 +12,8 @@ class WsCooldown {
   public:
     explicit WsCooldown(const string &endpoint);
     Millis remaining_ms() const;
-    Millis on_error(const ix::WebSocketErrorInfo &) const;
-    // The same for a refused upgrade described by its status and headers (names in lower case).
+    // Notes a refused upgrade, described by its status and headers (names in
+    // lower case), and returns how long the origin is to be left alone.
     Millis on_refusal(int http_status, const std::map<string, string> &headers) const;
 
     template <class Stopped>
