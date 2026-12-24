@@ -3,6 +3,9 @@
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/x509v3.h>
+#include <fcntl.h>
+#include <unistd.h>
+
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -16,6 +19,14 @@ struct Certificate {
     static void need(bool condition, const char *message) {
         if (!condition)
             throw std::runtime_error(message);
+    }
+    // A new file that only its owner can read, whatever the umask: one of the two holds a key.
+    static std::FILE *owner_file(const std::string &path) {
+        const int descriptor = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        std::FILE *file = descriptor < 0 ? nullptr : ::fdopen(descriptor, "w");
+        if (!file && descriptor >= 0)
+            ::close(descriptor);
+        return file;
     }
     std::filesystem::path directory;
     explicit Certificate(const char *subject_alt_name) {
@@ -45,10 +56,10 @@ struct Certificate {
             X509_EXTENSION_free(extension);
         }
         need(X509_sign(certificate, key, EVP_sha256()) > 0, "cannot sign the certificate");
-        std::FILE *file = std::fopen(cert().c_str(), "w");
+        std::FILE *file = owner_file(cert());
         need(file && PEM_write_X509(file, certificate) == 1, "cannot write the certificate");
         std::fclose(file);
-        file = std::fopen(key_file().c_str(), "w");
+        file = owner_file(key_file());
         need(file && PEM_write_PrivateKey(file, key, nullptr, nullptr, 0, nullptr, nullptr) == 1,
              "cannot write the key");
         std::fclose(file);

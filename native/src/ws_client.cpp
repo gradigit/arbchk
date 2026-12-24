@@ -541,10 +541,11 @@ struct WebSocketClient::Loop : std::enable_shared_from_this<WebSocketClient::Loo
             return false;
         }
         buffer_memory.resize(static_cast<std::size_t>(buffer_count) * buffer_bytes);
-        for (unsigned short index = 0; index < buffer_count; ++index)
+        for (unsigned index = 0; index < buffer_count; ++index)
             io_uring_buf_ring_add(buffers,
                                   buffer_memory.data() + static_cast<std::size_t>(index) * buffer_bytes,
-                                  buffer_bytes, index, io_uring_buf_ring_mask(buffer_count), index);
+                                  buffer_bytes, static_cast<unsigned short>(index),
+                                  io_uring_buf_ring_mask(buffer_count), static_cast<int>(index));
         io_uring_buf_ring_advance(buffers, buffer_count);
         return true;
     }
