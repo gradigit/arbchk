@@ -1,14 +1,21 @@
 #include "arb/api.hpp"
 #include "../src/ws_cooldown.hpp"
 #include <ixwebsocket/IXWebSocketErrorInfo.h>
+#include "test_certificate.hpp"
+#include <openssl/ssl.h>
 #include <arpa/inet.h>
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstdlib>
 #include <future>
 #include <limits>
+#include <optional>
+#include <string>
+#include <vector>
+#include <mutex>
 #include <poll.h>
 #include <stdexcept>
 #include <sys/socket.h>
@@ -181,6 +188,163 @@ void check_stalled_tls(bool cancel, std::chrono::milliseconds session_duration, 
     check(!listener.readable(0), "stalled TLS interruption retried the connection");
 }
 
+// An HTTPS server on loopback that keeps its connections open and counts
+// them. A request for a path with "hang" in it is never answered.
+struct KeepAliveServer {
+    Certificate certificate{"IP:127.0.0.1"};
+    SSL_CTX *context = SSL_CTX_new(TLS_server_method());
+    TestSocket listener{socket(AF_INET, SOCK_STREAM, 0)};
+    int port = 0;
+    std::atomic<int> accepted{0};
+    std::atomic_bool closing{false};
+    std::mutex mutex;
+    std::vector<int> peers;
+    std::vector<std::thread> threads;
+    std::thread acceptor;
+    void (*pipe_signal)(int) = std::signal(SIGPIPE, SIG_IGN); // it may write to a client that left
+
+    KeepAliveServer() {
+        check(context && SSL_CTX_use_certificate_file(context, certificate.cert().c_str(), SSL_FILETYPE_PEM) == 1 &&
+                  SSL_CTX_use_PrivateKey_file(context, certificate.key_file().c_str(), SSL_FILETYPE_PEM) == 1,
+              "the HTTPS test server has no certificate");
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t length = sizeof(address);
+        check(bind(listener.fd, reinterpret_cast<sockaddr *>(&address), length) == 0 &&
+                  listen(listener.fd, 64) == 0 &&
+                  getsockname(listener.fd, reinterpret_cast<sockaddr *>(&address), &length) == 0,
+              "the HTTPS test server could not listen");
+        port = ntohs(address.sin_port);
+        acceptor = std::thread([this] {
+            for (;;) {
+                const int peer = accept(listener.fd, nullptr, nullptr);
+                if (peer < 0)
+                    return;
+                const std::lock_guard lock(mutex);
+                if (closing) {
+                    close(peer);
+                    return;
+                }
+                ++accepted;
+                peers.push_back(peer);
+                threads.emplace_back([this, peer] { serve(peer); });
+            }
+        });
+    }
+    ~KeepAliveServer() {
+        {
+            const std::lock_guard lock(mutex);
+            closing = true;
+            shutdown(listener.fd, SHUT_RDWR);
+            for (const int peer : peers)
+                shutdown(peer, SHUT_RDWR);
+        }
+        acceptor.join();
+        for (auto &thread : threads)
+            thread.join();
+        for (const int peer : peers)
+            close(peer);
+        SSL_CTX_free(context);
+        std::signal(SIGPIPE, pipe_signal);
+    }
+    string url(const string &path) const {
+        return "https://127.0.0.1:" + std::to_string(port) + path;
+    }
+    void serve(int peer) {
+        SSL *tls = SSL_new(context);
+        SSL_set_fd(tls, peer);
+        string request;
+        char buffer[4096];
+        static const string answer = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                                     "Content-Length: 8\r\n\r\n{\"ok\":1}";
+        if (SSL_accept(tls) == 1) {
+            for (;;) {
+                const int count = SSL_read(tls, buffer, sizeof buffer);
+                if (count <= 0)
+                    break;
+                request.append(buffer, static_cast<std::size_t>(count));
+                const auto end = request.find("\r\n\r\n");
+                if (end == string::npos)
+                    continue;
+                const bool hang = request.find("hang") < end;
+                request.erase(0, end + 4);
+                if (!hang && SSL_write(tls, answer.data(), static_cast<int>(answer.size())) <= 0)
+                    break;
+            }
+        }
+        SSL_free(tls);
+    }
+};
+
+struct TrustedCertificate {
+    std::optional<string> previous;
+    explicit TrustedCertificate(const string &file) {
+        if (const char *value = std::getenv("SSL_CERT_FILE"))
+            previous = value;
+        check(setenv("SSL_CERT_FILE", file.c_str(), 1) == 0, "could not trust the test certificate");
+    }
+    ~TrustedCertificate() {
+        if (previous)
+            setenv("SSL_CERT_FILE", previous->c_str(), 1);
+        else
+            unsetenv("SSL_CERT_FILE");
+    }
+};
+
+// A connection outlives the client that opened it and serves the next
+// request to its origin, from whichever client; and clients on many threads,
+// some of them cut short, neither share a connection nor disturb each other.
+void check_connection_reuse() {
+    using namespace std::chrono_literals;
+    using Clock = std::chrono::steady_clock;
+    KeepAliveServer server;
+    const TrustedCertificate trusted(server.certificate.cert());
+    const auto url = server.url("/catalog");
+    check(http_client(5)(url).body.at("ok") == 1, "the HTTPS test server was not reached");
+    check(http_client(5)(url).body.at("ok") == 1 && http_client(5)(server.url("/other")).body.at("ok") == 1,
+          "a later client was not answered");
+    check(server.accepted == 1, "a later client did not use the connection an earlier one left open");
+
+    const int before = server.accepted;
+    std::atomic_bool stop{false};
+    std::atomic<int> answered{0}, failed{0}, cut_short{0};
+    constexpr int workers = 12, rounds = 16;
+    std::vector<std::thread> threads;
+    for (int worker = 0; worker < workers; ++worker) {
+        threads.emplace_back([&, worker] {
+            for (int round = 0; round < rounds; ++round) {
+                try {
+                    if ((worker + round) % 4 == 0) {
+                        // Its session ends while the server stays silent.
+                        const auto client = interruptible_http_client(5, stop, Clock::now() + 120ms);
+                        try {
+                            client(server.url("/hang"));
+                            ++failed;
+                        } catch (const std::exception &) {
+                            ++cut_short;
+                        }
+                    } else if (round % 2) {
+                        answered += http_client(5)(url).body.at("ok") == 1;
+                    } else {
+                        const auto client = interruptible_http_client(5, stop, Clock::now() + 20s);
+                        answered += client(url).body.at("ok") == 1;
+                    }
+                } catch (const std::exception &) {
+                    ++failed;
+                }
+            }
+        });
+    }
+    for (auto &thread : threads)
+        thread.join();
+    const int wanted = workers * rounds * 3 / 4;
+    const auto outcome = "concurrent clients: " + std::to_string(answered.load()) + " of " +
+                         std::to_string(wanted) + " answered, " + std::to_string(failed.load()) + " failed";
+    check(failed == 0 && answered == wanted && cut_short == workers * rounds / 4, outcome.c_str());
+    check(server.accepted - before < wanted, "concurrent clients reused no connection at all");
+}
+
 void check_cooldowns() {
     using detail::note_rate_limit;
     using detail::remaining_cooldown;
@@ -274,6 +438,7 @@ void test_transport() {
         check_stalled_tls(true, 5s, 60);
         check_stalled_tls(false, 750ms, 60);
         check_stalled_tls(false, 10s, 1);
+        check_connection_reuse();
     }
     check(arb::escape("A/B+?=%") == "A%2FB%2B%3F%3D%25", "URL component escaping");
     check(arb::lower("Ab9/Z") == "ab9/z" && arb::upper("aB9/z") == "AB9/Z", "ASCII ticker normalization");

@@ -43,11 +43,12 @@ void init_curl() {
 
 std::mutex share_locks[CURL_LOCK_DATA_LAST];
 
-// Connections, TLS sessions and DNS answers belong to the process, not to one
-// client, so a later request to a venue skips the handshake an earlier one
-// paid for. That matters most in a long-lived process such as the MCP server.
-// The share is never destroyed: it must outlive every handle that uses it.
-CURLSH *shared_connections() {
+// TLS sessions and DNS answers belong to the process, not to one client.
+// Connections do too, but not through this: libcurl does not support sharing
+// its connection cache between threads, so open connections are kept with
+// the idle handles below. The share is never destroyed: it must outlive
+// every handle that uses it.
+CURLSH *shared_sessions() {
     static CURLSH *const share = [] {
         auto *created = curl_share_init();
         if (!created)
@@ -62,7 +63,7 @@ CURLSH *shared_connections() {
                               }));
         set(curl_share_setopt(created, CURLSHOPT_UNLOCKFUNC,
                               +[](CURL *, curl_lock_data data, void *) { share_locks[data].unlock(); }));
-        for (const auto data : {CURL_LOCK_DATA_DNS, CURL_LOCK_DATA_SSL_SESSION, CURL_LOCK_DATA_CONNECT})
+        for (const auto data : {CURL_LOCK_DATA_DNS, CURL_LOCK_DATA_SSL_SESSION})
             set(curl_share_setopt(created, CURLSHOPT_SHARE, data));
         return created;
     }();
@@ -478,9 +479,103 @@ std::optional<Millis> http_time(const std::optional<string> &date, const std::op
 } // namespace detail
 
 namespace {
-class Client {
-    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> handle{nullptr, curl_easy_cleanup};
+// A libcurl handle and, for a request that can be interrupted, the multi
+// handle that drives it. The connections it opened stay open inside it.
+struct Handle {
     std::unique_ptr<CURLM, decltype(&curl_multi_cleanup)> multi{nullptr, curl_multi_cleanup};
+    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> easy{nullptr, curl_easy_cleanup}; // goes first
+    steady_clock::time_point idle_since;
+};
+
+// Handles between requests, by origin, so that a later request to a venue
+// skips the handshake an earlier one paid for, whichever client makes it.
+// That matters most in a long-lived process such as the MCP server. A handle
+// is out of here while a request uses it, so no two threads share one.
+class IdleHandles {
+    static constexpr std::size_t per_origin = 4, in_all = 64;
+    static constexpr auto lifetime = seconds(90); // a server has closed its end by then
+
+    struct State {
+        std::mutex mutex;
+        std::map<string, std::vector<Handle>> idle;
+        std::size_t count = 0;
+    };
+    // Never destroyed: requests may still finish while the process exits.
+    static State &state() {
+        static State *const kept = new State;
+        return *kept;
+    }
+    // Takes out what has been idle too long. Called with the lock held; the
+    // caller lets go of the handles after releasing it, since that closes sockets.
+    static void expire(State &kept, std::vector<Handle> &expired) {
+        const auto now = steady_clock::now();
+        for (auto entry = kept.idle.begin(); entry != kept.idle.end();) {
+            auto &handles = entry->second;
+            for (auto handle = handles.begin(); handle != handles.end();) {
+                if (now - handle->idle_since < lifetime) {
+                    ++handle;
+                    continue;
+                }
+                expired.push_back(std::move(*handle));
+                handle = handles.erase(handle);
+                --kept.count;
+            }
+            entry = handles.empty() ? kept.idle.erase(entry) : std::next(entry);
+        }
+    }
+
+  public:
+    static string key(const string &origin, bool interruptible) {
+        return origin + (interruptible ? " interruptible" : " plain");
+    }
+
+    // The handle that most recently finished a request to this origin, or a new one.
+    static Handle take(const string &key, bool interruptible) {
+        std::vector<Handle> expired;
+        {
+            auto &kept = state();
+            const std::lock_guard lock(kept.mutex);
+            expire(kept, expired);
+            if (const auto found = kept.idle.find(key); found != kept.idle.end()) {
+                Handle handle = std::move(found->second.back());
+                found->second.pop_back();
+                --kept.count;
+                if (found->second.empty())
+                    kept.idle.erase(found);
+                return handle;
+            }
+        }
+        Handle handle;
+        if (interruptible) {
+            handle.multi.reset(curl_multi_init());
+            if (!handle.multi)
+                throw std::runtime_error("could not initialize interruptible HTTP transfer");
+        }
+        handle.easy.reset(curl_easy_init());
+        if (!handle.easy)
+            throw std::runtime_error("could not create HTTP client");
+        return handle;
+    }
+
+    static void give(const string &key, Handle handle) {
+        std::vector<Handle> expired;
+        auto &kept = state();
+        const std::lock_guard lock(kept.mutex);
+        expire(kept, expired);
+        auto &handles = kept.idle[key];
+        if (handles.size() >= per_origin || kept.count >= in_all) {
+            if (handles.empty())
+                kept.idle.erase(key);
+            expired.push_back(std::move(handle));
+            return;
+        }
+        handle.idle_since = steady_clock::now();
+        handles.push_back(std::move(handle));
+        ++kept.count;
+    }
+};
+
+class Client {
     std::mutex mutex;
     int timeout;
     const std::atomic_bool *stop;
@@ -521,8 +616,7 @@ class Client {
 #endif
     }
 
-    CURLcode perform(steady_clock::time_point deadline) {
-        auto *easy = handle.get();
+    CURLcode perform(CURL *easy, CURLM *driver, steady_clock::time_point deadline) {
         if (!stop)
             return curl_easy_perform(easy);
         resolving = false;
@@ -539,7 +633,6 @@ class Client {
         curl_ok(curl_easy_setopt(easy, CURLOPT_XFERINFOFUNCTION, &Client::progress));
         curl_ok(curl_easy_setopt(easy, CURLOPT_XFERINFODATA, this));
         curl_ok(curl_easy_setopt(easy, CURLOPT_NOPROGRESS, 0L));
-        auto *driver = multi.get();
         multi_ok(curl_multi_add_handle(driver, easy));
         struct Attachment {
             CURLM *multi;
@@ -589,26 +682,36 @@ class Client {
         if (seconds < 1 || seconds > 3600)
             throw std::invalid_argument("HTTP timeout out of range");
         init_curl();
-        handle.reset(curl_easy_init());
-        if (!handle)
-            throw std::runtime_error("could not create HTTP client");
-        if (stop) {
-            multi.reset(curl_multi_init());
-            if (!multi)
-                throw std::runtime_error("could not initialize interruptible HTTP transfer");
-        }
     }
 
     Response request(const string &url, const string *payload, const std::vector<string> *extra = nullptr) {
         const auto origin = detail::origin_key(url);
         std::lock_guard lock(mutex);
         const auto deadline = std::min(session_deadline, steady_clock::now() + seconds(timeout));
+        // The handle is this request's alone, and goes back for the next one
+        // only if its last transfer ran to an answer: one that was cut short
+        // may still have a lookup or a half-made connection behind it.
+        struct Lease {
+            string key;
+            Handle handle;
+            bool reusable = false;
+            ~Lease() {
+                if (!reusable)
+                    return;
+                try {
+                    IdleHandles::give(key, std::move(handle));
+                } catch (...) {
+                }
+            }
+        } lease{IdleHandles::key(origin, stop != nullptr), {}};
+        lease.handle = IdleHandles::take(lease.key, stop != nullptr);
+        auto *const easy = lease.handle.easy.get();
         for (int attempt = 0;; ++attempt) {
             if (stop && stop->load())
                 throw std::runtime_error("HTTP request cancelled");
-            auto *easy = handle.get();
-            curl_easy_reset(easy); // retains connections and TLS sessions; clears all method/payload state
-            curl_ok(curl_easy_setopt(easy, CURLOPT_SHARE, shared_connections()));
+            lease.reusable = false;
+            curl_easy_reset(easy); // retains connections; clears all method/payload state
+            curl_ok(curl_easy_setopt(easy, CURLOPT_SHARE, shared_sessions()));
             Received response;
             Headers headers;
             headers.add("Accept: application/json");
@@ -654,7 +757,8 @@ class Client {
                 throw std::runtime_error("rate limit cooldown on " + origin + ", retry in " +
                                          std::to_string(cooldown) + " ms");
             const Millis requested = now_ms();
-            const auto code = perform(deadline);
+            const auto code = perform(easy, lease.handle.multi.get(), deadline);
+            lease.reusable = code == CURLE_OK || code == CURLE_HTTP_RETURNED_ERROR;
             const Millis received = now_ms();
             long status = 0;
             curl_ok(curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &status));
