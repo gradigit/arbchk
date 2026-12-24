@@ -1,8 +1,10 @@
 #include "../src/tui_canvas.hpp"
 #include "../src/tui_help.hpp"
+#include "../src/tui_terminal.hpp"
 #include "../src/tui_view.hpp"
 #include "../src/tui_workspace.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <fcntl.h>
 #include <filesystem>
@@ -10,6 +12,7 @@
 #include <limits>
 #include <stdexcept>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 
 namespace {
@@ -1075,8 +1078,42 @@ void help_screen() {
     (void)screen(12, 3, full, first);
 }
 
+// A crash hands the terminal back through a descriptor that does not block, and the kernel
+// refuses such a write while the thread that paints is in the middle of one of its own. Here a
+// full pipe refuses it: one attempt loses the text, and offering it again delivers all of it
+// once the reader has caught up.
+void reset_is_offered_until_taken() {
+    int ends[2];
+    if (::pipe2(ends, O_NONBLOCK | O_CLOEXEC) != 0)
+        throw std::runtime_error("could not open a pipe");
+    const string filler(4096, 'x'), reset = "\x1b[?25h\x1b[?1049l";
+    while (::write(ends[1], filler.data(), filler.size()) > 0) {
+    }
+    const bool taken_at_once = detail::tui_write_offered(ends[1], reset, 1);
+    string seen;
+    const auto drain = [&] {
+        char bytes[65536];
+        for (ssize_t count; (count = ::read(ends[0], bytes, sizeof(bytes))) > 0;)
+            seen.append(bytes, static_cast<size_t>(count));
+    };
+    std::thread reader([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        drain();
+    });
+    const bool taken = detail::tui_write_offered(ends[1], reset, 2000);
+    reader.join();
+    drain();
+    ::close(ends[0]);
+    ::close(ends[1]);
+    if (taken_at_once)
+        throw std::runtime_error("a full pipe took the reset; the case no longer tests anything");
+    if (!taken || !seen.ends_with(reset))
+        throw std::runtime_error("the reset was not offered again until the reader took it");
+}
+
 void test_tui_view() {
     const Fixture f;
+    reset_is_offered_until_taken();
     help_screen();
     freshness_and_gap(f);
     dashboard(f);

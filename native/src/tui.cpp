@@ -5,6 +5,7 @@
 #include "tui_route_refresh.hpp"
 #include "tui_routes.hpp"
 #include "tui_screener.hpp"
+#include "tui_terminal.hpp"
 #include "tui_view.hpp"
 #include "tui_workspace.hpp"
 #include <algorithm>
@@ -16,6 +17,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <exception>
 #include <fcntl.h>
 #include <limits>
@@ -71,16 +73,19 @@ struct CrashRestore {
 } crash_restore;
 static_assert(std::atomic<bool>::is_always_lock_free);
 
-// Only calls that may be made from a signal handler, and one attempt at each: a handler does
-// not wait. Paint still queued for the terminal is discarded so that the reset fits. Whichever
-// thread gets here first does it, once.
+// Only calls that may be made from a signal handler. Paint still queued for the terminal is
+// discarded so that the reset fits. Whichever thread gets here first does it, once.
+//
+// The descriptor does not block, and the kernel refuses a write to a terminal while another
+// thread's write to it is in progress. The thread that paints may be in the middle of a frame
+// when another thread fails, so the reset is offered again until it is taken: for a tenth of a
+// second at most, which is far longer than a frame takes to write and short for a process that
+// is on its way out. It then follows that frame, which is the order that leaves the screen right.
 void restore_terminal_now() noexcept {
     if (!crash_restore.armed.exchange(false))
         return;
     tcflush(crash_restore.fd, TCOFLUSH);
-    if (write(crash_restore.fd, terminal_reset.data(), terminal_reset.size()) < 0) {
-        // Nothing more can be done about the screen; the line discipline is still put back.
-    }
+    detail::tui_write_offered(crash_restore.fd, terminal_reset, 200);
     tcsetattr(STDIN_FILENO, TCSANOW, &crash_restore.saved);
 }
 
@@ -1541,6 +1546,21 @@ int trader_session(FeedConfig settings, int fps, const TuiWorkspaceOptions &work
     return completed ? job.result : 0;
 }
 } // namespace
+
+bool detail::tui_write_offered(int fd, std::string_view text, int attempts) noexcept {
+    for (int attempt = 0; !text.empty() && attempt < attempts; ++attempt) {
+        const auto written = write(fd, text.data(), text.size());
+        if (written > 0) {
+            text.remove_prefix(static_cast<size_t>(written));
+            continue;
+        }
+        if (written < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+            break; // the reader has gone
+        const timespec pause{0, 500'000};
+        nanosleep(&pause, nullptr);
+    }
+    return text.empty();
+}
 
 int detail::tui_session(const std::vector<Adapter> &venues, const ScanOptions &scan, int fps,
                         const LiveProducer &produce) {

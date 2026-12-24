@@ -537,7 +537,9 @@ def exercise(binary):
     # keyboard mode, the mouse and the line discipline. Four ways to die: a fatal signal sent
     # from outside, twice, then a fault and an uncaught failure on the thread that feeds the
     # screen, which is not the thread that paints it.
-    for cause in (signal.SIGSEGV, signal.SIGABRT, "fault", "terminate"):
+    # The last two are repeated: once in thirty times the thread that paints is in the middle of a
+    # frame, and the kernel refuses the reset until that write is done.
+    for cause in (signal.SIGSEGV, signal.SIGABRT, *("fault", "terminate") * 3):
         with Terminal(binary) as t:
             start(t)
             book(t, 78883)
