@@ -37,6 +37,7 @@
 ### Fixed
 
 - A crash no longer leaves the terminal in `tui`'s hands. On a fault, an abort or an exception that nothing catches (on any thread), the alternate screen is left, the cursor shown, the keyboard mode popped, mouse reporting and bracketed paste switched off and the line discipline put back before the process dies with the signal it would have died with.
+- The executable asks the machine it runs on for the C library and for nothing else. It still loaded `libzstd.so.1`: OpenSSL's zstd dependency was linked from the shared library although the archive was named. A test now reads the dependencies of the built program.
 
 ## [1.10.2] - 2026-12-07
 

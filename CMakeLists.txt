@@ -33,6 +33,15 @@ endif()
 find_library(ARB_CURL_ARCHIVE NAMES libcurl.a PATHS "${ARB_CURL_LIBDIR}" NO_DEFAULT_PATH REQUIRED)
 find_library(ARB_NGHTTP2_ARCHIVE NAMES libnghttp2.a REQUIRED)
 find_library(ARB_ZSTD_ARCHIVE NAMES libzstd.a REQUIRED) # the image's OpenSSL is built with zstd
+# CMake's OpenSSL module passes that dependency on by its bare name, which the linker answers
+# with the shared library, ahead of the archive named below. Name the archive there too.
+foreach(arb_openssl_target OpenSSL::SSL OpenSSL::Crypto)
+  get_target_property(arb_openssl_needs ${arb_openssl_target} INTERFACE_LINK_LIBRARIES)
+  if(arb_openssl_needs)
+    list(TRANSFORM arb_openssl_needs REPLACE "^zstd$" "${ARB_ZSTD_ARCHIVE}")
+    set_target_properties(${arb_openssl_target} PROPERTIES INTERFACE_LINK_LIBRARIES "${arb_openssl_needs}")
+  endif()
+endforeach()
 add_library(arb_curl INTERFACE)
 target_include_directories(arb_curl SYSTEM INTERFACE ${CURL_INCLUDE_DIRS})
 target_compile_definitions(arb_curl INTERFACE CURL_STATICLIB)
@@ -229,6 +238,13 @@ if(BUILD_TESTING)
   add_test(NAME cli-notices COMMAND arb-check notices)
   set_tests_properties(cli-notices PROPERTIES PASS_REGULAR_EXPRESSION
     "Apache License.*Exact arithmetic uses the Boost.*Third-party notices for arb-check.*Glaze 9.*liburing 2")
+  # The executable asks the machine it runs on for the C library and for nothing else. A
+  # sanitized build also loads the sanitizer's runtime, so it is not asked.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_READELF AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize")
+    add_test(NAME cli-dependencies COMMAND sh -c [==["$1" -d "$2" | grep -q NEEDED &&
+      ! "$1" -d "$2" | grep NEEDED | grep -vE '\[(libc|libm|ld-linux-[a-z0-9-]+)\.so\.[0-9]+\]']==]
+      sh "${CMAKE_READELF}" "$<TARGET_FILE:arb-check>")
+  endif()
   add_test(NAME cli-coverage COMMAND arb-check coverage --json)
   add_test(NAME cli-clock-units COMMAND arb-check scan BTC --max-skew 1 --max-skew-ms 100)
   set_tests_properties(cli-clock-units PROPERTIES WILL_FAIL TRUE)
