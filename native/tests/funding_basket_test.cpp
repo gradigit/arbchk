@@ -58,7 +58,7 @@ void test_funding_basket() {
     require(report.at("venues").at(0).at("mark") == "99", "mark price changed");
     require(close(basket.at("mark_spread_bps"), 30000.0 / 99, 1e-9), "cross-venue mark spread changed");
     // With capital the pair is sized delta-neutral and its funding valued.
-    const auto sized = funding_basket(document, mpq_class(201)).at("basket");
+    const auto sized = funding_basket(document, Rational(201)).at("basket");
     require(sized.at("base_size") == "1" && sized.at("long_notional") == "99" &&
                 sized.at("short_notional") == "102" && sized.at("annual_funding_quote") == "88.695",
             "basket sizing changed");

@@ -67,7 +67,7 @@ enum class BinanceSurface { spot, linear, inverse };
 void binance_constraints(Json &details, const Json &filters) {
     if (!filters.is_array())
         throw std::runtime_error("invalid Binance filters");
-    mpq_class minimum = 0, maximum = 0, step = 0;
+    Rational minimum = 0, maximum = 0, step = 0;
     for (const auto &filter : filters) {
         const auto type = required_text(filter, "filterType");
         if (type == "LOT_SIZE" || type == "MARKET_LOT_SIZE") {
@@ -85,10 +85,8 @@ void binance_constraints(Json &details, const Json &filters) {
                 step = increment;
             else {
                 // A base size must lie on both the LOT_SIZE and MARKET_LOT_SIZE grids.
-                mpz_class numerator, denominator;
-                mpz_lcm(numerator.get_mpz_t(), step.get_num_mpz_t(), increment.get_num_mpz_t());
-                mpz_gcd(denominator.get_mpz_t(), step.get_den_mpz_t(), increment.get_den_mpz_t());
-                step = mpq_class(numerator, denominator);
+                step = Rational(lcm(numerator(step), numerator(increment)),
+                                gcd(denominator(step), denominator(increment)));
             }
         } else if (type == "NOTIONAL" || type == "MIN_NOTIONAL") {
             const auto apply_minimum = type == "NOTIONAL" ? "applyMinToMarket" : "applyToMarket";

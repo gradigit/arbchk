@@ -5,20 +5,8 @@
 
 namespace arb {
 namespace {
-mpz_class power(unsigned long base, unsigned long exponent) {
-    mpz_class result;
-    mpz_ui_pow_ui(result.get_mpz_t(), base, exponent);
-    return result;
-}
-
 bool digit(char c) {
     return c >= '0' && c <= '9';
-}
-
-mpq_class ratio(mpz_class numerator, mpz_class denominator) {
-    mpq_class value(numerator, denominator);
-    value.canonicalize();
-    return value;
 }
 
 // 'digits' is nonnegative and the decimal point sits 'scale' places from its right.
@@ -39,7 +27,7 @@ string place_point(string digits, int scale, bool negative) {
 }
 } // namespace
 
-mpq_class parse_decimal(const string &text) {
+Rational parse_decimal(const string &text) {
     if (text.empty() || text.size() > 150)
         throw std::invalid_argument("invalid decimal length");
     std::size_t i = 0;
@@ -77,54 +65,58 @@ mpq_class parse_decimal(const string &text) {
     }
     if (i != text.size())
         throw std::invalid_argument("invalid decimal character");
-    mpz_class n(digits, 10);
+    Integer n = integer_from_digits(digits);
     if (negative)
         n = -n;
     const int scale = fraction_digits - exponent;
     if (scale <= 0)
-        return mpq_class(n * power(10, -scale));
-    return ratio(std::move(n), power(10, scale));
+        return Rational(n * power(10, static_cast<unsigned>(-scale)));
+    return Rational(n, power(10, static_cast<unsigned>(scale)));
 }
 
-string decimal_text(const mpq_class &value) {
+string decimal_text(const Rational &value) {
     if (value == 0)
         return "0";
-    const mpz_class n = abs(value.get_num());
-    const mpz_class d = value.get_den();
+    const Integer n = abs(numerator(value));
+    const Integer d = denominator(value);
     if (d == 1)
-        return value.get_num().get_str();
-    const auto twos = mpz_scan1(d.get_mpz_t(), 0);
-    mpz_class rest = d >> twos;
-    const mpz_class five(5);
-    const auto fives = mpz_remove(rest.get_mpz_t(), rest.get_mpz_t(), five.get_mpz_t());
+        return numerator(value).str();
+    const unsigned twos = static_cast<unsigned>(lsb(d));
+    Integer rest = d >> twos;
+    unsigned fives = 0;
+    while (rest % 5 == 0) {
+        rest /= 5;
+        ++fives;
+    }
     if (rest == 1) {
         const auto scale = std::max(twos, fives);
-        const mpz_class scaled = (n << (scale - twos)) * power(5, scale - fives);
-        return place_point(scaled.get_str(), static_cast<int>(scale), value < 0);
+        const Integer scaled = (n << (scale - twos)) * power(5, scale - fives);
+        return place_point(scaled.str(), static_cast<int>(scale), value < 0);
     }
-    int magnitude = static_cast<int>(n.get_str().size()) - static_cast<int>(d.get_str().size());
-    const bool below = magnitude >= 0 ? n < d * power(10, magnitude) : n * power(10, -magnitude) < d;
+    int magnitude = static_cast<int>(n.str().size()) - static_cast<int>(d.str().size());
+    const bool below = magnitude >= 0 ? n < d * power(10, static_cast<unsigned>(magnitude))
+                                      : n * power(10, static_cast<unsigned>(-magnitude)) < d;
     if (below)
         --magnitude;
     const int scale = 23 - magnitude;
-    mpz_class scaled;
+    Integer scaled;
     if (scale >= 0)
-        scaled = n * power(10, scale) / d;
+        scaled = n * power(10, static_cast<unsigned>(scale)) / d;
     else
-        scaled = n / (d * power(10, -scale));
-    return place_point(scaled.get_str(), scale, value < 0);
+        scaled = n / (d * power(10, static_cast<unsigned>(-scale)));
+    return place_point(scaled.str(), scale, value < 0);
 }
 
-SideFill walk_book(const Json &levels, const mpq_class &requested, bool bids) {
+SideFill walk_book(const Json &levels, const Rational &requested, bool bids) {
     if (requested <= 0)
         throw std::invalid_argument("nonpositive fill size");
-    mpq_class remaining = requested, total = 0;
+    Rational remaining = requested, total = 0;
     SideFill side;
-    visit_book_levels(levels, bids, [&](const mpq_class &price, const mpq_class &amount) {
+    visit_book_levels(levels, bids, [&](const Rational &price, const Rational &amount) {
         if (side.best == 0)
             side.best = price;
         if (remaining > 0) {
-            const mpq_class quantity = std::min(remaining, amount);
+            const Rational quantity = std::min(remaining, amount);
             total += quantity * price;
             remaining -= quantity;
         }
@@ -132,6 +124,52 @@ SideFill walk_book(const Json &levels, const mpq_class &requested, bool bids) {
     if (remaining == 0)
         side.filled = std::move(total);
     return side;
+}
+
+std::optional<Decimal> plain_decimal(const Rational &value) {
+    if (value < 0)
+        return std::nullopt;
+    // A repeating ratio prints as truncated text, so the round trip must be checked.
+    return parse_plain_decimal(decimal_text(value)).and_then([&](Decimal plain) -> std::optional<Decimal> {
+        return to_rational(plain) == value ? std::optional(plain) : std::nullopt;
+    });
+}
+
+SideFill walk_book(const BookSide &side, const Rational &requested, bool bids,
+                   const std::optional<Decimal> &plain) {
+    const auto *ladder = side.ladder();
+    if (!ladder || !ladder->fits(bids)) {
+        if (const auto *levels = side.untyped())
+            return walk_book(*levels, requested, bids);
+        return walk_book(side.json(), requested, bids);
+    }
+    if (ladder->empty())
+        throw std::invalid_argument("missing levels"); // as the untyped walk words it
+    if (requested <= 0)
+        throw std::invalid_argument("nonpositive fill size");
+    SideFill fill;
+    const auto &best = ladder->levels().front();
+    fill.best = to_rational(static_cast<Int128>(best.price), ladder->price_scale());
+    if (plain) {
+        if (const auto walked = ladder->walk(*plain)) {
+            if (walked->complete)
+                fill.filled = to_rational(walked->notional, walked->scale);
+            return fill;
+        }
+    }
+    // The request or the sum does not fit 128 bits: walk the same levels exactly.
+    Rational remaining = requested, total = 0;
+    for (const auto &level : ladder->levels()) {
+        const Rational amount = to_rational(static_cast<Int128>(level.amount), ladder->amount_scale());
+        const Rational quantity = std::min(remaining, amount);
+        total += quantity * to_rational(static_cast<Int128>(level.price), ladder->price_scale());
+        remaining -= quantity;
+        if (remaining == 0)
+            break;
+    }
+    if (remaining == 0)
+        fill.filled = std::move(total);
+    return fill;
 }
 
 std::optional<ObservationWindow> observed_window(const Book &book, Millis as_of) {
@@ -167,7 +205,7 @@ string optional_id(const Json &details, const char *name) {
     return it->get<string>();
 }
 
-std::optional<mpq_class> bound(const Json &details, const char *name) {
+std::optional<Rational> bound(const Json &details, const char *name) {
     const auto it = details.find(name);
     if (it == details.end() || it->is_null())
         return {};
@@ -179,7 +217,7 @@ std::optional<mpq_class> bound(const Json &details, const char *name) {
     return value;
 }
 
-mpq_class fee_rate(const string &bps) {
+Rational fee_rate(const string &bps) {
     const auto value = parse_decimal(bps);
     // Negative rates are maker rebates; -100% would be nonsensical.
     if (value <= -10000 || value > 10000)
@@ -209,19 +247,18 @@ string liquidity_source(const Json &details, const string &operator_id) {
 }
 } // namespace
 
-bool size_allowed(const Json &details, const mpq_class &size) {
+bool size_allowed(const Json &details, const Rational &size) {
     const auto min = bound(details, "min_size"), max = bound(details, "max_size"),
                step = bound(details, "size_step");
-    return size > 0 && !(min && size < *min) && !(max && size > *max) &&
-           !(step && mpq_class(size / *step).get_den() != 1);
+    return size > 0 && !(min && size < *min) && !(max && size > *max) && !(step && !is_whole(size / *step));
 }
 
-bool notional_allowed(const Json &details, const mpq_class &amount) {
+bool notional_allowed(const Json &details, const Rational &amount) {
     const auto min = bound(details, "min_notional"), max = bound(details, "max_notional");
     return amount > 0 && !(min && amount < *min) && !(max && amount > *max);
 }
 
-std::optional<mpq_class> resolve_fee(const PricingOptions &opts, const string &venue) {
+std::optional<Rational> resolve_fee(const PricingOptions &opts, const string &venue) {
     if (opts.maker) {
         const auto maker = opts.venue_maker_fee_bps.find(venue);
         if (maker != opts.venue_maker_fee_bps.end())
@@ -271,8 +308,8 @@ string detail::SpreadPricing::qualify(PreparedSpotBook &p, const Market &market,
         return "invalid_book";
     if (book.bids.empty() || book.asks.empty())
         return "one_sided";
-    auto bids = walk_book(book.bids, size_, true);
-    auto asks = walk_book(book.asks, size_, false);
+    auto bids = walk_book(book.bids, size_, true, plain_size_);
+    auto asks = walk_book(book.asks, size_, false, plain_size_);
     if (bids.best >= asks.best)
         return "locked_or_crossed";
     if (!size_allowed(market.details, size_))
@@ -291,7 +328,7 @@ string detail::SpreadPricing::qualify(PreparedSpotBook &p, const Market &market,
 }
 
 namespace {
-bool notional_allowed(const detail::PreparedSpotBook &p, const mpq_class &value) {
+bool notional_allowed(const detail::PreparedSpotBook &p, const Rational &value) {
     return !(p.min_notional && value < *p.min_notional) && !(p.max_notional && value > *p.max_notional);
 }
 bool conflict(const string &a, const string &b) {
@@ -302,11 +339,11 @@ struct Counters {
     std::size_t fee_known{}, positive_net{}, positive_unknown_fee{};
 };
 struct Ranked {
-    mpq_class bps;
+    Rational bps;
     Json row;
 };
 
-Json fee_text(const std::optional<mpq_class> &rate) {
+Json fee_text(const std::optional<Rational> &rate) {
     return rate ? Json(decimal_text(*rate * 10000)) : Json(nullptr);
 }
 } // namespace
@@ -315,6 +352,7 @@ detail::SpreadPricing::SpreadPricing(const PricingOptions &opts)
     : options_(opts), size_(parse_decimal(opts.size)) {
     if (size_ <= 0 || opts.max_age_ms < 0 || opts.max_skew_ms < 0)
         throw std::invalid_argument("invalid spread size or clock budget");
+    plain_size_ = plain_decimal(size_);
     if (opts.fee_bps)
         default_fee_ = fee_rate(*opts.fee_bps);
     for (const auto &[venue, value] : opts.venue_fee_bps)
@@ -343,7 +381,7 @@ detail::PreparedSpotBook detail::SpreadPricing::prepare(const string &venue, con
     }
     if (p.quality == "usable") {
         const auto found = rates_.find(venue);
-        p.fee = found == rates_.end() ? default_fee_ : std::optional<mpq_class>(found->second);
+        p.fee = found == rates_.end() ? default_fee_ : std::optional<Rational>(found->second);
         const auto currency = options_.venue_fee_currency.find(venue);
         p.base_fee = (currency == options_.venue_fee_currency.end() ? options_.fee_currency
                                                                    : currency->second) == "base";
@@ -402,19 +440,19 @@ Json detail::SpreadPricing::report(std::span<const PreparedSpotBook *const> inpu
                     ++count.fee_known;
                 if (proceeds <= cost)
                     continue;
-                const mpq_class gross = proceeds - cost;
-                mpq_class gross_bps = gross * 10000 / cost;
+                const Rational gross = proceeds - cost;
+                Rational gross_bps = gross * 10000 / cost;
                 Json net = nullptr;
                 if (buy.fee && sell.fee) {
                     // A quote fee is paid on top of the cash flow; a base fee is
                     // deducted from the received asset (buy) or the delivered one.
-                    mpq_class buy_cost;
+                    Rational buy_cost;
                     if (buy.base_fee)
                         buy_cost = cost / (1 - *buy.fee);
                     else
                         buy_cost = cost * (1 + *buy.fee);
-                    const mpq_class sell_value = proceeds * (1 - *sell.fee);
-                    const mpq_class value = sell_value - buy_cost;
+                    const Rational sell_value = proceeds * (1 - *sell.fee);
+                    const Rational value = sell_value - buy_cost;
                     net = decimal_text(value);
                     if (value > 0)
                         ++count.positive_net;

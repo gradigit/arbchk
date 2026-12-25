@@ -1,6 +1,5 @@
 #include "arb/quotes.hpp"
 #include "../src/ws_cooldown.hpp"
-#include <ixwebsocket/IXWebSocketErrorInfo.h>
 #include <ixwebsocket/IXWebSocketServer.h>
 #include <atomic>
 #include <chrono>
@@ -293,10 +292,8 @@ void test_book_origin_cooldown(const ScanOptions &opts, const ClientFactory &cli
     check(server.listen().first, "book cooldown loopback unavailable");
     server.start();
     const auto origin = "ws://127.0.0.1:" + std::to_string(server.getPort());
-    ix::WebSocketErrorInfo rejected;
-    rejected.http_status = 429;
-    rejected.headers["Retry-After"] = "2";
-    check(detail::WsCooldown(origin + "/tape").on_error(rejected) > 0, "origin cooldown missing");
+    check(detail::WsCooldown(origin + "/tape").on_refusal(429, {{"retry-after", "2"}}) > 0,
+          "origin cooldown missing");
 
     std::atomic_bool stop{false};
     bool rate_limited = false;

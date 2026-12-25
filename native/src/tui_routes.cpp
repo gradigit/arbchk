@@ -1,5 +1,6 @@
 #include "tui_routes.hpp"
 #include "tui_amount.hpp"
+#include "tui_canvas.hpp"
 #include "tui_style.hpp"
 #include "tui_workspace.hpp"
 #include "desk_decision.hpp"
@@ -133,6 +134,19 @@ string signed_amount(string s) {
     if (!s.empty() && s[0] >= '0' && s[0] <= '9' && s != "0")
         s.insert(s.begin(), '+');
     return s;
+}
+
+// Slippage and profit in basis points are worked out, not quoted by a venue, so they are rounded
+// wherever they are shown: twenty digits of a rate say nothing more. The amounts beside them
+// stay exact, and so does a fee rate, which is an input. Text that is not a number is shown as
+// it came.
+string rate(const string &amount, int places, bool show_sign = false) {
+    auto text = compact_amount(amount, places);
+    if (text == "-")
+        return amount;
+    if (!show_sign && text.starts_with('+'))
+        text.erase(0, 1);
+    return text;
 }
 
 string legs(const Json &route, bool products = false) {
@@ -418,12 +432,11 @@ void capacity_leg(std::vector<string> &out, const Json &leg, const string &label
         return;
     out.push_back("    " + label + " / VWAP " + value(leg, "vwap") + " / top " + value(leg, "top_price") +
                   " " + quote);
-    const auto bps = [&](const char *key) {
-        const auto rate = value(leg, key, "");
-        return rate.empty() ? rate : " (" + rate + " bps)";
-    };
-    out.push_back("      Fee " + value(leg, "fee_quote") + " " + quote + bps("fee_bps") +
-                  " / slippage " + value(leg, "slippage_quote") + " " + quote + bps("slippage_bps"));
+    const auto bps = [&](const string &raw) { return raw.empty() ? raw : " (" + raw + " bps)"; };
+    const auto slippage = value(leg, "slippage_bps", "");
+    out.push_back("      Fee " + value(leg, "fee_quote") + " " + quote + bps(value(leg, "fee_bps", "")) +
+                  " / slippage " + value(leg, "slippage_quote") + " " + quote +
+                  bps(slippage.empty() ? slippage : rate(slippage, 2)));
 }
 
 string mixed_closure_summary(const Json &closure, Millis now, const string &quote) {
@@ -556,16 +569,17 @@ BudgetShare budget_share(const string &spent, const string &budget, size_t segme
         const auto total = parse_decimal(budget), debit = parse_decimal(spent);
         if (total <= 0 || debit < 0 || debit > total)
             return {};
-        const mpq_class percent = debit * 100 / total;
-        const mpq_class rendered = percent * 10 + mpq_class(1, 2);
-        const mpz_class units = rendered.get_num() / rendered.get_den();
-        const mpq_class shown = mpq_class(units) / 10;
-        const mpq_class blocks = debit * segments / total;
-        const mpz_class filled = blocks.get_num() / blocks.get_den();
-        const auto label = percent > 0 && percent < mpq_class(1, 10) ? "<0.1%" :
-                           percent < 100 && shown == 100 ? ">99.9%" :
-                           (shown == percent ? string{} : "~") + decimal_text(shown) + "%";
-        return {label, filled >= segments ? segments : filled.get_ui()};
+        const Rational percent = debit * 100 / total;
+        const Rational rendered = percent * 10 + Rational(1, 2);
+        const Integer units = numerator(rendered) / denominator(rendered);
+        const Rational shown = Rational(units) / 10;
+        const Rational blocks = debit * segments / total;
+        const Integer filled = numerator(blocks) / denominator(blocks);
+        const auto label = percent > 0 && percent < Rational(1, 10) ? "<0.1%"
+                           : percent < 100 && shown == 100
+                               ? ">99.9%"
+                               : (shown == percent ? string{} : "~") + decimal_text(shown) + "%";
+        return {label, filled >= segments ? segments : filled.convert_to<std::size_t>()};
     } catch (const std::invalid_argument &) {
         return {};
     }
@@ -750,7 +764,7 @@ std::vector<string> capacity_desk(const Json &decision, const Json &mixed, const
     if (has_fill && target_routes.is_array()) {
         for (const auto &route : target_routes) {
             auto path = route_key(route);
-            if (std::ranges::find(path, "-") == path.end() && std::ranges::find(paths, path) == paths.end())
+            if (std::ranges::find(path, string("-")) == path.end() && std::ranges::find(paths, path) == paths.end())
                 paths.push_back(std::move(path));
         }
     }
@@ -866,7 +880,7 @@ void cash(std::vector<string> &out, const Json &scenario, const string &label, c
     out.push_back("  " + label + " / cost " + value(scenario, "cost") + " / proceeds " +
                   value(scenario, "proceeds") + " " + unit);
     out.push_back("    P&L " + signed_amount(value(scenario, "profit")) + " " + unit + " / " +
-                  signed_amount(value(scenario, "bps")) + " bps");
+                  rate(value(scenario, "bps"), 2, true) + " bps");
 }
 
 bool buys(const Json &leg) {
@@ -932,7 +946,7 @@ void conversion(std::vector<string> &out, const Json &leg, const string &label) 
                   " / fee amount " + value(leg, "fee_amount") + " " + value(leg, "fee_currency"));
     if (const auto slippage = value(leg, "slippage_amount", ""); !slippage.empty())
         out.push_back("    Slippage " + slippage + " " + value(leg, "slippage_currency") + " (" +
-                      value(leg, "slippage_bps") + " bps) / top " + value(leg, "best_price"));
+                      rate(value(leg, "slippage_bps"), 2) + " bps) / top " + value(leg, "best_price"));
     const auto residual = value(leg, "residual_amount", "0");
     if (residual != "0")
         out.push_back("    Residual " + residual + " " + value(leg, "residual_currency"));
@@ -1573,7 +1587,7 @@ std::vector<string> RouteView::capacity_details(const Json &decision, Millis now
                               value(leg, "best_price") + " " + quote + " / fee " + value(leg, "fee_amount") +
                               " " + quote + " (" + fee(leg) + ")");
                 out.push_back("      Slippage " + value(leg, "slippage_amount") + " " + quote + " (" +
-                              value(leg, "slippage_bps") + " bps)");
+                              rate(value(leg, "slippage_bps"), 2) + " bps)");
             }
             conversion(out, field(result, "buy_conversion"), "Buy-side FX");
             conversion(out, field(result, "sell_conversion"), "Sell-side FX");
@@ -1844,6 +1858,17 @@ std::vector<string> RouteView::render(int cols, int rows, Millis now, bool color
                 append(page_body[i], text_ink, canvas, true);
             else
                 append(page_body[i]);
+            // A saved file's path opens the file, when the whole path is on the row.
+            if (color && !show_capacity && i >= first_private)
+                for (const auto *name : {"path", "missing_path"}) {
+                    const auto path = value(archive_, name, "");
+                    const auto url = tui_file_url(path);
+                    const auto at = url.empty() || !page_body[i].ends_with(" / " + path)
+                                        ? string::npos
+                                        : out.back().find(path);
+                    if (at != string::npos)
+                        out.back().replace(at, path.size(), tui_linked(path, url));
+                }
         }
         out.resize(height - 1, desk ? DeskLine(width, color).finish() : string{});
         const auto range = page_body.empty() ? string{}

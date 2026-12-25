@@ -170,10 +170,10 @@ void test_pnl() {
     }
     for (const char *method : {"fifo", "average"}) {
         const auto row = pnl_ledger(random_fills, method).at("ledger").at(0);
-        mpq_class bought_units = 0, sold_units = 0, bought_cost = 0, sold_cost = 0;
+        Rational bought_units = 0, sold_units = 0, bought_cost = 0, sold_cost = 0;
         for (const auto &fill : random_fills) {
-            const mpq_class amount = parse_decimal(fill.at("amount").get<string>());
-            const mpq_class cost = amount * parse_decimal(fill.at("price").get<string>());
+            const Rational amount = parse_decimal(fill.at("amount").get<string>());
+            const Rational cost = amount * parse_decimal(fill.at("price").get<string>());
             if (fill.at("side") == "buy") {
                 bought_units += amount;
                 bought_cost += cost;
@@ -182,16 +182,16 @@ void test_pnl() {
                 sold_cost += cost;
             }
         }
-        const mpq_class open_amount = parse_decimal(row.at("open_amount").get<string>());
-        const mpq_class open_cost = parse_decimal(row.at("open_cost").get<string>());
-        const mpq_class realized = parse_decimal(row.at("realized_pnl").get<string>());
-        const mpq_class expected_amount = bought_units - sold_units;
-        const mpq_class expected_realized = sold_cost - bought_cost + open_cost;
+        const Rational open_amount = parse_decimal(row.at("open_amount").get<string>());
+        const Rational open_cost = parse_decimal(row.at("open_cost").get<string>());
+        const Rational realized = parse_decimal(row.at("realized_pnl").get<string>());
+        const Rational expected_amount = bought_units - sold_units;
+        const Rational expected_realized = sold_cost - bought_cost + open_cost;
         if (!(open_amount == expected_amount))
             throw std::runtime_error("open " + decimal_text(open_amount) + " != " + decimal_text(expected_amount));
         // Average-cost basis is a repeating rational, so the 24-digit text
         // round-trip loses the last digit; compare with a relative tolerance.
-        const double realized_value = realized.get_d(), expected_value = expected_realized.get_d();
+        const double realized_value = to_double(realized), expected_value = to_double(expected_realized);
         if (std::abs(realized_value - expected_value) > 1e-15 * std::max(1.0, std::abs(expected_value)))
             throw std::runtime_error("realized " + decimal_text(realized) + " != " + decimal_text(expected_realized));
     }

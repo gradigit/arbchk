@@ -1,7 +1,11 @@
 #include "arb/wire.hpp"
 #include "arb/pricing.hpp"
+#include "wire_fast.hpp"
 #include <charconv>
+#include <limits>
+#include <memory>
 #include <stdexcept>
+#include <vector>
 
 namespace arb {
 namespace {
@@ -28,6 +32,151 @@ void append_level(Json &side, const Json &price, const Json &size, bool bithumb)
     side.push_back({rate, quantity});
 }
 
+// What one connection's book decoder keeps: the last book it published, to tell a replay from a
+// change, and what the fast decoder reuses from frame to frame.
+struct BookState {
+    Millis last_time{};
+    std::optional<Book> last;
+    fast::Reader reader;
+    struct Level {
+        Decimal price, size;
+    };
+    std::vector<Level> bids, asks;
+};
+
+// A book frame in its usual form is read with simdjson straight into fixed point, without a JSON
+// tree (see wire_fast.hpp for the contract: the same result as the decoder below, or the frame
+// is declined and that decoder runs):
+// {"type":"orderbook","code":P,"timestamp":N,"total_ask_size":X,"total_bid_size":X,
+//  "orderbook_units":[{"ask_price":X,"bid_price":X,"ask_size":X,"bid_size":X},...],
+//  "stream_type":"SNAPSHOT"|"REALTIME","level":N}
+// with every price and size a number written as a plain decimal. A frame that is a replay is
+// taken here too, and answered with nothing, as below.
+std::optional<WireFrame> fast_book(BookState &state, std::string_view raw, std::string_view product,
+                                   bool bithumb, Millis received) {
+    namespace json = fast::json;
+    json::document document;
+    json::object root;
+    if (state.reader.open(raw).get(document) || document.get_object().get(root))
+        return std::nullopt;
+    state.bids.clear();
+    state.asks.clear();
+    std::uint64_t native_time = 0;
+    bool snapshot = false;
+    unsigned seen = 0;
+    for (auto field : root) {
+        std::string_view key, text;
+        json::value item;
+        if (field.escaped_key().get(key) || field.value().get(item))
+            return std::nullopt;
+        const unsigned bit = key == "type"              ? 1
+                             : key == "code"            ? 2
+                             : key == "timestamp"       ? 4
+                             : key == "orderbook_units" ? 8
+                             : key == "stream_type"     ? 16
+                             : key == "level"           ? 32
+                             : key == "total_ask_size"  ? 64
+                             : key == "total_bid_size"  ? 128
+                                                        : 0;
+        if (bit == 0 || (seen & bit))
+            return std::nullopt;
+        seen |= bit;
+        std::uint64_t number;
+        double total;
+        if (bit == 1 || bit == 2) {
+            if (!fast::string_token(item, text) ||
+                text != (bit == 1 ? std::string_view("orderbook") : product))
+                return std::nullopt;
+        } else if (bit == 4) {
+            if (item.get_uint64().get(native_time) || native_time == 0 ||
+                native_time > static_cast<std::uint64_t>(std::numeric_limits<Millis>::max()))
+                return std::nullopt;
+        } else if (bit == 16) {
+            if (!fast::string_token(item, text))
+                return std::nullopt;
+            snapshot = text == "SNAPSHOT";
+            if (!snapshot && text != "REALTIME")
+                return std::nullopt;
+        } else if (bit == 32) {
+            if (item.get_uint64().get(number) || number != (bithumb ? 1u : 0u))
+                return std::nullopt;
+        } else if (bit >= 64) {
+            if (item.get_double().get(total)) // the venue's own sums; nothing reads them
+                return std::nullopt;
+        } else {
+            json::array units;
+            if (item.get_array().get(units))
+                return std::nullopt;
+            for (auto element : units) {
+                json::object unit;
+                if (element.get_object().get(unit))
+                    return std::nullopt;
+                Decimal parts[4]; // ask price, ask size, bid price, bid size
+                unsigned held = 0;
+                for (auto entry : unit) {
+                    json::value value;
+                    if (entry.escaped_key().get(key) || entry.value().get(value))
+                        return std::nullopt;
+                    const int which = key == "ask_price"   ? 0
+                                      : key == "ask_size"  ? 1
+                                      : key == "bid_price" ? 2
+                                      : key == "bid_size"  ? 3
+                                                           : -1;
+                    if (which < 0 || (held & (1u << which)))
+                        return std::nullopt;
+                    held |= 1u << which;
+                    const auto parsed = parse_plain_decimal(fast::token(value));
+                    if (!parsed)
+                        return std::nullopt;
+                    parts[which] = *parsed;
+                }
+                if (held != 15)
+                    return std::nullopt;
+                for (const int side : {0, 2}) {
+                    // Upbit pads a sparse side with pairs of zeros. Bithumb can report nothing
+                    // at a real price. Neither is a level.
+                    if (parts[side + 1].mantissa == 0) {
+                        if (!bithumb && parts[side].mantissa != 0)
+                            return std::nullopt;
+                        continue;
+                    }
+                    (side == 0 ? state.asks : state.bids).push_back({parts[side], parts[side + 1]});
+                }
+            }
+        }
+    }
+    if ((seen & 63) != 63 || !document.at_end())
+        return std::nullopt;
+
+    const auto time = static_cast<Millis>(native_time);
+    WireFrame result;
+    result.confirmed = true;
+    try {
+        Ladder bids(true), asks(false);
+        bids.reserve(state.bids.size());
+        asks.reserve(state.asks.size());
+        for (const auto &level : state.bids)
+            if (!bids.append(level.price, level.size))
+                return std::nullopt;
+        for (const auto &level : state.asks)
+            if (!asks.append(level.price, level.size))
+                return std::nullopt;
+        result.book = wire_book(std::move(bids), std::move(asks), bithumb ? time / 1000 : time, received,
+                                bithumb ? 15 : 30);
+    } catch (const std::exception &) {
+        return std::nullopt; // empty, out of order, crossed or mistimed: the decoder below says which
+    }
+    fast::count_frame();
+    if (state.last && (snapshot || time < state.last_time))
+        return WireFrame{};
+    if (state.last && time == state.last_time && result.book->bids == state.last->bids &&
+        result.book->asks == state.last->asks)
+        return WireFrame{};
+    state.last_time = time;
+    state.last = result.book;
+    return result;
+}
+
 WireFeed quotation_wire(const string &product, bool book, bool bithumb) {
     const string type = book ? "orderbook" : "trade";
     const auto code = book && !bithumb ? product + ".30" : product;
@@ -36,9 +185,13 @@ WireFeed quotation_wire(const string &product, bool book, bool bithumb) {
     feed.omit_origin = !bithumb;
     feed.subscribe = Json::array(
         {{{"ticket", "arb-check"}}, {{"type", type}, {"codes", {code}}}, {{"format", "DEFAULT"}}});
-    feed.decode = [product, type, book, bithumb,
-                   last_book_time = Millis{}, last_book = std::optional<Book>{}](
+    feed.decode = [product, type, book, bithumb, state = std::make_shared<BookState>()](
                       const string &message, Millis received) mutable -> WireFrame {
+        auto &last_book_time = state->last_time;
+        auto &last_book = state->last;
+        if (book && fast::enabled() && received > 0 && message.size() <= fast::max_frame_bytes)
+            if (auto frame = fast_book(*state, message, product, bithumb, received))
+                return std::move(*frame);
         const auto row = parse_wire(message);
         if (!row.is_object())
             throw std::runtime_error("invalid Korean WebSocket response");

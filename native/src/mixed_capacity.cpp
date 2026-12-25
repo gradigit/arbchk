@@ -13,7 +13,7 @@
 
 namespace arb {
 namespace {
-using Amount = mpq_class;
+using Amount = Rational;
 using detail::ClosureTranche;
 using detail::MixedDepth;
 using detail::MixedDirectionQuote;
@@ -711,7 +711,7 @@ Json plan_report(const Books &books, const Plan &plan, const Amount &budget, con
                          {"settlement", settlement},
                          {"identity", nullable(identity)},
                          {"amount", decimal_text(amount)},
-                         {"exact_amount", amount.get_str()}});
+                         {"exact_amount", fraction_text(amount)}});
     }
     auto fee_totals = Json::object();
     for (const auto &[quote, amount] : fees)
@@ -742,11 +742,11 @@ Json plan_report(const Books &books, const Plan &plan, const Amount &budget, con
                    {"venue_flows", std::move(flows)},
                    {"trading_fees_by_currency", std::move(fee_totals)},
                    {"original_top", std::move(benchmark)},
-                   {"exact", filled ? Json{{"size", plan.size.get_str()},
-                                            {"cost", plan.cost.get_str()},
-                                            {"proceeds", plan.proceeds.get_str()},
-                                            {"profit", plan.profit().get_str()}}
-                                     : Json(nullptr)},
+                   {"exact", filled ? Json{{"size", fraction_text(plan.size)},
+                                           {"cost", fraction_text(plan.cost)},
+                                           {"proceeds", fraction_text(plan.proceeds)},
+                                           {"profit", fraction_text(plan.profit())}}
+                                    : Json(nullptr)},
                    {"base_identity", plan.currencies.contains(books.asset)
                                          ? nullable(plan.currencies.at(books.asset).second)
                                          : Json(nullptr)},

@@ -169,7 +169,7 @@ Json selected_depth_limit(const Json &plan) {
     const auto &orders = field(plan, "book_uses");
     if (!orders.is_array())
         return nullptr;
-    mpq_class step;
+    Rational step;
     if (field(plan, "route_count") == 1) {
         try {
             for (const auto &order : orders)
@@ -188,8 +188,8 @@ Json selected_depth_limit(const Json &plan) {
         if (!positive(used) || !positive(depth) || venue.empty() || (side != "buy" && side != "sell"))
             continue;
         try {
-            const mpq_class size = parse_decimal(used.get_ref<const string &>());
-            const mpq_class remaining = parse_decimal(depth.get_ref<const string &>()) - size;
+            const Rational size = parse_decimal(used.get_ref<const string &>());
+            const Rational remaining = parse_decimal(depth.get_ref<const string &>()) - size;
             if (remaining == 0 || (remaining > 0 && remaining < step))
                 return {{"venue", venue}, {"market_id", value(order, "market_id")}, {"side", side},
                         {"quantity_base", used}, {"depth_available_base", depth},

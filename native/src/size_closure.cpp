@@ -9,7 +9,7 @@
 
 namespace arb::detail {
 namespace {
-using Amount = mpq_class;
+using Amount = Rational;
 using Direction = std::pair<string, string>;
 using OrderSide = std::pair<std::size_t, bool>;
 using DepthUsed = std::map<OrderSide, Amount>;
@@ -226,7 +226,9 @@ void describe_candidates(PublicLeg &leg, TransferAmount basis) {
         const auto source = value(candidate, "withdrawal_asset_identity");
         const auto destination = value(candidate, "deposit_asset_identity");
         const auto &reasons = candidate.at("reasons");
-        const bool pending_conflict = std::ranges::find(reasons, "asset_and_chain_direction_conflict") != reasons.end();
+        const bool pending_conflict = std::ranges::any_of(reasons, [](const Json &reason) {
+            return reason == "asset_and_chain_direction_conflict";
+        });
         direction_confirmed |= candidate.at("withdrawal_enabled") == true && candidate.at("deposit_enabled") == true &&
                                !pending_conflict && !asset_direction_conflict;
         identity_confirmed |= !source.empty() && source == destination;
@@ -661,7 +663,7 @@ bool collect_transfers(std::vector<PublicLeg> &legs, Json &output, std::map<stri
             account_legs.push_back(std::move(transfer));
             funding_clocks(evidence, oldest, expiry);
         }
-        evidence["exact_amount"] = leg.requested.get_str();
+        evidence["exact_amount"] = fraction_text(leg.requested);
         output.push_back(std::move(evidence));
     }
     return complete;
@@ -685,18 +687,25 @@ void write_valuation(const Plan &plan, const std::map<string, Amount> &cash_retu
     const Amount spent_on_return = plan.proceeds - proceeds;
     out["inventory_restored"] = restored;
     out["return_fees"] = decimal_text(spent_on_return);
-    out["valuation"] = {{"currency", report}, {"cost", decimal_text(cost)}, {"proceeds", decimal_text(proceeds)},
-                        {"profit", decimal_text(profit)}, {"bps", decimal_text(profit * 10000 / cost)},
+    out["valuation"] = {{"currency", report},
+                        {"cost", decimal_text(cost)},
+                        {"proceeds", decimal_text(proceeds)},
+                        {"profit", decimal_text(profit)},
+                        {"bps", decimal_text(profit * 10000 / cost)},
                         {"window_oldest_ms", plan.window->oldest},
                         {"snapshot_skew_ms", plan.window->latest - plan.window->oldest},
-                        {"exact", {{"cost", cost.get_str()}, {"proceeds", proceeds.get_str()}, {"profit", profit.get_str()}}}};
+                        {"exact",
+                         {{"cost", fraction_text(cost)},
+                          {"proceeds", fraction_text(proceeds)},
+                          {"profit", fraction_text(profit)}}}};
 }
 
 } // namespace
 
-Json allocated_size_closure(const std::vector<PriceInput> &inputs, const PricingOptions &options, const string &asset,
-                            const string &report, const RouteFunding &funding, const mpq_class &requested_budget,
-                            std::span<const ClosureTranche> tranches, const AccountLimits *account_limits) {
+Json allocated_size_closure(const std::vector<PriceInput> &inputs, const PricingOptions &options,
+                            const string &asset, const string &report, const RouteFunding &funding,
+                            const Rational &requested_budget, std::span<const ClosureTranche> tranches,
+                            const AccountLimits *account_limits) {
     Plan plan;
     Coverage coverage;
     if (tranches.empty())

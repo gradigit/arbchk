@@ -5,6 +5,7 @@
 
 void test_transport();
 void test_pricing();
+void test_book_side();
 void test_conversion();
 void test_western();
 void test_asian();
@@ -30,6 +31,8 @@ void test_live();
 void test_live_pricing();
 void test_live_output();
 void test_live_queue();
+void test_ladder();
+void test_contract_violation();
 void test_tui_view();
 void test_evidence();
 void test_archive_parts();
@@ -61,6 +64,13 @@ void test_wire();
 void test_wire_korea_ab();
 void test_wire_korea_cd();
 void test_wire_binance();
+void test_wire_fast();
+void test_mcp();
+void test_brief();
+void test_cli();
+void test_uring_server();
+void test_daemon();
+void test_ws_client();
 void test_wire_okx_bybit();
 void test_wire_bitget_gate();
 void test_wire_kucoin_htx();
@@ -85,7 +95,7 @@ int main(int argc, char **argv) {
         {"quotes", test_quotes},         {"regional", test_regional},
         {"carry", test_carry},
         {"live", test_live},             {"live_pricing", test_live_pricing},
-        {"live_output", test_live_output}, {"live_queue", test_live_queue},
+        {"live_output", test_live_output}, {"live_queue", test_live_queue}, {"ladder", test_ladder}, {"contract_violation", test_contract_violation}, {"book_side", test_book_side},
         {"tui_view", test_tui_view},
         {"evidence", test_evidence}, {"archive_parts", test_archive_parts}, {"observe", test_observe},
         {"transfer", test_transfer}, {"route_research", test_route_research},
@@ -107,7 +117,8 @@ int main(int argc, char **argv) {
         {"wire", test_wire},
         {"wire_korea_ab", test_wire_korea_ab},
         {"wire_korea_cd", test_wire_korea_cd},
-        {"wire_binance", test_wire_binance},
+        {"wire_binance", test_wire_binance}, {"wire_fast", test_wire_fast}, {"mcp", test_mcp}, {"brief", test_brief}, {"cli", test_cli},
+        {"uring_server", test_uring_server}, {"daemon", test_daemon}, {"ws_client", test_ws_client},
         {"wire_okx_bybit", test_wire_okx_bybit},
         {"wire_bitget_gate", test_wire_bitget_gate},
         {"wire_kucoin_htx", test_wire_kucoin_htx},

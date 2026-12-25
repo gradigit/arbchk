@@ -1,5 +1,6 @@
 #include "arb/wire.hpp"
 #include "arb/scanner.hpp"
+#include "arb/failure.hpp"
 #include "arb/capacity.hpp"
 #include "arb/mixed_capacity.hpp"
 #include "arb/conversion.hpp"
@@ -9,11 +10,16 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <map>
+#include <memory>
+#include <mutex>
+#include <stop_token>
 #include <set>
 #include <stdexcept>
 #include <thread>
 #include <tuple>
+#include <unordered_map>
 
 namespace arb {
 namespace detail {
@@ -23,20 +29,46 @@ WireFeed regional_fx_feed(const Adapter &adapter, const Market &market) {
     return make_wire_feed(adapter.id, market.id, true, {}, &market);
 }
 
-RegionalFxStream::RegionalFxStream(WireFeed feed)
-    : feed_(std::move(feed)), cooldown_(feed_.endpoint) {
+// Kraken and Coinbase keep their books with their own decoders; every other
+// venue's stream comes from the shared feed table.
+WireFeed live_book_feed(const Adapter &adapter, const Market &market) {
+    if (market.type != "spot")
+        throw std::invalid_argument("only spot books are streamed");
+    if (adapter.id != "kraken" && adapter.id != "coinbase")
+        return regional_fx_feed(adapter, market);
+    const auto product = wire_product(adapter.id, market.base, market.quote);
+    if (adapter.id == "kraken") {
+        // The listing's base and quote are already in the stream's naming (BTC, not XBT).
+        if (product != market.base + "/" + market.quote)
+            throw std::invalid_argument("Kraken stream product disagrees with catalog");
+        return make_kraken_book_wire(product);
+    }
+    if (market.id != product)
+        throw std::invalid_argument("Coinbase stream product disagrees with catalog");
+    return make_coinbase_book_wire(product);
+}
+
+RegionalFxStream::RegionalFxStream(WireFeed feed, bool require_exchange_clock, std::size_t max_message_bytes,
+                                   int handshake_seconds)
+    : feed_(std::move(feed)), cooldown_(feed_.endpoint), require_exchange_clock_(require_exchange_clock) {
     if (cooldown_.remaining_ms() > 0) {
         failure_ = "origin_cooldown";
         return;
     }
-    configure_wire_socket(socket_, feed_.endpoint, 1024 * 1024, 1, -1, feed_.omit_origin);
-    socket_.setOnMessageCallback([this](const ix::WebSocketMessagePtr &message) { on_message(message); });
-    socket_.start();
+    try {
+        socket_ = std::make_unique<WebSocketClient>(
+            WebSocketClient::Options{.url = feed_.endpoint,
+                                     .max_message_bytes = max_message_bytes,
+                                     .handshake_seconds = handshake_seconds,
+                                     .omit_origin = feed_.omit_origin},
+            [this](const WebSocketClient::Event &event) { on_event(event); });
+    } catch (const std::exception &) {
+        failure_ = "connection_error_0";
+    }
 }
 
 RegionalFxStream::~RegionalFxStream() {
-    socket_.stop(ix::WebSocketCloseConstants::kAbnormalCloseCode,
-                 ix::WebSocketCloseConstants::kAbnormalCloseMessage);
+    socket_.reset(); // no event arrives after this
 }
 
 void RegionalFxStream::finish(string reason) {
@@ -44,28 +76,47 @@ void RegionalFxStream::finish(string reason) {
     latest_.reset();
 }
 
-void RegionalFxStream::on_message(const ix::WebSocketMessagePtr &message) {
+void RegionalFxStream::on_event(const WebSocketClient::Event &event) {
     const auto received = now_ms();
-    if (message->type == ix::WebSocketMessageType::Error)
-        (void)cooldown_.on_error(message->errorInfo);
+    if (event.kind == WebSocketClient::Kind::failed && event.headers)
+        (void)cooldown_.on_refusal(event.http_status, *event.headers);
+    // Answer through the event: socket_ is not this thread's to read.
+    const Send send = [&event](const string &text) { return event.send_text(text); };
     std::lock_guard lock(mutex_);
+    switch (event.kind) {
+    case WebSocketClient::Kind::opened:
+        return handle(Signal::opened, {}, 0, received, send);
+    case WebSocketClient::Kind::message:
+        text_.assign(event.text);
+        return handle(Signal::message, text_, 0, received, send);
+    case WebSocketClient::Kind::failed:
+        return handle(Signal::error, {}, event.http_status, received, send);
+    case WebSocketClient::Kind::closed:
+        return handle(Signal::closed, {}, event.close_code, received, send);
+    }
+}
+
+void RegionalFxStream::handle(Signal signal, const string &text, int number, Millis received, const Send &send) {
     if (!failure_.empty())
         return;
     try {
-        switch (message->type) {
-        case ix::WebSocketMessageType::Open:
+        switch (signal) {
+        case Signal::opened: {
             subscribed_at_ = received;
-            if (!subscribe_wire(socket_, feed_, received))
+            const auto subscription = feed_.open_subscription ? feed_.open_subscription(received) : feed_.subscribe;
+            if (!subscription.is_null() && !send(subscription.dump()))
                 finish("subscribe_failed");
             break;
-        case ix::WebSocketMessageType::Message: {
-            auto frame = feed_.decode(message->str, received);
-            if (!reply_wire(socket_, frame.reply)) {
+        }
+        case Signal::message: {
+            auto frame = feed_.decode(text, received);
+            if (frame.reply && !send(*frame.reply)) {
                 finish("heartbeat_reply_failed");
             } else if (frame.book) {
                 if (!latest_)
                     frame.book->transport.requested_ms = subscribed_at_;
-                if (!frame.book->exchange_ms || !observed_window(*frame.book, received)) {
+                if ((require_exchange_clock_ && !frame.book->exchange_ms) ||
+                    !observed_window(*frame.book, received)) {
                     finish("invalid_wire_book_clock");
                 } else if (!latest_ || frame.book->exchange_ms >= latest_->book.exchange_ms) {
                     latest_ = RegionalFxUpdate{std::move(*frame.book), frame.sequence};
@@ -73,13 +124,11 @@ void RegionalFxStream::on_message(const ix::WebSocketMessagePtr &message) {
             }
             break;
         }
-        case ix::WebSocketMessageType::Error:
-            finish("connection_error_" + std::to_string(message->errorInfo.http_status));
+        case Signal::error:
+            finish("connection_error_" + std::to_string(number));
             break;
-        case ix::WebSocketMessageType::Close:
-            finish("connection_closed_" + std::to_string(message->closeInfo.code));
-            break;
-        default:
+        case Signal::closed:
+            finish("connection_closed_" + std::to_string(number));
             break;
         }
     } catch (const WireSubscriptionRejected &error) {
@@ -126,7 +175,181 @@ struct State {
     size_t omitted{};
     bool catalog_complete = false;
     bool route_spot_listed = false;
+    std::optional<Millis> catalog_age_ms; // set when the listing came from this process's cache
 };
+
+// What scan_reuse allows this process to keep between scans.
+struct ReuseSettings {
+    std::atomic<int> listing_seconds{0}, transfer_seconds{0}, live_book_idle_ms{0}, live_book_fresh_ms{1000},
+        live_book_streams{24};
+} reuse;
+
+struct HeldCatalog {
+    Clock::time_point fetched;
+    std::shared_ptr<const Catalog> catalog;
+};
+std::mutex held_catalogs_mutex;
+std::map<string, HeldCatalog> held_catalogs;
+
+// A venue's listing, from the cache when one is held and still fresh. A listing
+// with issues is replayed with them, and for a much shorter time, so a passing
+// upstream failure is not repeated for long. A held listing is shared, not
+// copied: the largest venues list thousands of markets.
+std::shared_ptr<const Catalog> listed_markets(const Adapter &adapter, State &state) {
+    const auto lifetime = std::chrono::seconds(reuse.listing_seconds.load(std::memory_order_relaxed));
+    if (lifetime.count() <= 0)
+        return std::make_shared<const Catalog>(adapter.catalog(state.get));
+    const auto keep = [&](const Catalog &catalog) {
+        return catalog.complete && catalog.issues.empty() ? lifetime : std::min(lifetime, 30s);
+    };
+    {
+        const std::lock_guard lock(held_catalogs_mutex);
+        if (const auto found = held_catalogs.find(adapter.id); found != held_catalogs.end()) {
+            const auto age = Clock::now() - found->second.fetched;
+            if (age < keep(*found->second.catalog)) {
+                state.catalog_age_ms = std::chrono::duration_cast<std::chrono::milliseconds>(age).count();
+                return found->second.catalog;
+            }
+        }
+    }
+    const auto fetched = Clock::now();
+    auto catalog = std::make_shared<const Catalog>(adapter.catalog(state.get));
+    if (!catalog->markets.empty()) {
+        const std::lock_guard lock(held_catalogs_mutex);
+        held_catalogs.insert_or_assign(adapter.id, HeldCatalog{fetched, catalog});
+    }
+    return catalog;
+}
+
+struct HeldTransfer {
+    Clock::time_point fetched;
+    Json status;
+};
+std::mutex held_transfers_mutex;
+std::map<std::pair<string, string>, HeldTransfer> held_transfers;
+
+// A venue's public transfer status for an asset. The status says when it was
+// checked, so a reused one shows its own age. A failed lookup is not kept.
+Json transfer_status(const Get &get, const string &venue, const string &asset) {
+    const auto lifetime = std::chrono::seconds(reuse.transfer_seconds.load(std::memory_order_relaxed));
+    if (lifetime.count() <= 0)
+        return funding(get, venue, asset);
+    const std::pair key{venue, asset};
+    {
+        const std::lock_guard lock(held_transfers_mutex);
+        if (const auto found = held_transfers.find(key);
+            found != held_transfers.end() && Clock::now() - found->second.fetched < lifetime)
+            return found->second.status;
+    }
+    const auto fetched = Clock::now();
+    auto status = funding(get, venue, asset);
+    const std::lock_guard lock(held_transfers_mutex);
+    held_transfers.insert_or_assign(key, HeldTransfer{fetched, status});
+    return status;
+}
+
+// Order-book streams kept open between scans. Each market has its own stream;
+// one that fails is dropped and not reopened for a while, and one that no scan
+// has asked about for live_book_idle_ms is closed by the sweeper.
+class LiveBooks {
+  public:
+    ~LiveBooks() {
+        close();
+    }
+
+    // The market's streamed book when one arrived within `fresh_ms`. Asking
+    // also opens the stream if there is none, so the next scan can have it.
+    std::optional<detail::RegionalFxUpdate> take(const Adapter &adapter, const Market &market,
+                                                 const detail::RegionalFxFeedFactory &feed, Millis fresh_ms) {
+        const auto now = Clock::now();
+        std::unique_ptr<detail::RegionalFxStream> failed; // closed after the lock is released
+        std::optional<detail::RegionalFxUpdate> update;
+        {
+            const std::lock_guard lock(mutex_);
+            auto &entry = entries_[{adapter.id, market.id}];
+            entry.used = now;
+            if (entry.stream) {
+                const auto status = entry.stream->status();
+                if (status == "observed") {
+                    update = entry.stream->latest();
+                } else if (status != "awaiting_book") {
+                    failed = std::move(entry.stream);
+                    entry.retry_at = now + 30s;
+                }
+            } else if (now >= entry.retry_at && streams_locked() < static_cast<std::size_t>(std::max(
+                                                                       0, reuse.live_book_streams.load()))) {
+                try {
+                    entry.stream = std::make_unique<detail::RegionalFxStream>(feed(adapter, market), false,
+                                                                              32ULL * 1024 * 1024, 5);
+                } catch (const std::exception &) {
+                    entry.retry_at = now + 300s; // this venue or market has no stream
+                }
+            }
+            if (!sweeper_.joinable())
+                sweeper_ = std::jthread([this](std::stop_token stop) { sweep(stop); });
+        }
+        if (update && now_ms() - update->book.transport.received_ms > fresh_ms)
+            update.reset();
+        return update;
+    }
+
+    std::size_t streams() {
+        const std::lock_guard lock(mutex_);
+        return streams_locked();
+    }
+
+    void close() {
+        std::jthread sweeper;
+        std::map<Key, Entry> entries;
+        {
+            const std::lock_guard lock(mutex_);
+            sweeper = std::move(sweeper_);
+            entries = std::move(entries_);
+            entries_.clear();
+        }
+        sweeper.request_stop();
+        wake_.notify_all();
+    }
+
+  private:
+    using Key = std::pair<string, string>;
+    struct Entry {
+        std::unique_ptr<detail::RegionalFxStream> stream;
+        Clock::time_point used{}, retry_at{};
+    };
+
+    std::size_t streams_locked() const {
+        return static_cast<std::size_t>(
+            std::ranges::count_if(entries_, [](const auto &entry) { return entry.second.stream != nullptr; }));
+    }
+
+    void sweep(std::stop_token stop) {
+        std::unique_lock lock(mutex_);
+        while (!stop.stop_requested()) {
+            const auto idle = std::chrono::milliseconds(std::max(1, reuse.live_book_idle_ms.load()));
+            wake_.wait_for(lock, stop, std::clamp<std::chrono::milliseconds>(idle / 2, 10ms, 1000ms),
+                           [] { return false; });
+            std::vector<std::unique_ptr<detail::RegionalFxStream>> expired;
+            const auto now = Clock::now();
+            for (auto entry = entries_.begin(); entry != entries_.end();) {
+                if (now - entry->second.used >= idle && now >= entry->second.retry_at) {
+                    expired.push_back(std::move(entry->second.stream));
+                    entry = entries_.erase(entry);
+                } else
+                    ++entry;
+            }
+            lock.unlock();
+            expired.clear(); // closing a socket waits for its thread
+            lock.lock();
+        }
+    }
+
+    std::mutex mutex_;
+    std::condition_variable_any wake_;
+    std::map<Key, Entry> entries_;
+    std::jthread sweeper_;
+};
+LiveBooks live_books;
 
 bool supplies_fx(const Market &fx, const Market &asset, const string &report_quote) {
     return asset.quote != report_quote &&
@@ -223,7 +446,9 @@ void apply_identity(Market &m, const string &venue, const Json &identities) {
     }
 }
 void discover(const Adapter &adapter, State &state, const ScanOptions &opts) {
-    auto cat = adapter.catalog(state.get);
+    const auto listing = listed_markets(adapter, state);
+    const Catalog &cat = *listing;
+    bool complete = cat.complete;
     for (const auto &issue : cat.issues)
         state.errors.push_back({{"step", "listings"}, {"message", issue}});
     if (cat.markets.empty()) {
@@ -231,7 +456,8 @@ void discover(const Adapter &adapter, State &state, const ScanOptions &opts) {
         return;
     }
     std::vector<Market> selection;
-    std::map<string, size_t> id_counts;
+    std::unordered_map<std::string_view, size_t> id_counts; // views into the listing held above
+    id_counts.reserve(cat.markets.size());
     for (const auto &m : cat.markets)
         ++id_counts[m.id];
     size_t invalid_rows = 0;
@@ -247,7 +473,7 @@ void discover(const Adapter &adapter, State &state, const ScanOptions &opts) {
     }
     for (const auto &m : cat.markets) {
         if (m.id.empty() || m.base.empty() || m.quote.empty() || m.type.empty() || id_counts[m.id] != 1) {
-            cat.complete = false;
+            complete = false;
             ++invalid_rows;
             continue;
         }
@@ -274,8 +500,8 @@ void discover(const Adapter &adapter, State &state, const ScanOptions &opts) {
         state.errors.push_back({{"step", "listings"},
                                 {"message", "missing or duplicate market identity"},
                                 {"count", invalid_rows}});
-    state.catalog_complete = cat.complete;
-    state.listed = state.listings.empty() ? (cat.complete ? Json(false) : Json(nullptr)) : Json(true);
+    state.catalog_complete = complete;
+    state.listed = state.listings.empty() ? (complete ? Json(false) : Json(nullptr)) : Json(true);
     auto priority = [](const Market &m) {
         return std::tuple(m.type != "spot", !m.tradable,
                           m.quote != "USD" && m.quote != "USDT" && m.quote != "USDC", m.id);
@@ -397,7 +623,7 @@ std::vector<Adapter> select_adapters(const std::vector<Adapter> &adapters, const
                                      const std::vector<string> &allowlist) {
     const std::set<string> defaults = {"kraken", "krakenfutures", "coinbase", "bitflyer", "bitstamp"};
     if (preset != "default" && preset != "live" && preset != "korea" && preset != "all")
-        throw std::invalid_argument("unknown preset: " + preset);
+        throw Failure("unknown_preset", "unknown preset: " + preset, "Choose default, live, korea or all.");
     auto contains = [](const auto &set, const string &id) {
         return std::find(set.begin(), set.end(), id) != set.end();
     };
@@ -405,8 +631,15 @@ std::vector<Adapter> select_adapters(const std::vector<Adapter> &adapters, const
         for (const auto &id : *names) {
             if (!valid_venue_id(id))
                 throw std::invalid_argument("invalid venue ID");
-            if (std::none_of(adapters.begin(), adapters.end(), [&](const Adapter &a) { return a.id == id; }))
-                throw std::invalid_argument("unknown venue ID: " + id);
+            if (std::none_of(adapters.begin(), adapters.end(), [&](const Adapter &a) { return a.id == id; })) {
+                std::vector<std::string_view> known;
+                for (const auto &a : adapters)
+                    known.push_back(a.id);
+                const auto near = nearest_name(id, known);
+                throw Failure("unknown_venue", "unknown venue ID: " + id,
+                              (near.empty() ? string() : "Did you mean " + near + "? ") +
+                                  "`venues` lists the adapter IDs.");
+            }
         }
     }
     std::vector<Adapter> result;
@@ -430,7 +663,8 @@ std::vector<Adapter> select_adapters(const std::vector<Adapter> &adapters, const
 }
 Json detail::scan_with_regional_fx(const std::vector<Adapter> &adapters, const ScanOptions &opts,
                                    const ClientFactory &client, const RegionalFxFeedFactory &fx_feed,
-                                   const std::atomic_bool *cancelled, Clock::time_point deadline) {
+                                   const std::atomic_bool *cancelled, Clock::time_point deadline,
+                                   const RegionalFxFeedFactory &book_feed) {
     if (adapters.empty() || opts.jobs < 1 || opts.max_markets < 1 || opts.tape < 0)
         throw std::invalid_argument("invalid scan limits");
     auto start = Clock::now();
@@ -488,7 +722,7 @@ Json detail::scan_with_regional_fx(const std::vector<Adapter> &adapters, const S
             if (s.funding_by_asset.contains(opts.asset))
                 s.transfer = s.funding_by_asset.at(opts.asset);
         } else if (opts.transfers)
-            attempt(s.errors, "funding", [&] { s.transfer = funding(s.get, a.id, opts.asset); });
+            attempt(s.errors, "funding", [&] { s.transfer = transfer_status(s.get, a.id, opts.asset); });
         if (opts.tape)
             for (auto &o : s.observations)
                 attempt(o.errors, "tape",
@@ -515,13 +749,43 @@ Json detail::scan_with_regional_fx(const std::vector<Adapter> &adapters, const S
             }
         }
     }
+    // A plain scan in a long-lived process takes a book from its stream when
+    // that book is recent and deep enough for the size, and fetches it otherwise.
+    // Route planning reads whole books, so it always fetches.
+    const auto &stream_feed = book_feed ? book_feed : fx_feed;
+    const bool streamed = stream_feed && !opts.routes && reuse.live_book_idle_ms.load() > 0;
+    const auto streamed_book = [&](const Adapter &a, Observation &o) {
+        auto held = live_books.take(a, o.market, stream_feed, reuse.live_book_fresh_ms.load());
+        if (!held)
+            return false;
+        try {
+            const auto size = parse_decimal(opts.pricing.size);
+            if (!walk_book(held->book.bids, size, true).filled || !walk_book(held->book.asks, size, false).filled)
+                return false; // the stream carries fewer levels than a fetched book
+        } catch (const std::exception &) {
+            return false;
+        }
+        o.book = std::move(held->book);
+        o.source_sequence = held->sequence;
+        o.websocket = true;
+        return true;
+    };
     phase([&](const Adapter &a, State &s) {
         for (auto &o : s.observations) {
             if (stopped())
                 break;
+            if (streamed && !o.fx_attempted && streamed_book(a, o))
+                continue;
             attempt(o.errors, "book", [&] { o.book = a.book(s.get, o.market); });
         }
     });
+    // Fetching the other books took time. A stream may have moved on meanwhile:
+    // take its newest book so streamed and fetched books are close in time.
+    if (streamed)
+        for (size_t i = 0; i < states.size(); ++i)
+            for (auto &o : states[i].observations)
+                if (o.websocket && !o.fx_attempted && !stopped())
+                    (void)streamed_book(adapters[i], o);
     auto pricing = opts.pricing;
     pricing.as_of = now_ms();
     const auto first_wave_ended = pricing.as_of;
@@ -681,6 +945,8 @@ Json detail::scan_with_regional_fx(const std::vector<Adapter> &adapters, const S
                           {"markets", std::move(markets)},
                           {"funding", std::move(s.transfer)},
                           {"errors", std::move(s.errors)}});
+        if (s.catalog_age_ms)
+            venues.back()["catalog_age_ms"] = *s.catalog_age_ms;
         if (opts.routes) {
             for (const auto &[asset, data] : s.funding_by_asset)
                 funding_records[{a.id, asset}] = data;
@@ -747,9 +1013,28 @@ Json detail::scan_with_regional_fx(const std::vector<Adapter> &adapters, const S
     return result;
 }
 
+void scan_reuse(const ScanReuse &allowed) noexcept {
+    reuse.listing_seconds = allowed.listing_seconds;
+    reuse.transfer_seconds = allowed.transfer_seconds;
+    reuse.live_book_idle_ms = allowed.live_book_idle_ms;
+    reuse.live_book_fresh_ms = allowed.live_book_fresh_ms;
+    reuse.live_book_streams = allowed.live_book_streams;
+    if (allowed.listing_seconds <= 0) {
+        const std::lock_guard lock(held_catalogs_mutex);
+        held_catalogs.clear();
+    }
+    if (allowed.transfer_seconds <= 0) {
+        const std::lock_guard lock(held_transfers_mutex);
+        held_transfers.clear();
+    }
+    if (allowed.live_book_idle_ms <= 0)
+        live_books.close();
+}
+
 Json scan(const std::vector<Adapter> &adapters, const ScanOptions &opts, const ClientFactory &client) {
     if (client)
         return detail::scan_with_regional_fx(adapters, opts, client, {});
-    return detail::scan_with_regional_fx(adapters, opts, http_client, detail::regional_fx_feed);
+    return detail::scan_with_regional_fx(adapters, opts, http_client, detail::regional_fx_feed, nullptr,
+                                         Clock::time_point::max(), detail::live_book_feed);
 }
 } // namespace arb

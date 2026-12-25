@@ -15,6 +15,6 @@ struct ClosureTranche {
 
 // One contemporaneous public-wallet model for the actual allocated orders.
 Json allocated_size_closure(const std::vector<PriceInput> &, const PricingOptions &, const string &asset,
-                            const string &report, const RouteFunding &, const mpq_class &requested_budget,
+                            const string &report, const RouteFunding &, const Rational &requested_budget,
                             std::span<const ClosureTranche>, const AccountLimits *account_limits = nullptr);
 } // namespace arb::detail

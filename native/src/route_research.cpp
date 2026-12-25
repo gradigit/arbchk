@@ -8,7 +8,7 @@
 
 namespace arb {
 namespace {
-using Amount = mpq_class;
+using Amount = Rational;
 constexpr Millis max_funding_age_ms = 60000;
 constexpr std::size_t direction_limit = 1024;
 
@@ -76,7 +76,7 @@ Json describe(const PriceInput &input, const string &quality,
     return json;
 }
 
-using depth::BookSide;
+using depth::DepthIndex;
 using depth::OrderPoint;
 using depth::common_step;
 using depth::fill_side;
@@ -97,7 +97,7 @@ struct FxBook {
     std::optional<ObservationWindow> window;
     std::optional<Amount> fee;
     Amount size_step;
-    BookSide bids, asks;
+    DepthIndex bids, asks;
     std::optional<Amount> buy_remaining, sell_remaining;
 };
 
@@ -322,7 +322,7 @@ std::optional<FxTerms> fx_terms(FxOption &option, const AssetBook &asset, const 
 // Price the exclusive cash threshold for the next whole disposal lot. Any
 // missing quantity is valued at the last visible ask only to bound the dust.
 // Execution itself must fill entirely on observed depth.
-Amount disposal_lot_threshold(const BookSide &side, const Amount &next, bool native_is_base) {
+Amount disposal_lot_threshold(const DepthIndex &side, const Amount &next, bool native_is_base) {
     if (native_is_base)
         return next;
     if (const auto fill = fill_side(side, next, true))
@@ -745,7 +745,7 @@ bool valuation_order(const RankedRow &a, const RankedRow &b) {
     return a.gross_bps > b.gross_bps;
 }
 
-Amount size_for_quote(const BookSide &side, const Amount &quote) {
+Amount size_for_quote(const DepthIndex &side, const Amount &quote) {
     if (quote >= side.back().quote)
         return side.back().base;
     return fill_side(side, quote, false)->base;
@@ -758,7 +758,7 @@ struct OrderMaximum {
 
 // The shared order validation checks all metadata, including the minima. The
 // upper bounds are also needed numerically to invert each indexed book side.
-OrderMaximum order_maximum(const BookSide &side, const Json &details) {
+OrderMaximum order_maximum(const DepthIndex &side, const Json &details) {
     auto size = side.back().base;
     if (const auto at = details.find("max_size"); at != details.end() && !at->is_null()) {
         const auto limit = parse_decimal(scalar(*at));
@@ -773,7 +773,7 @@ OrderMaximum order_maximum(const BookSide &side, const Json &details) {
     return {size, size < side.back().base};
 }
 
-Amount order_minimum(const BookSide &side, const Json &details) {
+Amount order_minimum(const DepthIndex &side, const Json &details) {
     Amount size = 0;
     if (const auto at = details.find("min_size"); at != details.end() && !at->is_null())
         size = parse_decimal(scalar(*at));
@@ -785,7 +785,7 @@ Amount order_minimum(const BookSide &side, const Json &details) {
 struct TargetAsset {
     AssetBook asset;
     Amount step;
-    BookSide bids, asks;
+    DepthIndex bids, asks;
     OrderMaximum buy_max, sell_max;
 };
 
@@ -948,7 +948,7 @@ std::vector<TargetConversion> target_conversions(const TargetAsset &target, cons
     return out;
 }
 
-void describe_slippage(Json &proof, const std::optional<OrderPoint> &fill, const BookSide &side, bool buy,
+void describe_slippage(Json &proof, const std::optional<OrderPoint> &fill, const DepthIndex &side, bool buy,
                        const string &quote) {
     proof["best_price"] = side.empty() ? Json(nullptr) : Json(decimal_text(side.front().price));
     proof["slippage_amount"] = nullptr;
@@ -1009,12 +1009,12 @@ bool by_band(detail::MixedSizing sizing) {
 }
 
 struct MarginalPath {
-    const BookSide &asset;
+    const DepthIndex &asset;
     const Amount &asset_factor;
     const FxBook *fx;
     bool acquire, native_is_base;
 
-    MarginalPath(const BookSide &asset_side, const Amount &factor, const TargetConversion &conversion,
+    MarginalPath(const DepthIndex &asset_side, const Amount &factor, const TargetConversion &conversion,
                  bool buy_asset, const AssetBook &book)
         : asset(asset_side), asset_factor(factor), fx(conversion.proof.fx), acquire(buy_asset),
           native_is_base(fx && fx->base.symbol == book.quote.symbol) {}
@@ -1027,7 +1027,7 @@ struct MarginalPath {
         return buys_fx() ? Amount(1 + *fx->fee) : Amount(1 - *fx->fee);
     }
 
-    const BookSide &fx_side() const {
+    const DepthIndex &fx_side() const {
         return buys_fx() ? fx->asks : fx->bids;
     }
 
@@ -1095,7 +1095,7 @@ Amount positive_prefix(const MarginalPath &buy, const MarginalPath &sell, const 
         return 0;
     Amount best;
     for (const auto *path : {&buy, &sell}) {
-        const auto last_positive = [&](const BookSide &side, const auto &asset_size) {
+        const auto last_positive = [&](const DepthIndex &side, const auto &asset_size) {
             const auto edge = std::partition_point(side.begin(), side.end(), [&](const OrderPoint &point) {
                 const auto size = asset_size(point);
                 return size < maximum && positive(size);
@@ -1514,7 +1514,7 @@ Json cross_quote_capacity(const std::vector<const AssetBook *> &books, const str
             {"directions", std::move(directions)}};
 }
 
-BookSide residual_side(const BookSide &side, const Amount &used) {
+DepthIndex residual_side(const DepthIndex &side, const Amount &used) {
     if (side.empty() || used >= side.back().base)
         return {};
     const auto first = std::upper_bound(side.begin(), side.end(), used,
@@ -1522,7 +1522,7 @@ BookSide residual_side(const BookSide &side, const Amount &used) {
                                             return size < point.base;
                                         });
     const Amount consumed_quote = first->quote - (first->base - used) * first->price;
-    BookSide residual;
+    DepthIndex residual;
     residual.reserve(static_cast<std::size_t>(side.end() - first));
     for (auto point = first; point != side.end(); ++point)
         residual.push_back({point->base - used, point->quote - consumed_quote, point->price});
@@ -1612,8 +1612,8 @@ const detail::MixedBookInfo &detail::MixedQuoteBooks::info(std::size_t i) const 
     return impl_->metadata.at(i);
 }
 
-const BookSide &detail::MixedQuoteBooks::side(std::size_t i, bool buy) const {
-    static const BookSide empty;
+const DepthIndex &detail::MixedQuoteBooks::side(std::size_t i, bool buy) const {
+    static const DepthIndex empty;
     if (const auto &asset = impl_->assets.at(i))
         return buy ? asset->asks : asset->bids;
     if (const auto &fx = impl_->conversions[i])

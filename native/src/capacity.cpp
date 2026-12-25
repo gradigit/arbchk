@@ -8,14 +8,14 @@
 
 namespace arb {
 namespace {
-using Amount = mpq_class;
+using Amount = Rational;
 
 constexpr std::size_t max_search_books = 64;
 constexpr std::size_t max_allocation_tranches = 512;
 const Amount indicative_step = parse_decimal("1e-24");
 
 using Level = depth::OrderPoint;
-using Side = depth::BookSide;
+using Side = depth::DepthIndex;
 using depth::common_step;
 using depth::index_side;
 

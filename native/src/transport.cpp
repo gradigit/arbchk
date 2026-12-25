@@ -3,7 +3,6 @@
 #include "ws_cooldown.hpp"
 
 #include <curl/curl.h>
-#include <ixwebsocket/IXWebSocketErrorInfo.h>
 #include <algorithm>
 #include <charconv>
 #include <chrono>
@@ -39,6 +38,35 @@ void multi_ok(CURLMcode code) {
 void init_curl() {
     static const auto status = curl_global_init(CURL_GLOBAL_DEFAULT);
     curl_ok(status);
+}
+
+std::mutex share_locks[CURL_LOCK_DATA_LAST];
+
+// TLS sessions and DNS answers belong to the process, not to one client.
+// Connections do too, but not through this: libcurl does not support sharing
+// its connection cache between threads, so open connections are kept with
+// the idle handles below. The share is never destroyed: it must outlive
+// every handle that uses it.
+CURLSH *shared_sessions() {
+    static CURLSH *const share = [] {
+        auto *created = curl_share_init();
+        if (!created)
+            throw std::runtime_error("could not create shared HTTP state");
+        const auto set = [&](CURLSHcode code) {
+            if (code != CURLSHE_OK)
+                throw std::runtime_error(string("shared HTTP state: ") + curl_share_strerror(code));
+        };
+        set(curl_share_setopt(created, CURLSHOPT_LOCKFUNC,
+                              +[](CURL *, curl_lock_data data, curl_lock_access, void *) {
+                                  share_locks[data].lock();
+                              }));
+        set(curl_share_setopt(created, CURLSHOPT_UNLOCKFUNC,
+                              +[](CURL *, curl_lock_data data, void *) { share_locks[data].unlock(); }));
+        for (const auto data : {CURL_LOCK_DATA_DNS, CURL_LOCK_DATA_SSL_SESSION})
+            set(curl_share_setopt(created, CURLSHOPT_SHARE, data));
+        return created;
+    }();
+    return share;
 }
 
 // Preserve original numeric lexemes without ever converting decimals to binary FP.
@@ -120,7 +148,7 @@ string exact_wire(const string &input) {
 
 Json sorted_levels(const Json &rows, bool bids) {
     struct Level {
-        mpq_class price;
+        Rational price;
         string price_text, size_text;
         bool empty;
     };
@@ -401,17 +429,17 @@ Millis WsCooldown::remaining_ms() const {
     return remaining_cooldown(origin_, monotonic_ms());
 }
 
-Millis WsCooldown::on_error(const ix::WebSocketErrorInfo &error) const {
-    if (error.http_status != 418 && error.http_status != 429)
+Millis WsCooldown::on_refusal(int http_status, const std::map<string, string> &headers) const {
+    if (http_status != 418 && http_status != 429)
         return 0;
     std::vector<string> delays;
     std::optional<string> date;
-    if (auto it = error.headers.find("Retry-After"); it != error.headers.end())
+    if (auto it = headers.find("retry-after"); it != headers.end())
         delays.push_back(it->second);
-    if (auto it = error.headers.find("Date"); it != error.headers.end())
+    if (auto it = headers.find("date"); it != headers.end())
         date = it->second;
     const auto steady = monotonic_ms();
-    note_rate_limit(origin_, error.http_status, delays, date, now_ms(), steady);
+    note_rate_limit(origin_, http_status, delays, date, now_ms(), steady);
     return remaining_cooldown(origin_, steady);
 }
 
@@ -436,9 +464,103 @@ std::optional<Millis> http_time(const std::optional<string> &date, const std::op
 } // namespace detail
 
 namespace {
-class Client {
-    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> handle{nullptr, curl_easy_cleanup};
+// A libcurl handle and, for a request that can be interrupted, the multi
+// handle that drives it. The connections it opened stay open inside it.
+struct Handle {
     std::unique_ptr<CURLM, decltype(&curl_multi_cleanup)> multi{nullptr, curl_multi_cleanup};
+    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> easy{nullptr, curl_easy_cleanup}; // goes first
+    steady_clock::time_point idle_since;
+};
+
+// Handles between requests, by origin, so that a later request to a venue
+// skips the handshake an earlier one paid for, whichever client makes it.
+// That matters most in a long-lived process such as the MCP server. A handle
+// is out of here while a request uses it, so no two threads share one.
+class IdleHandles {
+    static constexpr std::size_t per_origin = 4, in_all = 64;
+    static constexpr auto lifetime = seconds(90); // a server has closed its end by then
+
+    struct State {
+        std::mutex mutex;
+        std::map<string, std::vector<Handle>> idle;
+        std::size_t count = 0;
+    };
+    // Never destroyed: requests may still finish while the process exits.
+    static State &state() {
+        static State *const kept = new State;
+        return *kept;
+    }
+    // Takes out what has been idle too long. Called with the lock held; the
+    // caller lets go of the handles after releasing it, since that closes sockets.
+    static void expire(State &kept, std::vector<Handle> &expired) {
+        const auto now = steady_clock::now();
+        for (auto entry = kept.idle.begin(); entry != kept.idle.end();) {
+            auto &handles = entry->second;
+            for (auto handle = handles.begin(); handle != handles.end();) {
+                if (now - handle->idle_since < lifetime) {
+                    ++handle;
+                    continue;
+                }
+                expired.push_back(std::move(*handle));
+                handle = handles.erase(handle);
+                --kept.count;
+            }
+            entry = handles.empty() ? kept.idle.erase(entry) : std::next(entry);
+        }
+    }
+
+  public:
+    static string key(const string &origin, bool interruptible) {
+        return origin + (interruptible ? " interruptible" : " plain");
+    }
+
+    // The handle that most recently finished a request to this origin, or a new one.
+    static Handle take(const string &key, bool interruptible) {
+        std::vector<Handle> expired;
+        {
+            auto &kept = state();
+            const std::lock_guard lock(kept.mutex);
+            expire(kept, expired);
+            if (const auto found = kept.idle.find(key); found != kept.idle.end()) {
+                Handle handle = std::move(found->second.back());
+                found->second.pop_back();
+                --kept.count;
+                if (found->second.empty())
+                    kept.idle.erase(found);
+                return handle;
+            }
+        }
+        Handle handle;
+        if (interruptible) {
+            handle.multi.reset(curl_multi_init());
+            if (!handle.multi)
+                throw std::runtime_error("could not initialize interruptible HTTP transfer");
+        }
+        handle.easy.reset(curl_easy_init());
+        if (!handle.easy)
+            throw std::runtime_error("could not create HTTP client");
+        return handle;
+    }
+
+    static void give(const string &key, Handle handle) {
+        std::vector<Handle> expired;
+        auto &kept = state();
+        const std::lock_guard lock(kept.mutex);
+        expire(kept, expired);
+        auto &handles = kept.idle[key];
+        if (handles.size() >= per_origin || kept.count >= in_all) {
+            if (handles.empty())
+                kept.idle.erase(key);
+            expired.push_back(std::move(handle));
+            return;
+        }
+        handle.idle_since = steady_clock::now();
+        handles.push_back(std::move(handle));
+        ++kept.count;
+    }
+};
+
+class Client {
     std::mutex mutex;
     int timeout;
     const std::atomic_bool *stop;
@@ -472,15 +594,17 @@ class Client {
         // A threaded resolver can still be inside getaddrinfo. At final session shutdown,
         // let libcurl's own resolver state finish independently of the easy handle. Ordinary
         // per-request failures and catalog retries keep the usual cleanup policy.
-        if (curl_version_info(CURLVERSION_NOW)->version_num >= 0x075700)
+        // Asked once: libcurl fills a buffer of its own on every call, which threads
+        // whose sessions end together would write at the same time.
+        static const auto version = curl_version_info(CURLVERSION_NOW)->version_num;
+        if (version >= 0x075700)
             curl_ok(curl_easy_setopt(easy, CURLOPT_QUICK_EXIT, 1L));
 #else
         (void)easy;
 #endif
     }
 
-    CURLcode perform(steady_clock::time_point deadline) {
-        auto *easy = handle.get();
+    CURLcode perform(CURL *easy, CURLM *driver, steady_clock::time_point deadline) {
         if (!stop)
             return curl_easy_perform(easy);
         resolving = false;
@@ -497,7 +621,6 @@ class Client {
         curl_ok(curl_easy_setopt(easy, CURLOPT_XFERINFOFUNCTION, &Client::progress));
         curl_ok(curl_easy_setopt(easy, CURLOPT_XFERINFODATA, this));
         curl_ok(curl_easy_setopt(easy, CURLOPT_NOPROGRESS, 0L));
-        auto *driver = multi.get();
         multi_ok(curl_multi_add_handle(driver, easy));
         struct Attachment {
             CURLM *multi;
@@ -547,25 +670,36 @@ class Client {
         if (seconds < 1 || seconds > 3600)
             throw std::invalid_argument("HTTP timeout out of range");
         init_curl();
-        handle.reset(curl_easy_init());
-        if (!handle)
-            throw std::runtime_error("could not create HTTP client");
-        if (stop) {
-            multi.reset(curl_multi_init());
-            if (!multi)
-                throw std::runtime_error("could not initialize interruptible HTTP transfer");
-        }
     }
 
     Response request(const string &url, const string *payload, const std::vector<string> *extra = nullptr) {
         const auto origin = detail::origin_key(url);
         std::lock_guard lock(mutex);
         const auto deadline = std::min(session_deadline, steady_clock::now() + seconds(timeout));
+        // The handle is this request's alone, and goes back for the next one
+        // only if its last transfer ran to an answer: one that was cut short
+        // may still have a lookup or a half-made connection behind it.
+        struct Lease {
+            string key;
+            Handle handle;
+            bool reusable = false;
+            ~Lease() {
+                if (!reusable)
+                    return;
+                try {
+                    IdleHandles::give(key, std::move(handle));
+                } catch (...) {
+                }
+            }
+        } lease{IdleHandles::key(origin, stop != nullptr), {}};
+        lease.handle = IdleHandles::take(lease.key, stop != nullptr);
+        auto *const easy = lease.handle.easy.get();
         for (int attempt = 0;; ++attempt) {
             if (stop && stop->load())
                 throw std::runtime_error("HTTP request cancelled");
-            auto *easy = handle.get();
-            curl_easy_reset(easy); // retains connections and TLS sessions; clears all method/payload state
+            lease.reusable = false;
+            curl_easy_reset(easy); // retains connections; clears all method/payload state
+            curl_ok(curl_easy_setopt(easy, CURLOPT_SHARE, shared_sessions()));
             Received response;
             Headers headers;
             headers.add("Accept: application/json");
@@ -611,7 +745,8 @@ class Client {
                 throw std::runtime_error("rate limit cooldown on " + origin + ", retry in " +
                                          std::to_string(cooldown) + " ms");
             const Millis requested = now_ms();
-            const auto code = perform(deadline);
+            const auto code = perform(easy, lease.handle.multi.get(), deadline);
+            lease.reusable = code == CURLE_OK || code == CURLE_HTTP_RETURNED_ERROR;
             const Millis received = now_ms();
             long status = 0;
             curl_ok(curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &status));
@@ -730,26 +865,33 @@ Millis now_ms() {
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
-Millis iso_ms(const string &value) {
-    const string_view s(value);
+const char *read_iso_ms(std::string_view s, Millis &out) noexcept {
+    const char *why = nullptr;
     auto number = [&](size_t i, size_t n) {
-        if (i + n > s.size())
-            throw std::invalid_argument("incomplete ISO timestamp");
+        if (i + n > s.size()) {
+            why = why ? why : "incomplete ISO timestamp";
+            return 0;
+        }
         int x = 0;
         for (const char c : s.substr(i, n)) {
-            if (!digit(c))
-                throw std::invalid_argument("invalid ISO timestamp digit");
+            if (!digit(c)) {
+                why = why ? why : "invalid ISO timestamp digit";
+                return 0;
+            }
             x = 10 * x + c - '0';
         }
         return x;
     };
     if (s.size() < 20 || s[4] != '-' || s[7] != '-' || (s[10] != 'T' && s[10] != 't') || s[13] != ':' ||
         s[16] != ':')
-        throw std::invalid_argument("invalid ISO timestamp format");
-    const year_month_day date = year(number(0, 4)) / number(5, 2) / number(8, 2);
+        return "invalid ISO timestamp format";
+    const int y = number(0, 4), mon = number(5, 2), d = number(8, 2);
     const int h = number(11, 2), m = number(14, 2), sec = number(17, 2);
+    if (why)
+        return why;
+    const year_month_day date = year(y) / mon / d;
     if (!date.ok() || h > 23 || m > 59 || sec > 59)
-        throw std::invalid_argument("invalid ISO clock");
+        return "invalid ISO clock";
     size_t i = 19;
     int fraction = 0;
     if (s[i] == '.') {
@@ -757,21 +899,31 @@ Millis iso_ms(const string &value) {
         for (int scale = 100; i < s.size() && digit(s[i]); ++i, scale /= 10)
             fraction += scale * (s[i] - '0');
         if (i == first)
-            throw std::invalid_argument("empty fractional second");
+            return "empty fractional second";
     }
     int offset_minutes = 0;
     if (i + 6 == s.size() && (s[i] == '+' || s[i] == '-') && s[i + 3] == ':') {
-        int hours = number(i + 1, 2), mins = number(i + 4, 2);
+        const int hours = number(i + 1, 2), mins = number(i + 4, 2);
+        if (why)
+            return why;
         if (hours > 23 || mins > 59)
-            throw std::invalid_argument("invalid ISO offset");
+            return "invalid ISO offset";
         offset_minutes = (hours * 60 + mins) * (s[i] == '-' ? -1 : 1);
     } else if (i + 1 != s.size() || (s[i] != 'Z' && s[i] != 'z')) {
-        throw std::invalid_argument("ISO timestamp requires an offset");
+        return "ISO timestamp requires an offset";
     }
-    return duration_cast<milliseconds>(sys_days(date).time_since_epoch() + hours(h) +
-                                       minutes(m - offset_minutes) + seconds(sec))
-               .count() +
-           fraction;
+    out = duration_cast<milliseconds>(sys_days(date).time_since_epoch() + hours(h) +
+                                      minutes(m - offset_minutes) + seconds(sec))
+              .count() +
+          fraction;
+    return nullptr;
+}
+
+Millis iso_ms(const string &value) {
+    Millis result{};
+    if (const char *why = read_iso_ms(value, result))
+        throw std::invalid_argument(why);
+    return result;
 }
 
 Json pair_levels(const Json &rows) {
@@ -790,6 +942,12 @@ Book make_book(Response response, Json bids, Json asks, std::optional<Millis> ex
     if (exchange_ms && *exchange_ms <= 0)
         throw std::invalid_argument("invalid book timestamp");
     response.body = nullptr;
-    return {sorted_levels(bids, true), sorted_levels(asks, false), exchange_ms, std::move(response)};
+    auto side = [](const Json &rows, bool is_bids) -> BookSide {
+        if (auto ladder = sorted_ladder(rows, is_bids, book_depth))
+            return std::move(*ladder);
+        return sorted_levels(rows, is_bids);
+    };
+    auto typed_bids = side(bids, true); // bids are checked first, as before
+    return {std::move(typed_bids), side(asks, false), exchange_ms, std::move(response)};
 }
 } // namespace arb

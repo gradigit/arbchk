@@ -2,6 +2,7 @@
 #include "arb/fee_defaults.hpp"
 #include "arb/archive_parts.hpp"
 #include "arb/capacity.hpp"
+#include "arb/cli.hpp"
 #include "arb/conversion.hpp"
 #include "arb/mixed_capacity.hpp"
 #include "arb/pricing.hpp"
@@ -21,6 +22,7 @@
 #include <deque>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fcntl.h>
 #include <limits>
 #include <map>
@@ -76,13 +78,23 @@ std::uint64_t number(std::string_view key, std::string_view value, std::uint64_t
     return n;
 }
 
+constexpr std::string_view subcommands[] = {"summary", "detail", "decision", "stats", "book",
+                                            "tape",    "walk",   "replay",   "export"};
+
 Options options(const std::vector<string> &args) {
-    if (args.size() < 2 ||
-        (args[0] != "summary" && args[0] != "detail" && args[0] != "decision" && args[0] != "stats" &&
-         args[0] != "replay" && args[0] != "export" && args[0] != "walk" && args[0] != "book" &&
-         args[0] != "tape"))
-        throw std::invalid_argument(
-            "expected evidence summary FILE, evidence detail FILE --line N, evidence decision FILE, evidence stats FILE, evidence replay FILE, evidence export FILE, or evidence walk FILE");
+    static constexpr std::string_view choose =
+        "Choose summary, detail, decision, stats, book, tape, walk, replay or export.";
+    if (args.empty())
+        throw Failure("missing_argument", "evidence needs a subcommand and FILE", string(choose));
+    if (std::ranges::find(subcommands, std::string_view(args[0])) == std::end(subcommands)) {
+        const auto near =
+            nearest_name(args[0], std::vector<std::string_view>(std::begin(subcommands), std::end(subcommands)));
+        throw Failure("unknown_command", "unknown evidence subcommand: " + args[0],
+                      (near.empty() ? string() : "Did you mean " + near + "? ") + string(choose));
+    }
+    if (args.size() < 2)
+        throw Failure("missing_argument", "evidence " + args[0] + " needs FILE",
+                      "FILE is a path a previous result reported, such as `archive.path`.");
     Options o;
     if (args[0] == "detail")
         o.mode = Mode::detail;
@@ -277,7 +289,8 @@ Options options(const std::vector<string> &args) {
         else if (o.mode == Mode::replay && key == "--max-skew-ms")
             o.max_skew_ms = number(key, value, 0, 3600000);
         else
-            throw std::invalid_argument("unexpected option " + key);
+            throw Failure(key.starts_with("--") ? "unknown_option" : "unexpected_argument",
+                          (key.starts_with("--") ? "unexpected option: " : "unexpected argument: ") + key);
     }
     if (o.mode == Mode::detail && !o.line) {
         // A pointer implies a record to address; JSON snapshots are line 1.
@@ -1152,7 +1165,7 @@ Json indexed_decision_report(const ArchiveParts &parts) {
     return report;
 }
 
-mpq_class decision_budget(const Json &value, std::string_view name) {
+Rational decision_budget(const Json &value, std::string_view name) {
     if (value.is_string()) {
         try {
             auto amount = parse_decimal(value.get_ref<const string &>());
@@ -1420,9 +1433,9 @@ struct Measure {
     // Keeping every value would make memory grow with the archive; a reservoir
     // keeps the quantiles exact below the cap and sampled above it.
     static constexpr std::size_t cap = 10000;
-    std::vector<mpq_class> values;
+    std::vector<Rational> values;
     std::uint64_t seen = 0;
-    void add(const mpq_class &value) {
+    void add(const Rational &value) {
         ++seen;
         if (values.size() < cap) {
             values.push_back(value);
@@ -1457,7 +1470,7 @@ struct Measure {
     }
 };
 
-std::optional<mpq_class> measure(const Json &record, const char *key) {
+std::optional<Rational> measure(const Json &record, const char *key) {
     const auto item = record.find(key);
     if (item == record.end() || item->is_null())
         return std::nullopt;
@@ -1529,9 +1542,9 @@ Json statistics(Source &source, const std::filesystem::path &path,
     source.seek(0);
     std::map<string, std::size_t> events, venues;
     struct MidTrack {
-        mpq_class last;
-        mpq_class last_received;
-        mpq_class sum_squared;
+        Rational last;
+        Rational last_received;
+        Rational sum_squared;
         std::size_t updates = 0, returns = 0, signs = 0, same_sign = 0;
         bool has_last = false, last_up = false, has_received = false;
     };
@@ -1544,28 +1557,28 @@ Json statistics(Source &source, const std::filesystem::path &path,
     Measure gross, net, durations, transit, skew, spread, microprice, effective, trade_size, mid_age;
     struct TradeVenue {
         std::size_t count = 0, buys = 0, sells = 0;
-        mpq_class volume = 0, notional = 0;
+        Rational volume = 0, notional = 0;
     };
     std::map<string, TradeVenue> trade_venues;
     std::map<string, Measure> venue_transit;
     std::map<string, Measure> venue_spread;
     std::map<string, Measure> venue_cadence;
-    std::map<string, mpq_class> venue_imbalance;
+    std::map<string, Rational> venue_imbalance;
     std::map<string, std::size_t> venue_imbalance_count;
     struct Depth {
-        mpq_class bid_base = 0, ask_base = 0, bid_quote = 0, ask_quote = 0;
+        Rational bid_base = 0, ask_base = 0, bid_quote = 0, ask_quote = 0;
     };
     std::map<int, Depth> depth;
-    mpq_class imbalance_sum = 0;
+    Rational imbalance_sum = 0;
     std::size_t imbalance_count = 0;
     std::size_t opened = 0, updated = 0, closed = 0, positive = 0;
     std::size_t trades = 0, buys = 0, sells = 0, books = 0, crossed = 0, missing_exchange = 0, duplicate_trades = 0;
     // Trade IDs are only needed for duplicate detection, so keep a 64-bit
     // hash: a million trades cost 8 MB instead of tens of MB of strings.
     std::set<std::uint64_t> trade_ids;
-    mpq_class volume = 0, notional = 0;
+    Rational volume = 0, notional = 0;
     bool has_maximum = false;
-    mpq_class maximum;
+    Rational maximum;
     Json maximum_evidence = nullptr;
     std::uint64_t lines = 0, records = 0, malformed = 0, oversized = 0, unterminated = 0;
     Line line;
@@ -1694,7 +1707,7 @@ Json statistics(Source &source, const std::filesystem::path &path,
             if (book != mids.end() && book->second.has_received && traded && *traded >= book->second.last_received)
                 mid_age.add(*traded - book->second.last_received);
             if (price && book != mids.end() && book->second.has_last && book->second.last > 0) {
-                mpq_class deviation = *price - book->second.last;
+                Rational deviation = *price - book->second.last;
                 if (deviation < 0)
                     deviation = -deviation;
                 effective.add(2 * deviation / book->second.last * 10000);
@@ -1716,11 +1729,11 @@ Json statistics(Source &source, const std::filesystem::path &path,
             try {
                 const auto &bids = field(record, "bids"), &asks = field(record, "asks");
                 if (bids.is_array() && asks.is_array() && !bids.empty() && !asks.empty()) {
-                    const mpq_class bid_price = parse_decimal(scalar(bids.front().at(0)));
-                    const mpq_class ask_price = parse_decimal(scalar(asks.front().at(0)));
-                    const mpq_class mid = (bid_price + ask_price) / 2;
+                    const Rational bid_price = parse_decimal(scalar(bids.front().at(0)));
+                    const Rational ask_price = parse_decimal(scalar(asks.front().at(0)));
+                    const Rational mid = (bid_price + ask_price) / 2;
                     if (bid_price > 0 && ask_price > 0 && mid > 0) {
-                        const mpq_class spread_value = (ask_price - bid_price) / mid * 10000;
+                        const Rational spread_value = (ask_price - bid_price) / mid * 10000;
                         spread.add(spread_value);
                         venue_spread[feed].add(spread_value);
                         for (const int threshold : {10, 25, 50}) {
@@ -1728,11 +1741,11 @@ Json statistics(Source &source, const std::filesystem::path &path,
                             for (const auto &level : bids) {
                                 if (!level.is_array() || level.size() < 2)
                                     continue;
-                                const mpq_class price = parse_decimal(scalar(level.at(0)));
-                                const mpq_class qty = parse_decimal(scalar(level.at(1)));
+                                const Rational price = parse_decimal(scalar(level.at(0)));
+                                const Rational qty = parse_decimal(scalar(level.at(1)));
                                 if (price <= 0 || qty <= 0)
                                     continue;
-                                const mpq_class distance = (mid - price) / mid * 10000;
+                                const Rational distance = (mid - price) / mid * 10000;
                                 if (distance > threshold)
                                     continue;
                                 bucket.bid_base += qty;
@@ -1741,11 +1754,11 @@ Json statistics(Source &source, const std::filesystem::path &path,
                             for (const auto &level : asks) {
                                 if (!level.is_array() || level.size() < 2)
                                     continue;
-                                const mpq_class price = parse_decimal(scalar(level.at(0)));
-                                const mpq_class qty = parse_decimal(scalar(level.at(1)));
+                                const Rational price = parse_decimal(scalar(level.at(0)));
+                                const Rational qty = parse_decimal(scalar(level.at(1)));
                                 if (price <= 0 || qty <= 0)
                                     continue;
-                                const mpq_class distance = (price - mid) / mid * 10000;
+                                const Rational distance = (price - mid) / mid * 10000;
                                 if (distance > threshold)
                                     continue;
                                 bucket.ask_base += qty;
@@ -1753,15 +1766,15 @@ Json statistics(Source &source, const std::filesystem::path &path,
                             }
                         }
                         if (bids.front().size() > 1 && asks.front().size() > 1) {
-                            const mpq_class bid_qty = parse_decimal(scalar(bids.front().at(1)));
-                            const mpq_class ask_qty = parse_decimal(scalar(asks.front().at(1)));
+                            const Rational bid_qty = parse_decimal(scalar(bids.front().at(1)));
+                            const Rational ask_qty = parse_decimal(scalar(asks.front().at(1)));
                             if (bid_qty > 0 && ask_qty > 0) {
-                                const mpq_class imbalance = (bid_qty - ask_qty) / (bid_qty + ask_qty);
+                                const Rational imbalance = (bid_qty - ask_qty) / (bid_qty + ask_qty);
                                 imbalance_sum += imbalance;
                                 ++imbalance_count;
                                 venue_imbalance[feed] += imbalance;
                                 ++venue_imbalance_count[feed];
-                                const mpq_class micro =
+                                const Rational micro =
                                     (bid_price * ask_qty + ask_price * bid_qty) / (bid_qty + ask_qty);
                                 microprice.add((micro - mid) / mid * 10000);
                             }
@@ -1773,7 +1786,7 @@ Json statistics(Source &source, const std::filesystem::path &path,
                     auto &track = mids[string(word(record, "venue")) + " " + market];
                     ++track.updates;
                     if (track.has_last && track.last > 0) {
-                        const mpq_class change = (mid - track.last) / track.last;
+                        const Rational change = (mid - track.last) / track.last;
                         track.sum_squared += change * change;
                         ++track.returns;
                         if (change != 0) {
@@ -1806,12 +1819,12 @@ Json statistics(Source &source, const std::filesystem::path &path,
         venue_counts[name] = count;
     Json volatility = Json::object();
     for (const auto &[name, track] : mids) {
-        const auto value = std::sqrt(track.sum_squared.get_d()) * 10000;
+        const auto value = std::sqrt(to_double(track.sum_squared)) * 10000;
         volatility[name] = {
             {"updates", track.updates},
-            {"mid_volatility_bps", std::to_string(value)},
+            {"mid_volatility_bps", std::format("{:.6f}", value)},
             {"return_persistence",
-             track.signs ? Json(std::to_string(static_cast<double>(track.same_sign) / track.signs))
+             track.signs ? Json(std::format("{:.6f}", static_cast<double>(track.same_sign) / track.signs))
                          : Json(nullptr)}};
     }
     Json venue_trades = Json::object();
@@ -1835,7 +1848,7 @@ Json statistics(Source &source, const std::filesystem::path &path,
             {"mean_top_imbalance",
              counted == venue_imbalance_count.end() || counted->second == 0
                  ? Json(nullptr)
-                 : Json(decimal_text(venue_imbalance.at(venue) / mpq_class(counted->second)))}};
+                 : Json(decimal_text(venue_imbalance.at(venue) / Rational(counted->second)))}};
     }
     Json venue_transit_out = Json::object();
     for (const auto &[venue, values] : venue_transit)
@@ -1993,7 +2006,7 @@ Json replay(const Options &o, Source &source, const std::filesystem::path &path)
                                 {"fee_bps", o.fee_bps.empty() ? Json(nullptr) : Json(o.fee_bps)},
                                 {"venue_fees", o.venue_fees}, {"max_age_ms", o.max_age_ms},
                                 {"max_skew_ms", o.max_skew_ms}}},
-                   {"books_read", books}, {"markets", latest.size()},
+                   {"books_read", books}, {"malformed_records", malformed}, {"markets", latest.size()},
                    {"pricing", price_spreads(inputs, pricing)}};
     if (o.route) {
         string asset = o.asset;
@@ -2129,7 +2142,7 @@ Json describe_detail(Json result, const Json &value, const Options &o) {
         return result;
     if (value.is_array())
         return array_detail(std::move(result), o, value.size(), [&](auto i) -> std::optional<Json> {
-            return value.at(i);
+            return std::optional<Json>(std::in_place, value.at(i));
         });
     if (o.start)
         throw std::invalid_argument("--start requires an array pointer");
@@ -2359,18 +2372,18 @@ Json inspect_book(Source &source, const Options &o, const std::filesystem::path 
                 return parse_decimal(scalar(levels.front().at(0)));
         } catch (const std::exception &) {
         }
-        return mpq_class(0);
+        return Rational(0);
     };
     const auto ladder = [&](const Json &levels) {
         Json rows = Json::array();
-        mpq_class cumulative = 0;
+        Rational cumulative = 0;
         std::size_t shown = 0;
         for (const auto &level : levels) {
             if (shown == o.levels)
                 break;
             if (!level.is_array() || level.size() < 2)
                 continue;
-            mpq_class price, amount;
+            Rational price, amount;
             try {
                 price = parse_decimal(scalar(level.at(0)));
                 amount = parse_decimal(scalar(level.at(1)));
@@ -2388,9 +2401,9 @@ Json inspect_book(Source &source, const Options &o, const std::filesystem::path 
         return rows;
     };
     const auto summary = [&](const string &venue, const string &market, const Saved &book) {
-        const mpq_class best_bid = best_price(book.bids), best_ask = best_price(book.asks);
-        const mpq_class mid = best_bid > 0 && best_ask > 0 ? (best_bid + best_ask) / 2 : mpq_class(0);
-        const mpq_class spread = mid > 0 ? (best_ask - best_bid) / mid * 10000 : mpq_class(0);
+        const Rational best_bid = best_price(book.bids), best_ask = best_price(book.asks);
+        const Rational mid = best_bid > 0 && best_ask > 0 ? (best_bid + best_ask) / 2 : Rational(0);
+        const Rational spread = mid > 0 ? (best_ask - best_bid) / mid * 10000 : Rational(0);
         return Json{{"venue", venue},
                     {"market", market},
                     {"received_ms", book.received},
@@ -2418,8 +2431,8 @@ Json inspect_book(Source &source, const Options &o, const std::filesystem::path 
 Json walk_book(Source &source, const Options &o, const std::filesystem::path &path) {
     if (o.market.empty())
         throw std::invalid_argument("evidence walk needs --market NAME");
-    const mpq_class size = parse_decimal(o.size);
-    const mpq_class fee_bps = o.fee_bps.empty() ? mpq_class(0) : parse_decimal(o.fee_bps);
+    const Rational size = parse_decimal(o.size);
+    const Rational fee_bps = o.fee_bps.empty() ? Rational(0) : parse_decimal(o.fee_bps);
     std::map<string, string> default_fees;
     if (o.fees) {
         PricingOptions pricing;
@@ -2485,7 +2498,7 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
                                  " in " + path.string());
     if (o.plan) {
         struct Level {
-            mpq_class price, amount;
+            Rational price, amount;
             string venue;
         };
         std::vector<Level> levels;
@@ -2493,7 +2506,7 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
             for (const auto &level : buying ? book.asks : book.bids) {
                 if (!level.is_array() || level.size() < 2)
                     continue;
-                mpq_class price, amount;
+                Rational price, amount;
                 try {
                     price = parse_decimal(scalar(level.at(0)));
                     amount = parse_decimal(scalar(level.at(1)));
@@ -2506,7 +2519,7 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
             }
         }
         std::sort(levels.begin(), levels.end(), [&](const Level &left, const Level &right) {
-            mpq_class left_price, right_price;
+            Rational left_price, right_price;
             if (buying) {
                 left_price = left.price * (1 + fee_for(left.venue) / 10000);
                 right_price = right.price * (1 + fee_for(right.venue) / 10000);
@@ -2516,12 +2529,12 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
             }
             return buying ? left_price < right_price : left_price > right_price;
         });
-        mpq_class remaining = size, total = 0, worst = 0;
-        std::map<string, std::pair<mpq_class, mpq_class>> allocation;
+        Rational remaining = size, total = 0, worst = 0;
+        std::map<string, std::pair<Rational, Rational>> allocation;
         for (const auto &level : levels) {
             if (remaining == 0)
                 break;
-            const mpq_class take = level.amount < remaining ? level.amount : remaining;
+            const Rational take = level.amount < remaining ? level.amount : remaining;
             allocation[level.venue].first += take;
             allocation[level.venue].second += take * level.price;
             total += take * level.price;
@@ -2529,11 +2542,11 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
             worst = level.price;
         }
         Json plan = Json::array();
-        mpq_class fee = 0;
+        Rational fee = 0;
         for (const auto &[venue, leg] : allocation) {
-            const mpq_class leg_fee = leg.second * fee_for(venue) / 10000;
+            const Rational leg_fee = leg.second * fee_for(venue) / 10000;
             fee += leg_fee;
-            mpq_class leg_net;
+            Rational leg_net;
             if (buying)
                 leg_net = leg.second + leg_fee;
             else
@@ -2546,8 +2559,8 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
                                 {"fee_quote", decimal_text(leg_fee)},
                                 {"net_quote", decimal_text(leg_net)}});
         }
-        const mpq_class filled = size - remaining;
-        mpq_class net_quote;
+        const Rational filled = size - remaining;
+        Rational net_quote;
         if (buying)
             net_quote = total + fee;
         else
@@ -2569,14 +2582,14 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
     }
     const auto walk_one = [&](const SavedBook &book, const string &venue) {
         const Json &levels = buying ? book.asks : book.bids;
-        mpq_class remaining = size, filled = 0, notional = 0, worst = 0;
+        Rational remaining = size, filled = 0, notional = 0, worst = 0;
         Json fills = Json::array();
         for (const auto &level : levels) {
             if (remaining == 0)
                 break;
             if (!level.is_array() || level.size() < 2)
                 continue;
-            mpq_class price, amount;
+            Rational price, amount;
             try {
                 price = parse_decimal(scalar(level.at(0)));
                 amount = parse_decimal(scalar(level.at(1)));
@@ -2585,14 +2598,14 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
             }
             if (price <= 0 || amount <= 0)
                 continue;
-            const mpq_class take = amount < remaining ? amount : remaining;
+            const Rational take = amount < remaining ? amount : remaining;
             fills.push_back(Json{{"price", decimal_text(price)}, {"amount", decimal_text(take)}});
             notional += take * price;
             filled += take;
             remaining -= take;
             worst = price;
         }
-        mpq_class best_bid = 0, best_ask = 0;
+        Rational best_bid = 0, best_ask = 0;
         try {
             if (!book.bids.empty() && book.bids.front().is_array() && book.bids.front().size() >= 1)
                 best_bid = parse_decimal(scalar(book.bids.front().at(0)));
@@ -2600,13 +2613,13 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
                 best_ask = parse_decimal(scalar(book.asks.front().at(0)));
         } catch (const std::exception &) {
         }
-        const mpq_class mid = best_bid > 0 && best_ask > 0 ? (best_bid + best_ask) / 2 : mpq_class(0);
-        const mpq_class average = filled > 0 ? notional / filled : mpq_class(0);
-        mpq_class slippage = 0;
+        const Rational mid = best_bid > 0 && best_ask > 0 ? (best_bid + best_ask) / 2 : Rational(0);
+        const Rational average = filled > 0 ? notional / filled : Rational(0);
+        Rational slippage = 0;
         if (mid > 0 && filled > 0)
             slippage = (buying ? average - mid : mid - average) / mid * 10000;
-        const mpq_class fee = notional * fee_for(venue) / 10000;
-        mpq_class net_quote;
+        const Rational fee = notional * fee_for(venue) / 10000;
+        Rational net_quote;
         if (buying)
             net_quote = notional + fee;
         else
@@ -2640,7 +2653,7 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
     // Cross-venue ranking: the best executable average first for the side.
     struct Ranked {
         bool priced;
-        mpq_class average;
+        Rational average;
         Json row;
     };
     std::vector<Ranked> ranked;
@@ -2649,9 +2662,9 @@ Json walk_book(Source &source, const Options &o, const std::filesystem::path &pa
         row["venue"] = venue;
         const bool priced = !row.at("average_price").is_null();
         row["complete"] = priced && parse_decimal(row.at("filled").get<string>()) == size;
-        mpq_class rank = 0;
+        Rational rank = 0;
         if (priced) {
-            const mpq_class filled = parse_decimal(row.at("filled").get<string>());
+            const Rational filled = parse_decimal(row.at("filled").get<string>());
             rank = filled > 0 ? parse_decimal(row.at("net_quote").get<string>()) / filled
                               : parse_decimal(row.at("average_price").get<string>());
         }
@@ -2760,12 +2773,14 @@ int run_evidence(const std::vector<std::string> &args, std::ostream &out, std::o
         if (!out)
             throw std::runtime_error("cannot write evidence result");
         return 0;
-    } catch (const std::invalid_argument &e) {
-        err << "arb-check: evidence: " << detail::diagnostic_text(e.what()) << '\n';
-        return 2;
     } catch (const std::exception &e) {
-        err << "arb-check: evidence: " << detail::diagnostic_text(e.what()) << '\n';
-        return 1;
+        // Status 2 for a command line that cannot be run, 1 for a file that cannot be read. The
+        // line is JSON like the result, except for `export`, which prints a table.
+        string command = "evidence";
+        if (!args.empty() && std::ranges::find(subcommands, std::string_view(args[0])) != std::end(subcommands))
+            command += " " + args[0];
+        cli::write(err, cli::describe(e, command), args.empty() || args[0] != "export");
+        return dynamic_cast<const std::invalid_argument *>(&e) ? 2 : 1;
     }
 }
 

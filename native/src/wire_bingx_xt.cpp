@@ -149,7 +149,7 @@ class XtDepth {
         void apply(const Json &rows, bool seed) {
             if (!rows.is_array() || rows.size() > (seed ? xt_seed_depth : xt_max_levels))
                 throw std::runtime_error("invalid XT depth side");
-            std::set<mpq_class> seen;
+            std::set<Rational> seen;
             for (const auto &row : rows) {
                 if (!row.is_array() || row.size() != 2)
                     throw std::runtime_error("invalid XT depth level");
@@ -184,8 +184,8 @@ class XtDepth {
 
       private:
         bool bids_;
-        std::optional<mpq_class> trusted_edge_;
-        std::map<mpq_class, Json> levels_;
+        std::optional<Rational> trusted_edge_;
+        std::map<Rational, Json> levels_;
     };
 
     void seed(const string &product, const Get &get) {

@@ -10,16 +10,21 @@ class TuiView {
     TuiView(const ScanOptions &, const std::vector<Adapter> &);
     void apply(const Json &);
     void focus(int offset);
+    void focus_edge(bool last); // the first venue, or the last
     void page_depth(int offset);
     void page_tape(int offset);
     void toggle_omissions();
     void toggle_detail() {
         detail_ = !detail_;
     }
+    // The pointer, in cells from the top left of the frame last rendered. A click on a venue
+    // focuses it and says whether that changed anything; the wheel turns whatever it is over.
+    bool click(int column, int row);
+    void scroll(int column, int row, int steps);
     string chat_focus() const;
     string chat_panel() const;
     std::vector<string> render(int columns, int height, Millis as_of, bool color);
-    std::vector<string> lines(int columns, int height, Millis as_of);
+    std::vector<string> lines(int columns, int height, Millis as_of, bool unicode = false);
 
   private:
     struct Channel {
@@ -31,7 +36,7 @@ class TuiView {
         string price, amount, side, id;
     };
     struct MarketRow {
-        string venue, product, quote;
+        string venue, product, quote, docs;
         Channel book, tape;
         Millis oldest = 0;
         std::vector<std::pair<string, string>> bids, asks;
@@ -58,6 +63,15 @@ class TuiView {
         size_t end() const;
         string range() const;
     };
+    struct Region {
+        enum class Kind { venue, venues, book, tape } kind;
+        int x, y, width, height;
+        size_t index; // which venue, for Kind::venue
+        bool holds(int column, int row) const {
+            return column >= x && column < x + width && row >= y && row < y + height;
+        }
+    };
+    std::vector<Region> regions_; // what the last frame put where
     string asset_, quote_, size_, summary_, skipped_, coverage_ = "Waiting for books";
     string empty_edges_ = "Waiting for qualified books";
     Millis max_age_ = 0;

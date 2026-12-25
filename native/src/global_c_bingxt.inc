@@ -65,13 +65,13 @@ static void xt_lot_rules(Market &market, const Json &row) {
                 if (step == 0)
                     continue;
                 const auto origin = parse_decimal(d.value("min_size", string("0")));
-                const mpq_class offset = origin / step;
+                const Rational offset = origin / step;
                 // The pricing engine models a zero-origin size lattice.
-                if (offset.get_den() != 1)
+                if (denominator(offset) != 1)
                     market.tradable = false;
                 if (!precision_step_text.empty()) {
-                    const mpq_class steps = step / parse_decimal(precision_step_text);
-                    if (steps.get_den() != 1)
+                    const Rational steps = step / parse_decimal(precision_step_text);
+                    if (denominator(steps) != 1)
                         market.tradable = false;
                 }
                 d["size_step"] = step_text;

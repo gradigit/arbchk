@@ -94,7 +94,7 @@ Market cloud_spot_market(const Json &r) {
     if (!filters.is_array())
         throw std::runtime_error("invalid cloud order filters");
     Json lots = Json::array();
-    mpq_class min_value = 0, max_value = 0;
+    Rational min_value = 0, max_value = 0;
     for (const auto &f : filters) {
         auto type = txt(f, "filterType");
         if (type == "LOT_SIZE" || type == "MARKET_LOT_SIZE")

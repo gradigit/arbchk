@@ -71,7 +71,7 @@ void exact_costs_and_fees() {
     opts.venue_fee_bps.clear();
     check(only_spread(price_spreads({buy, sell}, opts)).at("fee_adjusted_quote") == "-3.5",
           "positive gross and negative net remain distinct");
-    buy.book.asks.at(1).at(1) = "0.749999999999999999";
+    buy.book.asks.edit([](Json &levels) { levels.at(1).at(1) = "0.749999999999999999"; });
     const auto shallow = price_spreads({buy, sell}, opts);
     check(shallow.at("spot_spreads").empty() && shallow.at("spot_comparison_coverage").at("evaluated") == 1,
           "one-tick depth shortfall excludes only the affected direction");
@@ -153,14 +153,15 @@ void malformed_books_and_clocks() {
         mutate(buy.book);
         excluded(buy, sell, opts, reason);
     };
-    check_bad("locked", [](Book &b) { b.bids[0][0] = "100"; });
-    check_bad("crossed", [](Book &b) { b.bids[0][0] = "101"; });
+    check_bad("locked", [](Book &b) { b.bids.edit([](Json &levels) { levels[0][0] = "100"; }); });
+    check_bad("crossed", [](Book &b) { b.bids.edit([](Json &levels) { levels[0][0] = "101"; }); });
     check_bad("one-sided", [](Book &b) { b.bids.clear(); });
-    check_bad("negative quantity", [](Book &b) { b.bids[0][1] = "-1"; });
+    check_bad("negative quantity", [](Book &b) { b.bids.edit([](Json &levels) { levels[0][1] = "-1"; }); });
     check_bad("out-of-order depth beyond requested fill", [](Book &b) { b.asks.push_back({"99", "1"}); });
     check_bad("duplicate price disguised by trailing zero",
               [](Book &b) { b.asks.push_back({"100.0", "1"}); });
-    check_bad("string masquerading as a price level", [](Book &b) { b.bids[0] = "12"; });
+    check_bad("string masquerading as a price level",
+              [](Book &b) { b.bids.edit([](Json &levels) { levels[0] = "12"; }); });
     check_bad("old server timestamp", [](Book &b) { b.transport.http_ms = 80000; });
     check_bad("old event timestamp", [](Book &b) { b.exchange_ms = 80000; });
     check_bad("reversed transport interval", [](Book &b) { b.transport.requested_ms = 99999; });
@@ -197,10 +198,10 @@ void venue_order_rules() {
 }
 
 void decimal_input_contract() {
-    check(parse_decimal("1.20e-2") == mpq_class(3, 250), "decimal exponent");
+    check(parse_decimal("1.20e-2") == Rational(3, 250), "decimal exponent");
     check(parse_decimal("-3.2E+1") == -32, "signed exponent");
-    check(decimal_text(mpq_class(-1, 8)) == "-0.125", "exact terminating decimal");
-    check(decimal_text(mpq_class(2, 3)) == "0." + string(24, '6'),
+    check(decimal_text(Rational(-1, 8)) == "-0.125", "exact terminating decimal");
+    check(decimal_text(Rational(2, 3)) == "0." + string(24, '6'),
           "nonterminating ratios use the documented 24 significant digits");
     for (const string bad : {"", "NaN", "1e100000", "-inf", "1e", "1/7", "1..0"}) {
         bool rejected = false;
@@ -250,7 +251,7 @@ void integer_oracle() {
         opts.venue_fee_bps = {{"x", std::to_string(fee_buy)}, {"y", std::to_string(fee_sell)}};
         int size = 51 + static_cast<int>(rng() % 200);
         opts.size = fixed_text(size, 2);
-        auto levels = [&](Json &side, bool buying) {
+        auto levels = [&](BookSide &side, bool buying) {
             side = Json::array();
             int remaining = size;
             std::int64_t quote_ticks = 0;

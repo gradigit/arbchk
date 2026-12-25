@@ -10,15 +10,15 @@ namespace arb {
 namespace {
 struct Group {
     string asset, quote, venue;
-    mpq_class realized = 0, fees = 0, closed = 0, bought = 0, sold = 0, funding = 0;
-    mpq_class peak = 0, max_drawdown = 0;
+    Rational realized = 0, fees = 0, closed = 0, bought = 0, sold = 0, funding = 0;
+    Rational peak = 0, max_drawdown = 0;
     std::size_t funding_events = 0;
     std::size_t fills = 0;
     Json matches = Json::array();
     // FIFO lots: positive amount is long, negative is short; price is the lot entry.
-    std::deque<std::pair<mpq_class, mpq_class>> lots;
+    std::deque<std::pair<Rational, Rational>> lots;
     // Average-cost state.
-    mpq_class position = 0, average = 0;
+    Rational position = 0, average = 0;
 };
 
 void require_fill(const Json &fill) {
@@ -33,16 +33,16 @@ void require_fill(const Json &fill) {
         throw std::invalid_argument("fill fee must be nonnegative");
 }
 
-void consume(std::deque<std::pair<mpq_class, mpq_class>> &lots, const mpq_class &remaining_in,
-             const mpq_class &price, const bool buying, Group &group, mpq_class &remaining) {
+void consume(std::deque<std::pair<Rational, Rational>> &lots, const Rational &remaining_in,
+             const Rational &price, const bool buying, Group &group, Rational &remaining) {
     remaining = remaining_in;
     while (remaining > 0 && !lots.empty() && (buying ? lots.front().first < 0 : lots.front().first > 0)) {
-        const mpq_class lot_amount = lots.front().first;
-        const mpq_class lot_price = lots.front().second;
-        mpq_class take = buying ? -lot_amount : lot_amount;
+        const Rational lot_amount = lots.front().first;
+        const Rational lot_price = lots.front().second;
+        Rational take = buying ? -lot_amount : lot_amount;
         if (take > remaining)
             take = remaining;
-        mpq_class matched;
+        Rational matched;
         if (buying)
             matched = (lot_price - price) * take;
         else
@@ -62,8 +62,8 @@ void consume(std::deque<std::pair<mpq_class, mpq_class>> &lots, const mpq_class 
     }
 }
 
-void apply_fifo(Group &group, const bool buying, const mpq_class &amount, const mpq_class &price) {
-    mpq_class remaining;
+void apply_fifo(Group &group, const bool buying, const Rational &amount, const Rational &price) {
+    Rational remaining;
     consume(group.lots, amount, price, buying, group, remaining);
     group.closed += amount - remaining;
     if (remaining > 0) {
@@ -74,13 +74,13 @@ void apply_fifo(Group &group, const bool buying, const mpq_class &amount, const 
     }
 }
 
-void apply_average(Group &group, const bool buying, const mpq_class &amount, const mpq_class &price) {
-    mpq_class remaining = amount;
+void apply_average(Group &group, const bool buying, const Rational &amount, const Rational &price) {
+    Rational remaining = amount;
     if (buying && group.position < 0) {
-        mpq_class covered = -group.position;
+        Rational covered = -group.position;
         if (covered > remaining)
             covered = remaining;
-        mpq_class matched = (group.average - price) * covered;
+        Rational matched = (group.average - price) * covered;
         group.realized += matched;
         group.matches.push_back(Json{{"fill", group.fills},
                                      {"lot_price", decimal_text(group.average)},
@@ -92,10 +92,10 @@ void apply_average(Group &group, const bool buying, const mpq_class &amount, con
         if (group.position == 0)
             group.average = 0;
     } else if (!buying && group.position > 0) {
-        mpq_class covered = group.position;
+        Rational covered = group.position;
         if (covered > remaining)
             covered = remaining;
-        mpq_class matched = (price - group.average) * covered;
+        Rational matched = (price - group.average) * covered;
         group.realized += matched;
         group.matches.push_back(Json{{"fill", group.fills},
                                      {"lot_price", decimal_text(group.average)},
@@ -110,7 +110,7 @@ void apply_average(Group &group, const bool buying, const mpq_class &amount, con
     if (remaining == 0)
         return;
     if (group.position == 0 || (group.position > 0) == buying) {
-        const mpq_class next = group.position + (buying ? remaining : -remaining);
+        const Rational next = group.position + (buying ? remaining : -remaining);
         group.average = (group.average * group.position + price * (buying ? remaining : -remaining)) / next;
         group.position = next;
     } else {
@@ -153,10 +153,10 @@ Json pnl_ledger(const Json &document, const string &method, bool by_venue, bool 
         group.venue = venue;
         ++group.fills;
         const bool buying = fill.at("side") == "buy";
-        const mpq_class amount = parse_decimal(scalar(fill.at("amount")));
-        const mpq_class price = parse_decimal(scalar(fill.at("price")));
+        const Rational amount = parse_decimal(scalar(fill.at("amount")));
+        const Rational price = parse_decimal(scalar(fill.at("price")));
         if (fill.contains("fee") && !fill.at("fee").is_null()) {
-            const mpq_class fee = parse_decimal(scalar(fill.at("fee")));
+            const Rational fee = parse_decimal(scalar(fill.at("fee")));
             const string fee_asset = fill.value("fee_asset", quote);
             if (fee_asset == asset)
                 group.fees += fee * price; // paid in the traded asset: value it at the fill
@@ -180,7 +180,7 @@ Json pnl_ledger(const Json &document, const string &method, bool by_venue, bool 
     }
     Json rows = Json::array();
     for (const auto &[key, group] : groups) {
-        mpq_class open_amount = 0, open_cost = 0;
+        Rational open_amount = 0, open_cost = 0;
         if (method == "fifo") {
             for (const auto &[amount, price] : group.lots) {
                 open_amount += amount;

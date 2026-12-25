@@ -2,11 +2,8 @@
 #include "arb/api.hpp"
 #include <algorithm>
 #include <chrono>
+#include <map>
 #include <thread>
-
-namespace ix {
-struct WebSocketErrorInfo;
-}
 
 namespace arb::detail {
 // An HTTP Upgrade uses the same origin as the corresponding HTTP(S) request.
@@ -15,7 +12,9 @@ class WsCooldown {
   public:
     explicit WsCooldown(const string &endpoint);
     Millis remaining_ms() const;
-    Millis on_error(const ix::WebSocketErrorInfo &) const;
+    // Notes a refused upgrade, described by its status and headers (names in
+    // lower case), and returns how long the origin is to be left alone.
+    Millis on_refusal(int http_status, const std::map<string, string> &headers) const;
 
     template <class Stopped>
     bool wait_until(std::chrono::steady_clock::time_point deadline, Stopped stopped) const {

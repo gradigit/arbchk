@@ -5,7 +5,7 @@
 
 namespace arb {
 namespace {
-using Amount = mpq_class;
+using Amount = Rational;
 
 // Each breakpoint is the cumulative quote notional available through a price
 // level. A partial level can then be priced exactly from its upper endpoint.
@@ -129,8 +129,8 @@ Scenario evaluate_fx(const Prepared &fx, bool buy_foreign, const Amount &local_n
             throw std::invalid_argument("negative FX lot step");
         if (step > 0) {
             const Amount lots = required / step;
-            mpz_class count = lots.get_num() / lots.get_den();
-            if (buy_foreign && lots.get_den() != 1)
+            Integer count = numerator(lots) / denominator(lots);
+            if (buy_foreign && denominator(lots) != 1)
                 ++count;
             quantity = step * count;
         }
@@ -218,8 +218,8 @@ void evaluate_direction(Output &out, bool buy_foreign, const Prepared &local, co
     const std::optional<Amount> conversion =
         fill_curve(buy_foreign ? fx.fx_asks : fx.fx_bids, *reference_notional);
     if (conversion && *conversion > 0 && *local_notional > 0) {
-        const mpq_class converted = *conversion;
-        const mpq_class residual = (converted - *local_notional) * 10000 / *local_notional;
+        const Rational converted = *conversion;
+        const Rational residual = (converted - *local_notional) * 10000 / *local_notional;
         row["implied_cross_residual_bps"] = decimal_text(residual);
     } else {
         row["implied_cross_residual_bps"] = nullptr;

@@ -7,11 +7,11 @@ from tui_pty import TerminalOutput
 
 
 class TerminalOutputTest(unittest.TestCase):
-    def test_split_row_commits_on_erase_and_frame_completes_on_home(self):
+    def test_split_row_commits_on_erase_and_frame_completes_on_its_end_mark(self):
         output = TerminalOutput()
         observed = []
         output.observer = lambda line, received: observed.append((line, received))
-        patch = b"\x1b[2J\x1b[2;1H\x1b[38;5;115m" + "코인".encode() + b"\x1b[0m \x1b[K"
+        patch = b"\x1b[?2026h\x1b[2J\x1b[2;1H\x1b[38;5;115m" + "코인".encode() + b"\x1b[0m \x1b[K"
 
         for received, byte in enumerate(patch[:-1]):
             output.feed(bytes([byte]), received)
@@ -25,9 +25,13 @@ class TerminalOutputTest(unittest.TestCase):
         output.feed(b"\x1b[", 101)
         self.assertFalse(output.frame_complete)
         output.feed(b"H", 102)
+        self.assertFalse(output.frame_complete)  # home alone is not the end of a synchronized frame
+        output.feed(b"\x1b[?2026l", 102)
         self.assertTrue(output.frame_complete)
-        output.feed(b"\x1b[2J\x1b[1;1Hreplacement\x1b[K\x1b[H", 103)
+        output.feed(b"\x1b[?2026h\x1b[2J\x1b[1;1Hreplacement\x1b[K\x1b[H\x1b[?2026l", 103)
         self.assertTrue(output.frame_complete)
+        self.assertEqual(output.count(b"\x1b[?2026h"), 2)
+        self.assertEqual(output.count(b"\x1b[?2026l"), 2)
         self.assertEqual(output.rows, {1: "replacement"})
         self.assertEqual(output.clears, 2)
 
@@ -66,7 +70,7 @@ class TerminalOutputTest(unittest.TestCase):
         self.assertEqual(output.rows, {})
 
         unexpected_row = f"\x1b[{output.max_rows + 1};1H".encode()
-        output.feed(unexpected_row + b"outside viewport\x1b[K\x1b[3;1Hvalid\x1b[K\x1b[H", 0)
+        output.feed(unexpected_row + b"outside viewport\x1b[K\x1b[3;1Hvalid\x1b[K\x1b[H\x1b[?2026l", 0)
         self.assertEqual(output.rows, {3: "valid"})
         self.assertTrue(output.frame_complete)
 

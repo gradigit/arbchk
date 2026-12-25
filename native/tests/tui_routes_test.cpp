@@ -98,6 +98,38 @@ void verify_view(const ScanOptions &scan) {
             "small terminal dimensions ignored");
 }
 
+// The saved snapshot's path opens the file where the terminal follows links: in colour, when
+// the whole path is on its row and needs no escaping.
+void verify_file_links(const ScanOptions &scan) {
+    const auto shown = [&](const string &path, int width, bool color) {
+        RouteView view(scan);
+        view.apply({{"event", "route_report"},
+                    {"snapshot", snapshot(scan)},
+                    {"archive", {{"path", path}, {"missing_path", "/tmp/missing.ndjson"}}}});
+        view.toggle_detail();
+        string all;
+        for (const auto &row : view.render(width, 160, 100001, color))
+            all += row + "\n";
+        return all;
+    };
+    const string link = "\x1b]8;;file://", close = "\x1b]8;;\x1b\\";
+    const auto linked = shown("/tmp/run-1/snapshot.json", 120, true);
+    const auto open = linked.find(link);
+    const auto target = linked.find("/tmp/run-1/snapshot.json\x1b\\/tmp/run-1/snapshot.json" + close);
+    require(open != string::npos && target != string::npos && target > open &&
+                linked.find('\n', open) > target && linked.find("/tmp/missing.ndjson" + close) != string::npos,
+            "the snapshot path is not a link to the file");
+    require(shown("/tmp/run-1/snapshot.json", 120, false).find('\x1b') == string::npos,
+            "a link was drawn without colour");
+    require(shown("/tmp/my run/snap\"shot.json", 120, true).find("my run") != string::npos &&
+                shown("/tmp/my run/snap\"shot.json", 120, true).find("]8;;file:///tmp/my") == string::npos &&
+                shown("/tmp/my run/snap\"shot.json", 120, true).find("run/snap") != string::npos,
+            "a path that needs escaping was made a link");
+    const auto narrow = shown("/tmp/" + string(90, 'a') + "/snapshot.json", 64, true);
+    require(narrow.find(string(90, 'a') + "/snapshot.json" + close) == string::npos,
+            "a path wrapped over two rows was made a link");
+}
+
 void verify_expiry(const ScanOptions &scan) {
     RouteView view(scan);
     Json event = {{"event", "route_report"}, {"snapshot", snapshot(scan)}};
@@ -370,7 +402,7 @@ void verify_capacity(ScanOptions scan) {
     mixed_coverage.erase("fx_books");
     view.apply(event);
     screen = view.render(80, 18, 100074, false);
-    require(std::ranges::find(screen, "Usable books  Korea 2/3") != screen.end(),
+    require(std::ranges::find(screen, std::string("Usable books  Korea 2/3")) != screen.end(),
             "decision fold printed partial or invented book counts");
 
     auto &rebalance = report["mixed_capacity"]["rebalance_candidate"];
@@ -423,7 +455,8 @@ void verify_summary_precision(const ScanOptions &scan) {
     view.toggle_detail();
     screen = view.render(132, 34, 100001, false);
     require(contains(screen, "Native after fees"), "native estimate label still duplicates reporting");
-    require(contains(screen, "+" + cash + " USD / +" + bps + " bps"), "detail lost full precision");
+    require(contains(screen, "+" + cash + " USD / +86.25 bps"),
+            "detail lost the exact cash figure, or left the rate unrounded");
     view.toggle_detail();
 
     valuation.update({{"profit", "-0.0000000000001234567"}, {"bps", "-9.9999"}});
@@ -529,6 +562,7 @@ void test_tui_routes() {
     scan.pricing.as_of = 100000;
     scan.pricing.max_age_ms = 1000;
     verify_view(scan);
+    verify_file_links(scan);
     verify_expiry(scan);
     verify_capacity(scan);
     verify_summary_precision(scan);

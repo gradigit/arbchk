@@ -96,7 +96,7 @@ void full_at_a_loss_and_profitable_prefix() {
               result.at("allocation_at_target").at("net_profit_quote") == "-4",
           "split targets and positive-only allocations use the same snapshot independently");
 
-    a.book.asks.at(1).at(0) = "101";
+    a.book.asks.edit([](Json &levels) { levels.at(1).at(0) = "101"; });
     const auto flat = report({a, b}, "201");
     check(flat.at("allocation").at("filled_base") == "1" &&
               flat.at("allocation_at_target").at("filled_base") == "2",

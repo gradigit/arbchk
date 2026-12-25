@@ -4,10 +4,10 @@
 
 namespace arb {
 namespace {
-mpq_class positive(const Json &entry, const char *key) {
+Rational positive(const Json &entry, const char *key) {
     if (!entry.contains(key))
         throw std::invalid_argument(string("position needs ") + key);
-    const mpq_class value = parse_decimal(scalar(entry.at(key)));
+    const Rational value = parse_decimal(scalar(entry.at(key)));
     if (value <= 0)
         throw std::invalid_argument(string("position ") + key + " must be positive");
     return value;
@@ -18,11 +18,11 @@ struct Position {
     Json venue, symbol;
     string venue_id;
     string side;
-    mpq_class size, entry, mark, leverage, maintenance_fraction;
+    Rational size, entry, mark, leverage, maintenance_fraction;
     // Optional funding: a rate per interval charged to longs (paid to shorts
     // when positive).
-    std::optional<mpq_class> funding_fraction;
-    mpq_class interval_minutes = 480;
+    std::optional<Rational> funding_fraction;
+    Rational interval_minutes = 480;
 };
 
 std::vector<Position> parse_positions(const Json &input) {
@@ -30,7 +30,7 @@ std::vector<Position> parse_positions(const Json &input) {
         input.is_object() && input.contains("positions") ? input.at("positions") : input;
     if (!document.is_array() || document.empty())
         throw std::invalid_argument("positions must be a nonempty JSON array");
-    const mpq_class one = 1, bps = 10000;
+    const Rational one = 1, bps = 10000;
     std::vector<Position> positions;
     for (const auto &entry : document) {
         if (!entry.is_object() || !entry.contains("side") ||
@@ -56,7 +56,7 @@ std::vector<Position> parse_positions(const Json &input) {
         if (entry.contains("funding_bps") && !entry.at("funding_bps").is_null())
             position.funding_fraction = parse_decimal(scalar(entry.at("funding_bps"))) / bps;
         if (entry.contains("interval_minutes")) {
-            const mpq_class minutes = parse_decimal(scalar(entry.at("interval_minutes")));
+            const Rational minutes = parse_decimal(scalar(entry.at("interval_minutes")));
             if (minutes <= 0)
                 throw std::invalid_argument("funding interval must be positive");
             position.interval_minutes = minutes;
@@ -67,27 +67,27 @@ std::vector<Position> parse_positions(const Json &input) {
 }
 
 struct Aggregate {
-    mpq_class gross_notional = 0, net_exposure = 0, unrealized = 0, initial_margin = 0,
-               maintenance_margin = 0, funding_interval = 0, funding_day = 0;
+    Rational gross_notional = 0, net_exposure = 0, unrealized = 0, initial_margin = 0, maintenance_margin = 0,
+             funding_interval = 0, funding_day = 0;
     bool has_funding = false;
-    std::map<string, mpq_class> net_base;
+    std::map<string, Rational> net_base;
     Json rows = Json::array();
 };
 
 Aggregate aggregate(const std::vector<Position> &positions, int shock_bps) {
-    const mpq_class one = 1, bps = 10000;
-    const mpq_class factor = one + mpq_class(shock_bps) / bps;
+    const Rational one = 1, bps = 10000;
+    const Rational factor = one + Rational(shock_bps) / bps;
     Aggregate total;
     for (const auto &position : positions) {
-        const mpq_class mark = position.mark * factor;
-        const mpq_class notional = position.size * mark;
-        mpq_class pnl;
+        const Rational mark = position.mark * factor;
+        const Rational notional = position.size * mark;
+        Rational pnl;
         if (position.long_side)
             pnl = position.size * (mark - position.entry);
         else
             pnl = position.size * (position.entry - mark);
-        const mpq_class initial = position.size * position.entry / position.leverage;
-        const mpq_class maintenance = notional * position.maintenance_fraction;
+        const Rational initial = position.size * position.entry / position.leverage;
+        const Rational maintenance = notional * position.maintenance_fraction;
         total.gross_notional += notional;
         const string unit = position.symbol.is_string() ? position.symbol.get<string>() : string{};
         if (position.long_side) {
@@ -100,7 +100,7 @@ Aggregate aggregate(const std::vector<Position> &positions, int shock_bps) {
         total.unrealized += pnl;
         total.initial_margin += initial;
         total.maintenance_margin += maintenance;
-        mpq_class funding_quote = 0;
+        Rational funding_quote = 0;
         if (position.funding_fraction) {
             funding_quote = notional * *position.funding_fraction;
             if (!position.long_side)
@@ -111,41 +111,41 @@ Aggregate aggregate(const std::vector<Position> &positions, int shock_bps) {
         }
         if (shock_bps != 0)
             continue;
-        mpq_class liquidation;
+        Rational liquidation;
         if (position.long_side)
             liquidation = position.entry * (one - one / position.leverage + position.maintenance_fraction);
         else
             liquidation = position.entry * (one + one / position.leverage - position.maintenance_fraction);
-        mpq_class gap;
+        Rational gap;
         if (position.long_side)
             gap = mark - liquidation;
         else
             gap = liquidation - mark;
-        const mpq_class distance = gap / mark * bps;
-        total.rows.push_back(Json{{"venue", position.venue},
-                                  {"symbol", position.symbol},
-                                  {"side", position.side},
-                                  {"size", decimal_text(position.size)},
-                                  {"entry", decimal_text(position.entry)},
-                                  {"mark", decimal_text(mark)},
-                                  {"leverage", decimal_text(position.leverage)},
-                                  {"notional", decimal_text(notional)},
-                                  {"unrealized_pnl", decimal_text(pnl)},
-                                  {"initial_margin", decimal_text(initial)},
-                                  {"maintenance_margin", decimal_text(maintenance)},
-                                  {"liquidation_price", decimal_text(liquidation)},
-                                  {"liquidation_distance_bps", decimal_text(distance)},
-                                  {"funding_quote_per_interval",
-                                   position.funding_fraction ? Json(decimal_text(funding_quote)) : Json(nullptr)},
-                                  {"funding_quote_per_day",
-                                   position.funding_fraction
-                                       ? Json(decimal_text(funding_quote * 1440 / position.interval_minutes))
+        const Rational distance = gap / mark * bps;
+        total.rows.push_back(Json{
+            {"venue", position.venue},
+            {"symbol", position.symbol},
+            {"side", position.side},
+            {"size", decimal_text(position.size)},
+            {"entry", decimal_text(position.entry)},
+            {"mark", decimal_text(mark)},
+            {"leverage", decimal_text(position.leverage)},
+            {"notional", decimal_text(notional)},
+            {"unrealized_pnl", decimal_text(pnl)},
+            {"initial_margin", decimal_text(initial)},
+            {"maintenance_margin", decimal_text(maintenance)},
+            {"liquidation_price", decimal_text(liquidation)},
+            {"liquidation_distance_bps", decimal_text(distance)},
+            {"funding_quote_per_interval",
+             position.funding_fraction ? Json(decimal_text(funding_quote)) : Json(nullptr)},
+            {"funding_quote_per_day",
+             position.funding_fraction ? Json(decimal_text(funding_quote * 1440 / position.interval_minutes))
                                        : Json(nullptr)}});
     }
     return total;
 }
 
-void add_margin(Json &report, const Aggregate &aggregate, const std::optional<mpq_class> &equity) {
+void add_margin(Json &report, const Aggregate &aggregate, const std::optional<Rational> &equity) {
     report["gross_notional"] = decimal_text(aggregate.gross_notional);
     report["net_exposure"] = decimal_text(aggregate.net_exposure);
     Json base = Json::object();
@@ -161,7 +161,7 @@ void add_margin(Json &report, const Aggregate &aggregate, const std::optional<mp
     }
     if (!equity)
         return;
-    const mpq_class margin_balance = *equity + aggregate.unrealized;
+    const Rational margin_balance = *equity + aggregate.unrealized;
     report["equity"] = decimal_text(*equity);
     report["margin_balance"] = decimal_text(margin_balance);
     report["available_margin"] = decimal_text(margin_balance - aggregate.initial_margin);
@@ -174,7 +174,7 @@ void add_margin(Json &report, const Aggregate &aggregate, const std::optional<mp
         report["margin_ratio"] = nullptr;
     // Solve for the uniform mark shock f where margin balance meets maintenance:
     // equity + U0 + f*D = M0*(1+f), so f = (M0 - equity - U0) / (D - M0).
-    const mpq_class denominator = aggregate.net_exposure - aggregate.maintenance_margin;
+    const Rational denominator = aggregate.net_exposure - aggregate.maintenance_margin;
     if (denominator != 0)
         report["liquidation_shock_bps"] = decimal_text(
             (aggregate.maintenance_margin - *equity - aggregate.unrealized) / denominator * 10000);
@@ -183,9 +183,8 @@ void add_margin(Json &report, const Aggregate &aggregate, const std::optional<mp
 }
 } // namespace
 
-Json assess_portfolio(const Json &positions, const std::optional<mpq_class> &equity,
-                      const std::vector<int> &stress,
-                      const std::map<string, mpq_class> &venue_equity) {
+Json assess_portfolio(const Json &positions, const std::optional<Rational> &equity,
+                      const std::vector<int> &stress, const std::map<string, Rational> &venue_equity) {
     if (equity && *equity < 0)
         throw std::invalid_argument("equity must be nonnegative");
     const auto parsed = parse_positions(positions);
@@ -219,7 +218,7 @@ Json assess_portfolio(const Json &positions, const std::optional<mpq_class> &equ
                                             (venue.empty() ? string("(no venue)") : venue));
             Json row = {{"venue", venue.empty() ? Json(nullptr) : Json(venue)},
                         {"positions", held == by_venue.end() ? 0 : held->second.size()}};
-            const std::optional<mpq_class> account_equity(funded->second);
+            const std::optional<Rational> account_equity(funded->second);
             add_margin(row, held == by_venue.end() ? Aggregate{} : aggregate(held->second, 0),
                        account_equity);
             if (!stress.empty()) {

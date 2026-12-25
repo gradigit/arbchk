@@ -15,162 +15,41 @@
 #include "arb/research_store.hpp"
 #include "arb/schema.hpp"
 #include "arb/live_output.hpp"
+#include "arb/brief.hpp"
+#include "arb/daemon.hpp"
+#include "arb/mcp.hpp"
 #include "arb/tui.hpp"
 #include "arb/watch.hpp"
 #include "arb/scanner.hpp"
 #include "arb/quotes.hpp"
 #include "arb/carry.hpp"
+#include "arb/cli.hpp"
 #include "arb/stream.hpp"
 #include "arb/universe.hpp"
 #include "arb/wire.hpp"
+#include "notices.hpp"
 #include "spot_screen.hpp"
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <system_error>
+#include <unistd.h>
 #include <map>
 #include <set>
+#include <span>
 #include <sstream>
 #include <string_view>
 
 namespace {
 using namespace arb;
-constexpr auto usage = R"(arb-check — public cross-exchange market data
-
-  arb-check venues [--preset default|live|korea|all] [--venue ID] [--limit N] [--json]
-  arb-check coverage [--summary-only] [--json]
-  arb-check scan ASSET [--quote QUOTE] [scan options]
-  arb-check screen BTC,ETH,SOL --budget DECIMAL [--sort trade|depth|cycle] [--positive-only]
-                   [--full-only] [--limit 1..8] [--report-quote USDT] [scan options]
-  arb-check quotes ASSET [--quote USD] [--seconds 30] [--events 5] [--size DECIMAL]
-  arb-check carry ASSET [--quote QUOTE] [--venues id,id] [--json]
-  arb-check carry --input FILE [--position long|short --entry PRICE --leverage N --maintenance-margin-bps N] [--hedge-spot long|short [--hold-hours N]] [--json]
-  arb-check watch ASSET [--interval 10] [--cycles 6] [scan options]
-  arb-check premium ASSET [--local-quote KRW] [--reference-quote USDT] [scan options]
-  arb-check routes ASSET [--report-quote USDT] [--budget DECIMAL [--decision]] [scan options]
-  arb-check evidence decision FILE
-  arb-check evidence summary FILE [--event EVENT] [--venue ID] [--max-bytes N] [--max-rows N]
-  arb-check evidence detail FILE --line N [--offset BYTE] [--hash HASH] [--pointer JSON_POINTER]
-                           [--start N] [--max-rows N] [--max-bytes N]
-  arb-check evidence stats FILE [--max-bytes N] [--json]
-  arb-check evidence walk FILE --venue ID --market NAME [--side buy|sell] [--size DECIMAL] [--fee-bps DECIMAL]
-  arb-check evidence book FILE (--venue ID --market NAME | --all) [--levels N]
-  arb-check evidence tape FILE --venue ID --market NAME [--trades N]
-  arb-check gaps [--asset ASSET] [--limit N] [--state-dir DIR] [--json]
-  arb-check schema [NAME] [--list]
-  arb-check fees [--volume N] [--fee-profile FILE] [--fee-group ID=GROUP] [--venue ID] [--json]
-  arb-check accounts --limits FILE [--legs FILE] [--opening FILE] [--at MILLIS] [--json]
-  arb-check positions --input FILE [--equity DECIMAL] [--venue-equity ID=AMOUNT]... [--stress BPS]... [--json]
-  arb-check options --input FILE [--as-of MILLIS|ISO8601] [--rate N] [--scenario SPOT_BPS[,VOL_BPS[,DAYS]]]... [--hedge DELTA] [--expiry TIME]... [--json]
-  arb-check funding --input FILE [--capital QUOTE] [--json]
-  arb-check keys [--json]
-  arb-check stream VENUE PRODUCT [--seconds 60] [--events 5]
-  arb-check live ASSET [live options]
-  arb-check observe ASSET [live options]
-  arb-check tui [ASSET] [live options] [--report-quote USDT] [--fps 60]
-
-Scan options
-  --venues id,id            Select exact adapter IDs (see venues)
-  --preset NAME             default, live, korea, all
-  --allowlist FILE          JSON array of permitted adapter IDs
-  --size DECIMAL            Base quantity, default 1
-  --fee-bps DECIMAL         Assumed quote-denominated taker fee per leg
-  --maker                   Assume resting (maker) fills and use maker rates
-  --maker-fee-bps DECIMAL   Maker fee per leg; negative is a rebate
-  --venue-maker-fee ID=BPS Per-adapter maker override; repeatable
-  --fee-currency ID=base|quote  Charge the fee in this asset; repeatable
-  --volume DECIMAL         30-day quote volume used to pick a fee tier
-  --venue-fee ID=BPS        Per-adapter override; repeatable
-  --fee-profile FILE        Spot taker rates, default from the arbchk/fees.json config file
-  --fee-group ID=GROUP      Select a profile fee group for an adapter; repeatable
-  --identity-file FILE      Venue -> native market ID -> base_identity, quote_identity
-  --require-identity        Compare only matching identity pins for both currencies
-  --max-age SECONDS         Upper bound on book age (default 15)
-  --max-skew SECONDS        Upper bound on observation skew (default 2)
-  --max-age-ms N            Millisecond age budget in place of --max-age
-  --max-skew-ms N           Millisecond skew budget in place of --max-skew
-  --max-markets N           Book/tape cap per surface (default 3)
-  --tape N                  Up to N recent trades per book (default 5, 0 disables)
-  --no-transfers            Skip public network-status lookups
-  --timeout SECONDS         Deadline per REST request (default 8)
-  --jobs N                  Maximum operators queried concurrently (default 8)
-  --json                    Emit schema-versioned scan output
-
-Route, screen and tui options
-  --budget DECIMAL          Fee-inclusive buy budget in the reporting currency
-  --report-quote QUOTE      Comparison currency (default USDT)
-  --decision                Print a compact budget, P&L and inventory-return decision (routes)
-  --korea-overseas          Limit each joint buy/sell pair to one Korean and one overseas venue
-  --account-limits FILE     Check dated local evidence for opening inventory and transfer limits
-
-Premium defaults to Coinone and Binance with three spot books: ASSET/KRW,
-USDT/KRW and ASSET/USDT. Specify additional surfaces with --venues or --preset.
-Stream accepts venue-native products such as kraken BTC/USD, coinbase BTC-USD,
-upbit KRW-BTC and binance BTCUSDT. See live_tape in venues --json. Output is
-newline-delimited JSON. Omitted limits run until interrupted.
-
-Routes saves the full snapshot and missing evidence locally, then prints a bounded
-JSON result. --quote filters native asset markets and --venue-quote ID=QUOTE
-overrides the asset market on one venue. --report-quote names the
-comparison currency. Routes defaults to six market books per venue and no tape.
-Fees default to verified base-tier rates where a venue publishes them; supply your tier to override.
-Routes and screen start with Binance, OKX, Bybit, Kraken, Coinbase and Bitstamp.
-Screen compares up to eight independent spot snapshots with the same budget.
-Trade prioritizes spend within the budget, then ranks assets by that plan's P&L.
-Depth ranks positive-marginal fills up to the budget. Cycle ranks supported
-inventory returns at their own size. --full-only applies to trade. Inspect each
-snapshot with evidence decision.
-
-Network commands require ARBCHK_MARKET_DATA=1 after checking venue permissions.
-
-Live options
-  --venues ID,ID            Select exact native spot adapter IDs (see venues --json)
-  --preset NAME             default, korea, live, all. Mutually exclusive with --venues
-  --allowlist FILE          JSON array of permitted adapter IDs
-  --quote QUOTE             Set the common quote for selected venues
-  --venue-quote ID=QUOTE    Override a selected venue's quote. Repeatable
-  --upbit-quote QUOTE       Legacy spelling for --venue-quote upbit=QUOTE
-  --channels LIST           book, trade or book,trade (default)
-  --seconds N, --events N   Bound session time or total book and trade records
-
-The default live selection is Kraken and Coinbase in USD. Korea selects Korean
-spot venues and defaults to KRW. Live requires support for both book and tape.
-All selects registered native spot feeds. Explicit venues, live and all use native quote
-currencies. Check start.feeds and start.omitted_venues for the resulting coverage.
-Prices keep their quote currency. With only --events, the session has a 30-second
-deadline. Each stdout line is one JSON record.
-
-  arb-check live BTC --preset korea --seconds 20
-  arb-check live BTC --venues kraken,coinbase,upbit --venue-quote upbit=KRW --seconds 20
-  arb-check live 'GOLD(XAUT)' --venues mexc --quote USDT --seconds 20
-
-Tui opens the saved market dashboard. Press / for symbols, w for workspace,
-s for the watchlist screener, r for routes, b for capacity, j/k to focus and q to quit.
---fps sets the maximum refresh rate (1 to 120).
-)";
-using Values = std::map<string, std::vector<string>>;
-Values parse(int argc, char **argv, int begin, const std::set<string> &options) {
-    const std::set<string> flags = {"--json", "--no-transfers", "--require-identity", "--korea-overseas",
-                                    "--decision", "--positive-only", "--full-only", "--summary-only",
-                                    "--maker", "--list", "--by-venue", "--detail"};
-    Values out;
-    for (int i = begin; i < argc; i++) {
-        const string key = argv[i];
-        if (!options.contains(key))
-            throw std::invalid_argument("unexpected option: " + key);
-        if (out.contains(key) && key != "--venue-fee" && key != "--venue-quote" &&
-            key != "--venue-maker-fee" && key != "--fee-currency" && key != "--fee-group" &&
-            key != "--stress" && key != "--scenario" && key != "--venue-equity" && key != "--expiry")
-            throw std::invalid_argument("duplicate option: " + key);
-        if (flags.contains(key))
-            out[key].push_back("true");
-        else {
-            if (i + 1 >= argc || string(argv[i + 1]).starts_with("--"))
-                throw std::invalid_argument("missing value for " + key);
-            out[key].push_back(argv[++i]);
-        }
-    }
-    return out;
+using cli::Values;
+// The options after the first `begin` words, checked against what the command takes.
+Values parse(const cli::Command &command, int argc, char **argv, int begin) {
+    const auto count = argc > begin ? static_cast<std::size_t>(argc - begin) : 0;
+    return cli::parse(command, std::span<const char *const>(argv + std::min(begin, argc), count));
 }
 string value(const Values &v, const string &key, string fallback) {
     return v.contains(key) ? v.at(key).front() : fallback;
@@ -182,14 +61,14 @@ int number(const Values &v, const string &key, int fallback, int lo, int hi) {
     int n = 0;
     auto [end, err] = std::from_chars(s.data(), s.data() + s.size(), n);
     if (err != std::errc{} || end != s.data() + s.size() || n < lo || n > hi)
-        throw std::invalid_argument(key + " must be an integer between " + std::to_string(lo) + " and " +
-                                    std::to_string(hi));
+        throw Failure("invalid_value", key + " must be an integer between " + std::to_string(lo) + " and " +
+                                           std::to_string(hi));
     return n;
 }
 Millis clock_budget(const Values &v, const string &key, int default_seconds, int minimum) {
     string ms = key + "-ms";
     if (v.contains(ms) && v.contains(key))
-        throw std::invalid_argument("choose one time unit for " + key);
+        throw Failure("invalid_value", "choose one time unit for " + key, "Give " + key + " or " + ms + ", not both.");
     if (v.contains(ms))
         return number(v, ms, 0, minimum, 3600000);
     return 1000LL * number(v, key, default_seconds, minimum, 3600);
@@ -267,17 +146,26 @@ Json pins(const string &file) {
     }
     return tree;
 }
-void fee_check(const string &fee) {
-    const auto f = parse_decimal(fee);
+// The decimal an option was given. A malformed one is reported with the option's name.
+Rational decimal(const string &option, const string &text) {
+    try {
+        return parse_decimal(text);
+    } catch (const std::invalid_argument &) {
+        throw Failure("invalid_value", option + " expects a decimal number, got " + text,
+                      "Write it in digits, for example 0.5 or 1250.");
+    }
+}
+void fee_check(const string &option, const string &fee) {
+    const auto f = decimal(option, fee);
     if (f <= -10000 || f >= 10000)
-        throw std::invalid_argument("fee must be between -10000 and 10000 bps");
+        throw Failure("invalid_value", option + ": a fee must be between -10000 and 10000 bps");
 }
 
 std::vector<Adapter> select_live_adapters(const std::vector<Adapter> &adapters, const string &preset,
                                           const std::vector<string> &requested,
                                           const std::vector<string> &allowlist, LiveOptions &session) {
     if (preset != "default" && preset != "korea" && preset != "live" && preset != "all")
-        throw std::invalid_argument("unknown live preset: " + preset + " (choose default, korea, live or all)");
+        throw Failure("unknown_preset", "unknown live preset: " + preset, "Choose default, korea, live or all.");
     if (std::set<string>(requested.begin(), requested.end()).size() != requested.size())
         throw std::invalid_argument("duplicate live venue");
 
@@ -345,7 +233,7 @@ void read_venue_quotes(const Values &v, const std::vector<Adapter> &selected, st
         for (const auto &entry : v.at("--venue-quote")) {
             const auto separator = entry.find('=');
             if (separator == 0 || separator == string::npos || separator + 1 == entry.size())
-                throw std::invalid_argument("expected --venue-quote ID=QUOTE");
+                throw Failure("invalid_value", "expected --venue-quote ID=QUOTE");
             const auto id = lower(entry.substr(0, separator));
             if (std::none_of(selected.begin(), selected.end(), [&](const Adapter &a) { return a.id == id; }))
                 throw std::invalid_argument(string("quote override references unselected ") +
@@ -410,43 +298,71 @@ void set_live_quotes(const Values &v, const ScanOptions &scan, std::vector<Adapt
     }
 }
 
-void require_market_data_opt_in() {
+bool market_data_opted_in() {
     const char *enabled = std::getenv("ARBCHK_MARKET_DATA");
-    if (!enabled || std::string_view(enabled) != "1")
-        throw std::invalid_argument("market data access disabled. Check venue terms for your use, then set ARBCHK_MARKET_DATA=1 for this command");
+    return enabled && std::string_view(enabled) == "1";
 }
 
-int run(int argc, char **argv) {
+void require_market_data_opt_in() {
+    if (!market_data_opted_in())
+        throw Failure("market_data_disabled", "market data access disabled",
+                      "This command contacts exchanges. Check the venues' terms for your use, then set "
+                      "ARBCHK_MARKET_DATA=1 in the environment of this command, or of the MCP server.");
+}
+
+// Runs one command, writing its result to `out` and diagnostics to `err`. It
+// touches neither global stream, so a long-lived process can run commands for
+// several clients without their output meeting.
+int run(int argc, char **argv, std::ostream &out, std::ostream &err) {
     if (argc == 2 && string(argv[1]) == "--version") {
-        std::cout << "arb-check " << ARB_VERSION << "\n";
+        out << "arb-check " << ARB_VERSION << "\n";
         return 0;
     }
     if (argc <= 1 || string(argv[1]) == "--help" || string(argv[1]) == "-h") {
-        std::cout << usage;
+        out << cli::help_index(ARB_VERSION);
         return 0;
     }
     const string cmd = argv[1];
     if (cmd == "help") {
-        std::cout << usage;
+        const string topic = argc >= 3 ? argv[2] : "";
+        if (argc > 3)
+            throw Failure("unexpected_argument", string("unexpected argument: ") + argv[3],
+                          "Usage: arb-check help [COMMAND | --all | --json]");
+        if (topic.empty())
+            out << cli::help_index(ARB_VERSION);
+        else if (topic == "--all")
+            out << cli::help_all(ARB_VERSION);
+        else if (topic == "--json")
+            out << cli::help_json(ARB_VERSION).dump() << "\n";
+        else
+            out << cli::help_for(cli::command(topic));
         return 0;
     }
-    if (argc >= 3 && string(argv[2]) == "--help") {
-        std::cout << usage;
+    const auto &command = cli::command(cmd);
+    // `COMMAND --help` wherever it stands. An evidence subcommand prints its own synopsis.
+    const auto asks_help = [](const char *word) { return std::string_view(word) == "--help" || std::string_view(word) == "-h"; };
+    if (command.own_options ? argc >= 3 && asks_help(argv[2]) : std::any_of(argv + 2, argv + argc, asks_help)) {
+        out << cli::help_for(command);
         return 0;
     }
     if (cmd == "evidence")
-        return run_evidence(std::vector<string>(argv + 2, argv + argc), std::cout, std::cerr);
+        return run_evidence(std::vector<string>(argv + 2, argv + argc), out, err);
+    if (cmd == "mcp" || cmd == "serve") {
+        // Both are started by main(); here one could only be nested inside another server.
+        (void)parse(command, argc, argv, 2);
+        throw std::invalid_argument(cmd + " starts a server and cannot run inside another command");
+    }
     if (cmd == "gaps") {
-        const auto v = parse(argc, argv, 2, {"--asset", "--limit", "--json", "--state-dir"});
+        const auto v = parse(command, argc, argv, 2);
         const auto asset = v.contains("--asset") ? ticker(value(v, "--asset", ""), true) : "";
         const auto root = v.contains("--state-dir") ? std::filesystem::path(value(v, "--state-dir", ""))
                                                     : std::filesystem::path{};
-        std::cout << recent_research_gaps(asset, number(v, "--limit", 5, 1, 20), root).dump() << "\n";
+        out << recent_research_gaps(asset, number(v, "--limit", 5, 1, 20), root).dump() << "\n";
         return 0;
     }
     auto adapters = all_adapters();
     if (cmd == "venues") {
-        auto v = parse(argc, argv, 2, {"--json", "--preset", "--allowlist", "--limit", "--venue"});
+        auto v = parse(command, argc, argv, 2);
         const auto limit = static_cast<std::size_t>(number(v, "--limit", 1000, 1, 1000));
         Json rows = Json::array();
         const auto only = v.contains("--venue") ? lower(value(v, "--venue", "")) : string{};
@@ -460,52 +376,59 @@ int run(int argc, char **argv) {
             rows.push_back(std::move(row));
         }
         if (v.contains("--json"))
-            std::cout << Json{{"schema_version", 1}, {"venues", rows}}.dump() << "\n";
+            out << Json{{"schema_version", 1}, {"venues", rows}}.dump() << "\n";
         else
             for (const auto &row : rows)
-                std::cout << row.at("id").get<string>() << "\t" << row.at("operator").get<string>() << "\n";
+                out << row.at("id").get<string>() << "\t" << row.at("operator").get<string>() << "\n";
         return 0;
     }
     if (cmd == "keys") {
-        auto v = parse(argc, argv, 2, {"--json"});
+        auto v = parse(command, argc, argv, 2);
         const auto report = describe_api_keys();
         if (v.contains("--json")) {
-            std::cout << report.dump() << "\n";
+            out << report.dump() << "\n";
         } else {
-            std::cout << "Key file: " << report.at("path").get<string>() << "\n";
+            out << "Key file: " << report.at("path").get<string>() << "\n";
             if (report.at("venues").empty())
-                std::cout << "No API keys configured.\n";
+                out << "No API keys configured.\n";
             for (const auto &[venue, entry] : report.at("venues").items())
-                std::cout << venue << "\t****" << entry.at("api_key_last4").get<string>() << "\tpassphrase "
+                out << venue << "\t****" << entry.at("api_key_last4").get<string>() << "\tpassphrase "
                           << (entry.at("passphrase").get<bool>() ? "set" : "-") << "\n";
         }
         return 0;
     }
+    if (cmd == "notices") {
+        (void)parse(command, argc, argv, 2);
+        out << license_text() << "\n" << string(72, '=') << "\n\n"
+                  << notice_text() << "\n" << string(72, '=') << "\n\n"
+                  << third_party_notices();
+        return 0;
+    }
     if (cmd == "schema") {
         const bool named = argc >= 3 && !string(argv[2]).starts_with("--");
-        auto v = parse(argc, argv, named ? 3 : 2, {"--json", "--list"});
-        std::cout << output_schema(named ? argv[2] : "", v.contains("--list")).dump(2) << "\n";
+        auto v = parse(command, argc, argv, named ? 3 : 2);
+        out << output_schema(named ? argv[2] : "", v.contains("--list")).dump(2) << "\n";
         return 0;
     }
     if (cmd == "coverage") {
-        auto v = parse(argc, argv, 2, {"--json", "--summary-only"});
+        auto v = parse(command, argc, argv, 2);
         auto report = venue_coverage(adapters);
         const bool summary_only = v.contains("--summary-only");
         if (summary_only)
             report.erase("venues");
         if (v.contains("--json"))
-            std::cout << report.dump() << "\n";
+            out << report.dump() << "\n";
         else {
-            std::cout << report.at("evidence").get<string>() << "\n" << report.at("summary").dump(2) << "\n";
+            out << report.at("evidence").get<string>() << "\n" << report.at("summary").dump(2) << "\n";
             if (!summary_only) {
-                std::cout << "Operator\tAdapter\tCatalog\tSpot lookup\tBook\tTape\tLive book\tLive tape\n";
+                out << "Operator\tAdapter\tCatalog\tSpot lookup\tBook\tTape\tLive book\tLive tape\n";
                 for (const auto &venue : report.at("venues")) {
                     for (const auto &surface : venue.at("native_surfaces")) {
-                        std::cout << venue.at("operator_id").get<string>() << "\t" << surface.at("id").get<string>();
+                        out << venue.at("operator_id").get<string>() << "\t" << surface.at("id").get<string>();
                         for (const auto *capability :
                              {"catalog", "spot_catalog", "book", "tape", "live_book", "live_tape"})
-                            std::cout << "\t" << (surface.at(capability).get<bool>() ? "yes" : "-");
-                        std::cout << "\n";
+                            out << "\t" << (surface.at(capability).get<bool>() ? "yes" : "-");
+                        out << "\n";
                     }
                 }
             }
@@ -513,7 +436,7 @@ int run(int argc, char **argv) {
         return 0;
     }
     if (cmd == "fees") {
-        auto v = parse(argc, argv, 2, {"--json", "--volume", "--fee-profile", "--fee-group", "--venue"});
+        auto v = parse(command, argc, argv, 2);
         std::optional<std::filesystem::path> path;
         if (v.contains("--fee-profile"))
             path = value(v, "--fee-profile", "");
@@ -522,12 +445,12 @@ int run(int argc, char **argv) {
             for (const auto &entry : v.at("--fee-group")) {
                 const auto separator = entry.find('=');
                 if (separator == 0 || separator == string::npos || separator + 1 == entry.size())
-                    throw std::invalid_argument("expected --fee-group ID=GROUP");
+                    throw Failure("invalid_value", "expected --fee-group ID=GROUP");
                 groups[entry.substr(0, separator)] = entry.substr(separator + 1);
             }
         const string volume = value(v, "--volume", "0");
-        if (parse_decimal(volume) < 0)
-            throw std::invalid_argument("--volume must be nonnegative");
+        if (decimal("--volume", volume) < 0)
+            throw Failure("invalid_value", "--volume must be nonnegative");
         PricingOptions pricing;
         auto provenance = apply_fee_profile(pricing, load_fee_profile(path, adapters), groups);
         apply_fee_defaults(pricing, provenance, volume);
@@ -565,18 +488,18 @@ int run(int argc, char **argv) {
                             {"volume", volume},
                             {"venues", std::move(rows)}};
         if (v.contains("--json")) {
-            std::cout << table.dump() << "\n";
+            out << table.dump() << "\n";
         } else {
-            std::cout << "Venue\tTaker\tMaker\tCurrency\tSource\tTier volume\n";
+            out << "Venue\tTaker\tMaker\tCurrency\tSource\tTier volume\n";
             for (const auto &[venue, row] : table.at("venues").items()) {
-                std::cout << venue << "\t" << row.at("taker_bps").get<string>() << "\t"
+                out << venue << "\t" << row.at("taker_bps").get<string>() << "\t"
                           << (row.at("maker_bps").is_null() ? "-" : row.at("maker_bps").get<string>()) << "\t"
                           << row.at("fee_currency").get<string>() << "\t" << row.at("origin").get<string>() << "\t"
                           << (row.contains("tier_min_volume") ? row.at("tier_min_volume").get<string>() : "-")
                           << "\n";
                 if (row.contains("tiers"))
                     for (const auto &tier : row.at("tiers"))
-                        std::cout << "  tier >= " << tier.at("min_volume").get<string>() << "\tmaker "
+                        out << "  tier >= " << tier.at("min_volume").get<string>() << "\tmaker "
                                   << tier.at("maker_bps").get<string>() << "\ttaker "
                                   << tier.at("taker_bps").get<string>() << "\n";
             }
@@ -584,18 +507,18 @@ int run(int argc, char **argv) {
         return 0;
     }
     if (cmd == "accounts") {
-        auto v = parse(argc, argv, 2, {"--limits", "--legs", "--opening", "--json", "--at"});
+        auto v = parse(command, argc, argv, 2);
         if (!v.contains("--limits"))
-            throw std::invalid_argument("accounts requires --limits FILE");
+            throw Failure("missing_argument", "accounts requires --limits FILE");
         if (!v.contains("--legs") && !v.contains("--opening"))
-            throw std::invalid_argument("accounts requires --legs FILE or --opening FILE");
+            throw Failure("missing_argument", "accounts requires --legs FILE or --opening FILE");
         Millis evaluated = now_ms();
         if (v.contains("--at")) {
             const auto text = value(v, "--at", "");
             std::uint64_t stamp = 0;
             const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), stamp);
             if (error != std::errc{} || end != text.data() + text.size() || stamp == 0)
-                throw std::invalid_argument("--at must be a positive millisecond timestamp");
+                throw Failure("invalid_value", "--at must be a positive millisecond timestamp");
             evaluated = static_cast<Millis>(stamp);
         }
         const auto limits = load_account_limits(value(v, "--limits", ""), evaluated);
@@ -631,29 +554,29 @@ int run(int argc, char **argv) {
             }
             result["opening_balances"] = assess_opening_balances(&limits, debits, evaluated);
         }
-        std::cout << result.dump(v.contains("--json") ? -1 : 2) << "\n";
+        out << result.dump(v.contains("--json") ? -1 : 2) << "\n";
         return 0;
     }
     if (cmd == "positions") {
-        auto v = parse(argc, argv, 2, {"--input", "--equity", "--venue-equity", "--stress", "--json"});
+        auto v = parse(command, argc, argv, 2);
         if (!v.contains("--input"))
-            throw std::invalid_argument("positions requires --input FILE");
-        std::optional<mpq_class> equity;
+            throw Failure("missing_argument", "positions requires --input FILE");
+        std::optional<Rational> equity;
         if (v.contains("--equity")) {
-            const mpq_class parsed = parse_decimal(value(v, "--equity", ""));
+            const Rational parsed = decimal("--equity", value(v, "--equity", ""));
             if (parsed < 0)
-                throw std::invalid_argument("--equity must be nonnegative");
+                throw Failure("invalid_value", "--equity must be nonnegative");
             equity = parsed;
         }
-        std::map<string, mpq_class> venue_equity;
+        std::map<string, Rational> venue_equity;
         if (v.contains("--venue-equity"))
             for (const auto &entry : v.at("--venue-equity")) {
                 const auto separator = entry.find('=');
                 if (separator == 0 || separator == string::npos || separator + 1 == entry.size())
-                    throw std::invalid_argument("expected --venue-equity ID=AMOUNT");
-                const mpq_class amount = parse_decimal(entry.substr(separator + 1));
+                    throw Failure("invalid_value", "expected --venue-equity ID=AMOUNT");
+                const Rational amount = decimal("--venue-equity", entry.substr(separator + 1));
                 if (amount < 0)
-                    throw std::invalid_argument("--venue-equity must be nonnegative");
+                    throw Failure("invalid_value", "--venue-equity must be nonnegative");
                 venue_equity[entry.substr(0, separator)] = amount;
             }
         std::vector<int> stress;
@@ -662,18 +585,18 @@ int run(int argc, char **argv) {
                 int shock = 0;
                 const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), shock);
                 if (error != std::errc{} || end != text.data() + text.size() || shock <= -10000)
-                    throw std::invalid_argument("--stress must be a basis-point shock above -10000");
+                    throw Failure("invalid_value", "--stress must be a basis-point shock above -10000");
                 stress.push_back(shock);
             }
-        std::cout << assess_portfolio(read_config(value(v, "--input", "")), equity, stress, venue_equity)
+        out << assess_portfolio(read_config(value(v, "--input", "")), equity, stress, venue_equity)
                          .dump(v.contains("--json") ? -1 : 2)
                   << "\n";
         return 0;
     }
     if (cmd == "options") {
-        auto v = parse(argc, argv, 2, {"--input", "--as-of", "--rate", "--scenario", "--hedge", "--expiry", "--json"});
+        auto v = parse(command, argc, argv, 2);
         if (!v.contains("--input"))
-            throw std::invalid_argument("options requires --input FILE");
+            throw Failure("missing_argument", "options requires --input FILE");
         Millis as_of = now_ms();
         if (v.contains("--as-of"))
             as_of = option_time(value(v, "--as-of", ""));
@@ -683,10 +606,10 @@ int run(int argc, char **argv) {
             try {
                 rate = std::stod(text);
             } catch (const std::exception &) {
-                throw std::invalid_argument("--rate must be a decimal number");
+                throw Failure("invalid_value", "--rate must be a decimal number");
             }
             if (!std::isfinite(rate))
-                throw std::invalid_argument("--rate must be a decimal number");
+                throw Failure("invalid_value", "--rate must be a decimal number");
         }
         auto document = read_config(value(v, "--input", ""));
         if (document.is_object() && document.contains("contracts"))
@@ -717,7 +640,7 @@ int run(int argc, char **argv) {
                 for (string piece; std::getline(in, piece, ',');)
                     pieces.push_back(piece);
                 if (text.empty() || text.back() == ',' || pieces.empty() || pieces.size() > 3)
-                    throw std::invalid_argument("--scenario expects SPOT_BPS[,VOL_BPS[,DAYS]]");
+                    throw Failure("invalid_value", "--scenario expects SPOT_BPS[,VOL_BPS[,DAYS]]");
                 OptionScenario scenario;
                 int *fields[3] = {&scenario.spot_bps, &scenario.vol_bps, &scenario.days};
                 for (std::size_t i = 0; i < pieces.size(); ++i) {
@@ -725,7 +648,7 @@ int run(int argc, char **argv) {
                     const auto [end, error] =
                         std::from_chars(pieces[i].data(), pieces[i].data() + pieces[i].size(), parsed);
                     if (error != std::errc{} || end != pieces[i].data() + pieces[i].size())
-                        throw std::invalid_argument("--scenario expects SPOT_BPS[,VOL_BPS[,DAYS]]");
+                        throw Failure("invalid_value", "--scenario expects SPOT_BPS[,VOL_BPS[,DAYS]]");
                     *fields[i] = parsed;
                 }
                 scenarios.push_back(scenario);
@@ -754,32 +677,32 @@ int run(int argc, char **argv) {
         Json report = analyze_options(quotes, as_of, rate, scenarios);
         if (v.contains("--hedge"))
             report["hedge"] =
-                hedge_delta(quotes, as_of, rate, parse_decimal(value(v, "--hedge", "")).get_d());
-        std::cout << report.dump(v.contains("--json") ? -1 : 2) << "\n";
+                hedge_delta(quotes, as_of, rate, to_double(decimal("--hedge", value(v, "--hedge", ""))));
+        out << report.dump(v.contains("--json") ? -1 : 2) << "\n";
         return 0;
     }
     if (cmd == "pnl") {
-        auto v = parse(argc, argv, 2, {"--input", "--method", "--by-venue", "--detail", "--json"});
+        auto v = parse(command, argc, argv, 2);
         if (!v.contains("--input"))
-            throw std::invalid_argument("pnl requires --input FILE");
-        std::cout << pnl_ledger(read_config(value(v, "--input", "")), value(v, "--method", "fifo"),
+            throw Failure("missing_argument", "pnl requires --input FILE");
+        out << pnl_ledger(read_config(value(v, "--input", "")), value(v, "--method", "fifo"),
                                 v.contains("--by-venue"), v.contains("--detail"))
                          .dump(v.contains("--json") ? -1 : 2)
                   << "\n";
         return 0;
     }
     if (cmd == "funding") {
-        auto v = parse(argc, argv, 2, {"--input", "--capital", "--json"});
+        auto v = parse(command, argc, argv, 2);
         if (!v.contains("--input"))
-            throw std::invalid_argument("funding requires --input FILE");
-        std::optional<mpq_class> capital;
+            throw Failure("missing_argument", "funding requires --input FILE");
+        std::optional<Rational> capital;
         if (v.contains("--capital")) {
-            const mpq_class parsed = parse_decimal(value(v, "--capital", ""));
+            const Rational parsed = decimal("--capital", value(v, "--capital", ""));
             if (parsed <= 0)
-                throw std::invalid_argument("--capital must be positive");
+                throw Failure("invalid_value", "--capital must be positive");
             capital = parsed;
         }
-        std::cout << funding_basket(read_config(value(v, "--input", "")), capital)
+        out << funding_basket(read_config(value(v, "--input", "")), capital)
                          .dump(v.contains("--json") ? -1 : 2)
                   << "\n";
         return 0;
@@ -792,68 +715,19 @@ int run(int argc, char **argv) {
     const bool has_asset = argc >= 3 && !string(argv[2]).starts_with("--");
     const bool carry_input = cmd == "carry" && argc >= 3 && string(argv[2]) == "--input";
     if (!has_asset && cmd != "tui" && !carry_input)
-        throw std::invalid_argument("missing command argument");
+        throw cli::missing_argument(command, command.arguments);
     if (cmd == "stream") {
-        if (argc < 4)
-            throw std::invalid_argument("stream needs a venue and native product");
-        auto v = parse(argc, argv, 4, {"--seconds", "--events", "--allowlist"});
+        if (argc < 4 || string(argv[3]).starts_with("--"))
+            throw cli::missing_argument(command, "PRODUCT, the venue's own name for the market");
+        auto v = parse(command, argc, argv, 4);
         select_adapters(adapters, "all", {argv[2]}, allowed(v));
         require_market_data_opt_in();
         return stream_tape(argv[2], argv[3], number(v, "--seconds", 0, 0, 86400),
-                           number(v, "--events", 0, 0, 10000000), std::cout);
+                           number(v, "--events", 0, 0, 10000000), out);
     }
-    std::set<string> options = {"--json",     "--preset",      "--venues",        "--allowlist",
-                                "--size",     "--fee-bps",     "--venue-fee",     "--max-age",
-                                "--maker",    "--maker-fee-bps", "--venue-maker-fee", "--fee-currency", "--volume",
-                                "--max-skew", "--max-markets", "--tape",          "--no-transfers",
-                                "--timeout",  "--jobs",        "--identity-file", "--require-identity"};
-    if (cmd == "premium") {
-        options.insert("--reference-quote");
-        options.insert("--local-quote");
-    } else
-        options.insert("--quote");
-    if (cmd == "watch") {
-        options.insert("--interval");
-        options.insert("--cycles");
-    }
-    if (cmd == "quotes" || live)
-        options = {"--quote",   "--venues",        "--allowlist",        "--size",
-                   "--fee-bps", "--venue-fee",     "--max-age",          "--max-skew",
-                   "--timeout", "--identity-file", "--require-identity", "--seconds",
-                   "--events"};
-    if (live) {
-        options.insert("--channels");
-        options.insert("--preset");
-        options.insert("--venue-quote");
-        options.insert("--upbit-quote");
-        if (cmd == "tui") {
-            options.insert("--fps");
-            options.insert("--no-transfers");
-        }
-    }
-    if (cmd == "carry")
-        options = {"--quote",       "--venues",  "--allowlist", "--max-age", "--max-skew",
-                   "--max-markets", "--timeout", "--jobs",      "--json",   "--input",
-                   "--entry",       "--leverage", "--maintenance-margin-bps", "--position",
-                   "--hedge-spot",  "--hold-hours"};
-    options.insert("--max-age-ms");
-    options.insert("--max-skew-ms");
-    if (cmd == "routes")
-        options.insert("--decision");
-    if (screen)
-        options.insert({"--sort", "--positive-only", "--full-only", "--limit"});
-    if (cmd == "routes" || screen || cmd == "tui") {
-        options.insert("--report-quote");
-        options.insert("--budget");
-        options.insert("--korea-overseas");
-        options.insert("--venue-quote");
-        options.insert("--account-limits");
-    }
-    if (cmd != "carry")
-        options.insert("--fee-profile");
-    auto v = parse(argc, argv, has_asset ? 3 : 2, options);
+    auto v = parse(command, argc, argv, has_asset ? 3 : 2);
     if (v.contains("--decision") && !v.contains("--budget"))
-        throw std::invalid_argument("--decision requires --budget");
+        throw Failure("missing_argument", "--decision requires --budget");
     TuiWorkspaceLoad saved;
     if (cmd == "tui")
         saved = load_tui_workspace();
@@ -874,10 +748,10 @@ int run(int argc, char **argv) {
     detail::ScreenRequest request;
     if (screen) {
         if (!v.contains("--budget"))
-            throw std::invalid_argument("screen requires --budget in the reporting currency");
+            throw Failure("missing_argument", "screen requires --budget in the reporting currency");
         const auto sort = value(v, "--sort", "trade");
         if (sort != "trade" && sort != "depth" && sort != "cycle")
-            throw std::invalid_argument("--sort expects trade, depth or cycle");
+            throw Failure("invalid_value", "--sort expects trade, depth or cycle");
         request.cycle = sort == "cycle";
         request.depth = sort == "depth";
         request.full = v.contains("--full-only");
@@ -902,20 +776,21 @@ int run(int argc, char **argv) {
     opts.report_quote = ticker(value(v, "--report-quote", saved.state ? saved.state->report_quote : "USDT"));
     if (v.contains("--budget")) {
         opts.budget = value(v, "--budget", "");
-        if (parse_decimal(*opts.budget) <= 0)
-            throw std::invalid_argument("--budget must be positive");
+        if (decimal("--budget", *opts.budget) <= 0)
+            throw Failure("invalid_value", "--budget must be positive");
     } else if (saved.state && opts.report_quote == saved.state->report_quote)
         opts.budget = saved.state->budget;
     if (opts.routes && !opts.budget && (opts.korea_overseas || v.contains("--account-limits")))
-        throw std::invalid_argument("regional and account capacity checks require --budget in the reporting currency");
+        throw Failure("missing_argument",
+                      "regional and account capacity checks require --budget in the reporting currency");
     if (v.contains("--account-limits"))
         opts.account_limits = std::make_shared<AccountLimits>(load_account_limits(value(v, "--account-limits", "")));
     if (((opts.routes || opts.budget) && opts.asset == opts.report_quote) ||
         std::find(request.assets.begin(), request.assets.end(), opts.report_quote) != request.assets.end())
         throw std::invalid_argument("choose a reporting currency distinct from the asset");
     opts.pricing.size = value(v, "--size", saved.state ? saved.state->size : "1");
-    if (parse_decimal(opts.pricing.size) <= 0)
-        throw std::invalid_argument("size must be positive");
+    if (decimal("--size", opts.pricing.size) <= 0)
+        throw Failure("invalid_value", "--size must be positive");
     if (v.contains("--quote"))
         opts.quote = ticker(value(v, "--quote", ""));
     else if (saved_quote)
@@ -934,7 +809,7 @@ int run(int argc, char **argv) {
         opts.identities = pins(value(v, "--identity-file", ""));
     if (v.contains("--fee-bps")) {
         opts.pricing.fee_bps = value(v, "--fee-bps", "");
-        fee_check(*opts.pricing.fee_bps);
+        fee_check("--fee-bps", *opts.pricing.fee_bps);
     }
     opts.jobs = number(v, "--jobs", 8, 1, 32);
     opts.tape = number(v, "--tape", opts.premium || opts.routes ? 0 : 5, 0, 100);
@@ -956,7 +831,7 @@ int run(int argc, char **argv) {
             throw std::invalid_argument("choose one of --venues and --preset");
         const auto channels = value(v, "--channels", "book,trade");
         if (channels != "book" && channels != "trade" && channels != "book,trade" && channels != "trade,book")
-            throw std::invalid_argument("--channels expects book, trade or book,trade");
+            throw Failure("invalid_value", "--channels expects book, trade or book,trade");
         session.books = channels != "trade";
         session.trades = channels != "book";
         session.seconds = number(v, "--seconds", cmd == "observe" ? 10 : 0, cmd == "observe" ? 1 : 0, 86400);
@@ -1038,29 +913,29 @@ int run(int argc, char **argv) {
         for (const auto &entry : v.at("--venue-fee")) {
             auto pos = entry.find('=');
             if (pos == string::npos)
-                throw std::invalid_argument("expected --venue-fee ID=BPS");
+                throw Failure("invalid_value", "expected --venue-fee ID=BPS");
             auto id = entry.substr(0, pos), fee = entry.substr(pos + 1);
             if (std::none_of(selected.begin(), selected.end(), [&](const Adapter &a) { return a.id == id; }))
                 throw std::invalid_argument("fee override references unselected adapter: " + id);
-            fee_check(fee);
+            fee_check("--venue-fee", fee);
             if (!opts.pricing.venue_fee_bps.emplace(id, fee).second)
                 throw std::invalid_argument("duplicate fee override: " + id);
         }
     opts.pricing.maker = v.contains("--maker");
     if (v.contains("--maker-fee-bps")) {
         const auto maker = value(v, "--maker-fee-bps", "");
-        fee_check(maker);
+        fee_check("--maker-fee-bps", maker);
         opts.pricing.maker_fee_bps = maker;
     }
     if (v.contains("--venue-maker-fee"))
         for (const auto &entry : v.at("--venue-maker-fee")) {
             const auto pos = entry.find('=');
             if (pos == string::npos)
-                throw std::invalid_argument("expected --venue-maker-fee ID=BPS");
+                throw Failure("invalid_value", "expected --venue-maker-fee ID=BPS");
             const auto id = entry.substr(0, pos), fee = entry.substr(pos + 1);
             if (std::none_of(selected.begin(), selected.end(), [&](const Adapter &a) { return a.id == id; }))
                 throw std::invalid_argument("maker fee override references unselected adapter: " + id);
-            fee_check(fee);
+            fee_check("--venue-maker-fee", fee);
             if (!opts.pricing.venue_maker_fee_bps.emplace(id, fee).second)
                 throw std::invalid_argument("duplicate maker fee override: " + id);
         }
@@ -1068,7 +943,7 @@ int run(int argc, char **argv) {
         for (const auto &entry : v.at("--fee-currency")) {
             const auto pos = entry.find('=');
             if (pos == string::npos || (entry.substr(pos + 1) != "base" && entry.substr(pos + 1) != "quote"))
-                throw std::invalid_argument("expected --fee-currency ID=base|quote");
+                throw Failure("invalid_value", "expected --fee-currency ID=base|quote");
             const auto id = entry.substr(0, pos);
             if (std::none_of(selected.begin(), selected.end(), [&](const Adapter &a) { return a.id == id; }))
                 throw std::invalid_argument("fee currency references unselected adapter: " + id);
@@ -1097,15 +972,33 @@ int run(int argc, char **argv) {
             for (const auto &entry : v.at("--fee-group")) {
                 const auto separator = entry.find('=');
                 if (separator == 0 || separator == string::npos || separator + 1 == entry.size())
-                    throw std::invalid_argument("expected --fee-group ID=GROUP");
+                    throw Failure("invalid_value", "expected --fee-group ID=GROUP");
                 if (!fee_groups.emplace(entry.substr(0, separator), entry.substr(separator + 1)).second)
                     throw std::invalid_argument("duplicate fee group: " + entry.substr(0, separator));
             }
         auto provenance = apply_fee_profile(opts.pricing, load_fee_profile(path, adapters), fee_groups);
         const string volume = value(v, "--volume", "0");
-        if (parse_decimal(volume) < 0)
-            throw std::invalid_argument("--volume must be nonnegative");
+        if (decimal("--volume", volume) < 0)
+            throw Failure("invalid_value", "--volume must be nonnegative");
         apply_fee_defaults(opts.pricing, provenance, volume);
+        // The defaults cover every adapter. A result names the fees of the venues it asked, so
+        // the rest are dropped here; the dashboard keeps them, because its venues can change.
+        if (cmd != "tui") {
+            const auto asked = [&](const string &id) {
+                return std::any_of(selected.begin(), selected.end(), [&](const Adapter &a) { return a.id == id; });
+            };
+            std::erase_if(opts.pricing.venue_fee_bps, [&](const auto &entry) { return !asked(entry.first); });
+            std::erase_if(opts.pricing.venue_maker_fee_bps, [&](const auto &entry) { return !asked(entry.first); });
+            std::erase_if(opts.pricing.venue_fee_currency, [&](const auto &entry) { return !asked(entry.first); });
+            for (const auto *section : {"venue_sources", "default_sources"})
+                if (provenance.contains(section) && provenance.at(section).is_object())
+                    for (auto entry = provenance.at(section).begin(); entry != provenance.at(section).end();) {
+                        if (asked(entry.key()))
+                            ++entry;
+                        else
+                            entry = provenance.at(section).erase(entry);
+                    }
+        }
         opts.fee_provenance = std::move(provenance);
     }
     if (carry_input) {
@@ -1115,8 +1008,8 @@ int run(int argc, char **argv) {
         if (margin) {
             for (const auto *key : {"--entry", "--leverage", "--maintenance-margin-bps", "--position"})
                 if (!v.contains(key))
-                    throw std::invalid_argument(
-                        "--entry, --leverage, --maintenance-margin-bps and --position go together");
+                    throw Failure("missing_argument",
+                                  "--entry, --leverage, --maintenance-margin-bps and --position go together");
             position = {{"side", value(v, "--position", "")}, {"entry", value(v, "--entry", "")},
                         {"leverage", value(v, "--leverage", "")},
                         {"maintenance_margin_bps", value(v, "--maintenance-margin-bps", "")}};
@@ -1125,13 +1018,13 @@ int run(int argc, char **argv) {
             position["hedge"] = {{"spot_side", value(v, "--hedge-spot", "")},
                                  {"hold_hours", value(v, "--hold-hours", "24")}};
         const auto report = carry_offline(read_config(value(v, "--input", "")), position);
-        std::cout << report.dump(v.contains("--json") ? -1 : 2) << "\n";
+        out << report.dump(v.contains("--json") ? -1 : 2) << "\n";
         return report.at("observations").empty() ? 1 : 0;
     }
     require_market_data_opt_in();
     if (cmd == "watch")
         return watch(selected, opts, number(v, "--interval", 10, 1, 3600),
-                     number(v, "--cycles", 6, 1, 1000000), std::cout);
+                     number(v, "--cycles", 6, 1, 1000000), out);
     if (live) {
         if (cmd == "tui") {
             TuiWorkspaceOptions workspace;
@@ -1150,48 +1043,161 @@ int run(int argc, char **argv) {
             workspace.native_quotes = !v.contains("--quote") && (!saved_selection || saved.state->native_quotes);
             if (saved.state)
                 workspace.watchlist = saved.state->watchlist;
+            workspace.mouse = !v.contains("--no-mouse");
             return run_tui(selected, opts, session, number(v, "--fps", 60, 1, 120), workspace);
         }
         if (cmd == "observe")
-            return observe(selected, opts, session, std::cout, std::cerr);
+            return observe(selected, opts, session, out, err);
         return stream_live(selected, opts, session);
     }
     if (cmd == "quotes")
         return stream_quotes(selected, opts, number(v, "--seconds", 0, 0, 86400),
-                             number(v, "--events", 0, 0, 10000000), std::cout);
+                             number(v, "--events", 0, 0, 10000000), out);
     if (cmd == "carry") {
         auto report = carry(selected, opts);
         if (v.contains("--json"))
-            std::cout << report.dump() << "\n";
+            out << report.dump() << "\n";
         else
-            show_carry(report, std::cout);
+            show_carry(report, out);
         return report.at("usable_observations") == 0 ? 1 : 0;
     }
     if (screen)
-        return detail::run_spot_screen(selected, opts, request, std::cout);
+        return detail::run_spot_screen(selected, opts, request, out);
     auto report = scan(selected, opts);
     if (opts.routes) {
         const auto archive = archive_route_report(report);
         const auto receipt = v.contains("--decision") ? route_decision_receipt(report, archive, now_ms(), false)
                                                      : route_brief(report, archive);
-        std::cout << receipt.dump() << "\n";
+        out << receipt.dump() << "\n";
         return report.at("acquisition").at("books_received") == 0 ? 1 : 0;
     }
-    if (v.contains("--json"))
-        std::cout << report.dump() << "\n";
+    if (v.contains("--brief"))
+        out << brief_json(scan_brief(report, archive_scan_report(report))) << "\n";
+    else if (v.contains("--json"))
+        out << report.dump() << "\n";
     else
-        show_scan(report, std::cout);
+        show_scan(report, out);
     const auto &venues = report.at("venues");
     return std::all_of(venues.begin(), venues.end(), [](const auto &r) { return r.at("listed").is_null(); })
                ? 1
                : 0;
 }
-} // namespace
-int main(int argc, char **argv) {
+
+// The bundled OpenSSL looks for certificates where the build image keeps them.
+// Point it at the first bundle this system has unless the user already chose.
+void use_system_certificates() {
+    if (std::getenv("SSL_CERT_FILE") || std::getenv("SSL_CERT_DIR"))
+        return;
+    for (const char *bundle :
+         {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem",
+          "/etc/pki/tls/cacert.pem", "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/cert.pem"}) {
+        std::error_code ignored;
+        if (std::filesystem::is_regular_file(bundle, ignored)) {
+            setenv("SSL_CERT_FILE", bundle, 0);
+            return;
+        }
+    }
+}
+
+// Runs one command and reports a failure the way the command prints: as a JSON
+// document when its result is JSON (or `as_json` asks), otherwise as a sentence.
+int run_reported(int argc, char **argv, std::ostream &out, std::ostream &err, bool as_json) {
+    const std::span<const char *const> words(argv + std::min(argc, 1), argc > 1 ? static_cast<std::size_t>(argc - 1) : 0);
     try {
-        return run(argc, argv);
+        return run(argc, argv, out, err);
     } catch (const std::exception &e) {
-        std::cerr << "arb-check: " << arb::detail::diagnostic_text(e.what()) << "\n";
+        const auto *known = words.empty() ? nullptr : cli::find(words.front());
+        cli::write(err, cli::describe(e, known ? known->name : std::string_view()), as_json || cli::prints_json(words));
+        return 2;
+    }
+}
+
+// One command for the MCP server: the same entry point the command line uses,
+// with what it prints captured. Nothing else may reach the protocol stream.
+int run_captured(const std::vector<string> &arguments, std::ostream &out, std::ostream &err) {
+    std::vector<string> words = {"arb-check"};
+    words.insert(words.end(), arguments.begin(), arguments.end());
+    std::vector<char *> argv;
+    for (auto &word : words)
+        argv.push_back(word.data());
+    const int status = run_reported(static_cast<int>(argv.size()), argv.data(), out, err, true);
+    out.flush();
+    err.flush();
+    return status;
+}
+
+// One process serves many calls: it keeps what stays true between them, and
+// keeps the books of recently scanned markets streaming for two minutes.
+struct KeptWarm {
+    KeptWarm() { scan_reuse({.listing_seconds = 300, .transfer_seconds = 60, .live_book_idle_ms = 120000}); }
+    ~KeptWarm() { scan_reuse({}); } // close the streams before the process starts to exit
+    KeptWarm(const KeptWarm &) = delete;
+    KeptWarm &operator=(const KeptWarm &) = delete;
+};
+
+// Serves MCP on the descriptors this process started with. Standard output is
+// then pointed at standard error, so a stray write cannot corrupt a message.
+int run_mcp_server() {
+    const int protocol = dup(STDOUT_FILENO);
+    if (protocol < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0)
+        throw std::runtime_error("cannot set up the MCP output stream");
+    const auto send = [protocol](std::string_view message) {
+        string line(message);
+        line += '\n';
+        for (std::size_t written = 0; written < line.size();) {
+            const auto count = ::write(protocol, line.data() + written, line.size() - written);
+            if (count < 0) {
+                if (errno == EINTR)
+                    continue;
+                std::_Exit(0); // the client is gone
+            }
+            written += static_cast<std::size_t>(count);
+        }
+    };
+    const KeptWarm warm;
+    return serve_mcp(std::cin, send, run_captured, ARB_VERSION);
+}
+
+// `arb-check serve`: the same tools for every session of this user, from one
+// process that stays up between them.
+int run_daemon(int argc, char **argv) {
+    auto socket = daemon_socket(ARB_VERSION);
+    if (const auto v = parse(cli::command("serve"), argc, argv, 2); v.contains("--socket"))
+        socket = value(v, "--socket", "");
+    // Its whole purpose is to keep exchange connections open, so it asks for the same consent they do.
+    require_market_data_opt_in();
+    Daemon daemon(socket, run_captured, ARB_VERSION, true);
+    const KeptWarm warm;
+    std::cerr << "arb-check " ARB_VERSION ": serving MCP on " << daemon.socket().string()
+              << " (`arb-check mcp` connects to it; Ctrl-C stops)\n";
+    daemon.run();
+    return 0;
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    use_system_certificates();
+    const bool help = std::any_of(argv + std::min(argc, 1), argv + argc, [](const char *word) {
+        return std::string_view(word) == "--help" || std::string_view(word) == "-h";
+    });
+    try {
+        if (help)
+            return run_reported(argc, argv, std::cout, std::cerr, false);
+        if (argc == 2 && string(argv[1]) == "mcp") {
+            // A running `arb-check serve` of this version answers instead, already warm. A session
+            // that was not given market data access stays in its own process, where that holds.
+            const char *shared = std::getenv("ARBCHK_DAEMON");
+            if (market_data_opted_in() && (!shared || string(shared) != "0"))
+                if (const auto status = relay_to_daemon(daemon_socket(ARB_VERSION), STDIN_FILENO, STDOUT_FILENO))
+                    return *status;
+            return run_mcp_server();
+        }
+        if (argc >= 2 && string(argv[1]) == "serve")
+            return run_daemon(argc, argv);
+        return run_reported(argc, argv, std::cout, std::cerr, false);
+    } catch (const std::exception &e) {
+        // Only the two servers get here: a command reports its own failure.
+        cli::write(std::cerr, cli::describe(e, argc >= 2 && cli::find(argv[1]) ? argv[1] : ""), false);
         return 2;
     }
 }

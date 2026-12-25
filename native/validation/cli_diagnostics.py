@@ -46,8 +46,100 @@ def exercise(root):
     reject(b"unknown preset: preset" + escaped, "venues", "--preset", "preset" + controls)
     reject(b"missing-" + escaped + b"\\x9d.json", "venues", "--allowlist",
            root / ("missing-" + controls + os.fsdecode(b"\x9d") + ".json"))
-    reject(b"unexpected option --option" + escaped, "evidence", "summary", root / "unused",
-           "--option" + controls, "value")
+
+    # A command that prints JSON reports a failure as JSON: one printable line that holds the
+    # message itself, a stable code, and where there is one a hint and the help to read.
+    def failure(code, *args, status=2):
+        result = run(*args)
+        assert result.returncode == status and not result.stdout, result
+        assert result.stderr.endswith(b"\n"), result.stderr
+        assert all(0x20 <= byte <= 0x7E for byte in result.stderr[:-1]), result.stderr
+        document = json.loads(result.stderr)
+        assert list(document) == ["error"] and document["error"]["code"] == code, document
+        assert set(document["error"]) <= {"code", "message", "hint", "command", "help"}, document
+        return document["error"]
+
+    error = failure("unknown_option", "evidence", "summary", root / "unused", "--option" + controls, "value")
+    assert error["message"] == "unexpected option: --option" + controls, error
+    assert error["command"] == "evidence summary" and error["help"] == "arb-check evidence summary --help", error
+    error = failure("unknown_command", "evidence", "sumary", root / "unused")
+    assert error["hint"].startswith("Did you mean summary? Choose summary, detail"), error
+    assert error["help"] == "arb-check evidence --help", error
+    error = failure("failed", "evidence", "summary", root / "missing.ndjson", status=1)
+    assert "No such file" in error["message"] and "help" not in error, error
+    table = run("evidence", "export", root / "missing.ndjson")
+    assert table.returncode == 1 and table.stderr.startswith(b"arb-check: ") and not table.stdout, table
+
+    error = failure("unknown_option", "scan", "BTC", "--sizee", "1", "--json")
+    assert error == {"code": "unknown_option", "message": "unexpected option: --sizee",
+                     "hint": "Did you mean --size?", "command": "scan", "help": "arb-check scan --help"}, error
+    assert failure("unknown_option", "scan", "BTC", "--sizee", "1", "--brief") == error
+    error = failure("invalid_value", "scan", "BTC", "--size", "abc", "--json")
+    assert error["message"] == "--size expects a decimal number, got abc", error
+    error = failure("unknown_venue", "scan", "BTC", "--venues", "krakn", "--json")
+    assert error["hint"].startswith("Did you mean kraken?") and "help" not in error, error
+    error = failure("market_data_disabled", "routes", "BTC")
+    assert error["message"] == "market data access disabled" and "ARBCHK_MARKET_DATA=1" in error["hint"], error
+    assert failure("market_data_disabled", "quotes", "BTC", "--json")["command"] == "quotes"
+    assert failure("missing_argument", "routes", "BTC", "--decision")["message"] == "--decision requires --budget"
+    assert failure("missing_value", "venues", "--json", "--limit")["hint"] == "--limit takes N."
+    assert failure("duplicate_option", "venues", "--json", "--limit", "1", "--limit", "2")
+    assert failure("invalid_value", "venues", "--json", "--limit", "0")
+    assert failure("unknown_preset", "venues", "--json", "--preset", "everything")["hint"] == \
+        "Choose default, live, korea or all."
+    assert failure("unknown_schema", "schema", "nosuch")["hint"].startswith("`schema --list` prints the names")
+
+    # The same failures as a sentence when the command prints text.
+    reject(b"arb-check: unexpected option: --sizee. Did you mean --size? See `arb-check scan --help`.\n",
+           "scan", "BTC", "--sizee", "1")
+    reject(b"arb-check: unknown command: scna. Did you mean `scan`? See `arb-check --help`.\n", "scna", "BTC")
+    reject(b"arb-check: scan needs ASSET. Usage: arb-check scan ASSET", "scan")
+    reject(b"arb-check: unexpected argument: ETH. Usage: arb-check scan ASSET", "scan", "BTC", "ETH")
+    reject(b"arb-check: unknown venue ID: krakn. Did you mean kraken? `venues` lists the adapter IDs.\n",
+           "scan", "BTC", "--venues", "krakn")
+    reject(b"arb-check: market data access disabled. This command contacts exchanges.", "scan", "BTC")
+    reject(b"arb-check: market data access disabled.", "serve")
+    reject(b"unexpected option: --sock.", "serve", "--sock", "x")
+    reject(b"notices takes no options.", "notices", "--json")
+    reject(b"--volume expects a decimal number, got x.", "fees", "--volume", "x")
+    reject(b"unexpected option: --fee-group", "carry", "BTC", "--fee-group", "kraken=vip")
+    # A fee group is taken by every command that prices with a fee profile, and checked against it.
+    profile = root / "fees.json"
+    profile.write_text(json.dumps({"venue_fee_bps": {"kraken": {
+        "taker_bps": "26", "groups": {"vip": {"taker_bps": "8", "maker_bps": "2"}}}}}), encoding="utf-8")
+    profile.chmod(0o600)
+    for command in ("scan", "routes", "premium", "quotes", "live"):
+        reject(b"market data access disabled", command, "BTC", "--venues", "kraken,coinbase",
+               "--fee-profile", profile, "--fee-group", "kraken=vip")
+        reject(b"nosuch", command, "BTC", "--venues", "kraken,coinbase",
+               "--fee-profile", profile, "--fee-group", "kraken=nosuch")
+
+    # Help: a short index, one command in full, everything, and the same as data.
+    def printed(*args):
+        result = run(*args)
+        assert result.returncode == 0 and not result.stderr and result.stdout.endswith(b"\n"), result
+        return result.stdout.decode("ascii")
+
+    index = printed("--help")
+    assert index == printed() == printed("help") == printed("-h") and len(index) < 4096, len(index)
+    assert "\n  scan ASSET " in index and "arb-check COMMAND --help" in index and "--max-skew" not in index
+    scan = printed("scan", "--help")
+    assert scan == printed("help", "scan") == printed("scan", "BTC", "--help") == printed("scan", "-h")
+    assert scan.startswith("arb-check scan: ") and "\n  --brief " in scan and "ARBCHK_MARKET_DATA=1" in scan
+    assert "--budget" not in scan and "--budget" in printed("routes", "--help")
+    assert "evidence walk FILE" in printed("evidence", "--help")
+    assert printed("evidence", "walk", "--help").startswith("Usage: arb-check evidence walk FILE")
+    assert "connects to it" in printed("serve", "--help") and "stdin and stdout" in printed("mcp", "--help")
+    everything = printed("help", "--all")
+    for line in ("arb-check live ASSET", "arb-check tui [ASSET]", "arb-check evidence summary FILE"):
+        assert line in everything, line
+    described = json.loads(printed("help", "--json"))
+    names = {command["name"] for command in described["commands"]}
+    assert {"scan", "routes", "screen", "quotes", "evidence", "pnl", "mcp", "serve"} <= names, names
+    assert "unknown_option" in described["error_codes"] and set(described["exit_status"]) == {"0", "1", "2"}
+    for command in described["commands"]:
+        assert printed(command["name"], "--help").startswith("arb-check " + command["name"] + ": ")
+    reject(b"unknown command: nosuch", "help", "nosuch")
 
     summary = run("coverage", "--summary-only", "--json")
     assert summary.returncode == 0 and "venues" not in json.loads(summary.stdout), summary

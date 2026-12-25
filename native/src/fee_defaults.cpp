@@ -64,7 +64,7 @@ const std::map<string, FeeDefault> &default_fees() {
 void apply_fee_defaults(PricingOptions &pricing, Json &provenance, const string &volume) {
     if (!provenance.contains("venue_sources") || !provenance.at("venue_sources").is_object())
         provenance["venue_sources"] = Json::object();
-    const mpq_class traded = parse_decimal(volume);
+    const Rational traded = parse_decimal(volume);
     if (traded < 0)
         throw std::invalid_argument("fee volume must be nonnegative");
     Json sources = Json::object();

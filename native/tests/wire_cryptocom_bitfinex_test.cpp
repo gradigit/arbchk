@@ -210,7 +210,7 @@ void test_bitfinex_catalog() {
     };
     const auto get = fixture(products);
     const auto adapters = extra_a();
-    const auto venue = std::ranges::find(adapters, "bitfinex", &Adapter::id);
+    const auto venue = std::ranges::find(adapters, string("bitfinex"), &Adapter::id);
     check(venue != adapters.end(), "missing Bitfinex adapter");
     const auto resolve = [&](const string &asset, const string &quote, const Get &client) {
         ScanOptions options;

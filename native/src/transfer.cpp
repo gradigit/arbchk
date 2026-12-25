@@ -203,7 +203,7 @@ string contract_id(const string &chain, const string &address) {
     return {};
 }
 
-std::optional<mpq_class> amount_field(const Json &value, const char *key) {
+std::optional<Rational> amount_field(const Json &value, const char *key) {
     const auto raw = read_text(value, key);
     if (raw.empty())
         return {};
@@ -263,7 +263,7 @@ Json classify(Json candidate, const char *status, const char *reason) {
     return candidate;
 }
 
-Json evaluate(const Json &source, const Json &destination, const mpq_class &amount, TransferAmount basis,
+Json evaluate(const Json &source, const Json &destination, const Rational &amount, TransferAmount basis,
               Millis now, Millis age) {
     const auto &id = source.at("chain_id");
     Json candidate = {{"chain_id", id},
@@ -352,7 +352,7 @@ Json evaluate(const Json &source, const Json &destination, const mpq_class &amou
     if (!candidate["reasons"].empty())
         return classify(std::move(candidate), "unknown", "");
 
-    mpq_class on_chain = amount;
+    Rational on_chain = amount;
     if (basis == TransferAmount::delivery)
         on_chain += *deposit_fee;
     else
@@ -362,11 +362,11 @@ Json evaluate(const Json &source, const Json &destination, const mpq_class &amou
         return classify(std::move(candidate), "unknown", "deposit_below_fee_threshold");
     if (threshold_policy)
         candidate["deposit_fee"] = "0";
-    const mpq_class delivered = on_chain - *deposit_fee;
-    const mpq_class debited = on_chain + *withdraw_fee;
-    candidate["on_chain_amount"] = decimal_text(std::max(mpq_class(0), on_chain));
+    const Rational delivered = on_chain - *deposit_fee;
+    const Rational debited = on_chain + *withdraw_fee;
+    candidate["on_chain_amount"] = decimal_text(std::max(Rational(0), on_chain));
     candidate["debited_amount"] = decimal_text(debited);
-    candidate["delivered_amount"] = decimal_text(std::max(mpq_class(0), delivered));
+    candidate["delivered_amount"] = decimal_text(std::max(Rational(0), delivered));
     // When the source gives a withdrawal size without fee-basis semantics, the
     // on-chain minimum and wallet-debit maximum are conservative in both modes.
     candidate["withdrawal_constraint_basis"] = "conservative_on_chain_minimum_and_wallet_debit_maximum";
@@ -379,10 +379,11 @@ Json evaluate(const Json &source, const Json &destination, const mpq_class &amou
         if (!field(source, key).is_null() && !step)
             return classify(std::move(candidate), "unknown", "withdrawal_increment_unverified");
         if (step && *step != 0) {
-            const mpq_class increments = on_chain / *step;
-            const mpq_class debited_increments = debited / *step;
-            if (increments.get_den() != 1 || debited_increments.get_den() != 1)
-                return classify(std::move(candidate), "invalid_amount_increment", "withdrawal_increment_mismatch");
+            const Rational increments = on_chain / *step;
+            const Rational debited_increments = debited / *step;
+            if (denominator(increments) != 1 || denominator(debited_increments) != 1)
+                return classify(std::move(candidate), "invalid_amount_increment",
+                                "withdrawal_increment_mismatch");
         }
     }
     return classify(std::move(candidate), "confirmed", "");
@@ -479,7 +480,7 @@ void annotate_transfer_networks(Json &funding, const string &venue, const string
 }
 
 Json transfer_proof(const string &asset, const string &withdraw_venue, const string &deposit_venue,
-                    const Json &withdraw_funding, const Json &deposit_funding, const mpq_class &amount,
+                    const Json &withdraw_funding, const Json &deposit_funding, const Rational &amount,
                     Millis evaluated_at_ms, Millis max_age_ms, TransferAmount basis) {
     Json result = {{"asset", asset},
                    {"withdrawal_venue", withdraw_venue},
@@ -553,7 +554,7 @@ Json transfer_proof(const string &asset, const string &withdraw_venue, const str
     }
 
     std::set<string> statuses, reasons;
-    std::optional<mpq_class> lowest_cost;
+    std::optional<Rational> lowest_cost;
     for (const auto &candidate : result["candidates"]) {
         statuses.insert(candidate.at("status").get<string>());
         for (const auto &reason : candidate.at("reasons"))
@@ -562,7 +563,8 @@ Json transfer_proof(const string &asset, const string &withdraw_venue, const str
             result["directional_evidence"] = "confirmed";
         if (candidate.at("status") != "confirmed")
             continue;
-        const mpq_class cost = *amount_field(candidate, "withdrawal_fee") + *amount_field(candidate, "deposit_fee");
+        const Rational cost =
+            *amount_field(candidate, "withdrawal_fee") + *amount_field(candidate, "deposit_fee");
         if (!lowest_cost || cost < *lowest_cost) {
             lowest_cost = cost;
             result["selected"] = candidate;

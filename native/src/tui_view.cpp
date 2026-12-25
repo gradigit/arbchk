@@ -1,4 +1,6 @@
 #include "tui_view.hpp"
+#include "tui_canvas.hpp"
+#include "tui_workspace.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <set>
@@ -33,19 +35,43 @@ Millis stamp(const Json &j, const char *key) {
     auto it = j.find(key);
     return it != j.end() && it->is_number_integer() ? it->get<Millis>() : 0;
 }
+// For a terminal that does not read UTF-8: one `?` for each byte it could not draw.
 string clean(string out) {
     for (auto &c : out)
         if (static_cast<unsigned char>(c) < 32 || static_cast<unsigned char>(c) > 126)
             c = '?';
     return out;
 }
+// For one that does: a Korean or Chinese name is kept. Only the control bytes go here; the row
+// that draws the text replaces the control characters that take more than one byte.
+string printable(string out) {
+    for (auto &c : out)
+        if (static_cast<unsigned char>(c) < 32 || c == 127)
+            c = '?';
+    return out;
+}
+// Widths are counted in cells, not bytes: a Korean syllable is three bytes and two cells.
 string clipped(string s, size_t width) {
-    if (s.size() > width) {
+    if (static_cast<size_t>(tui_cells(s)) <= width)
+        return s;
+    if (std::ranges::none_of(s, [](unsigned char c) { return c >= 128; })) {
         s.resize(width);
         if (width)
             s.back() = '~';
+        return s;
     }
-    return s;
+    string out;
+    size_t used = 0;
+    for (const auto &glyph : tui_glyphs(s)) {
+        const auto cells = static_cast<size_t>(glyph.cells);
+        if (used + cells + 1 > width)
+            break;
+        out += glyph.text;
+        used += cells;
+    }
+    if (width)
+        out += '~';
+    return out;
 }
 // Preserve the source decimal spelling. A value that does not fit must never
 // resemble a shorter price or quantity.
@@ -54,7 +80,11 @@ string number(const string &value, size_t width) {
 }
 string cell(const string &value, size_t width, bool numeric = false) {
     string out = numeric ? number(value, width) : clipped(value, width);
-    out.resize(width, ' ');
+    const auto cells = static_cast<size_t>(tui_cells(out));
+    if (cells < width)
+        out.append(width - cells, ' ');
+    else if (numeric)
+        out.resize(width);
     return out;
 }
 } // namespace
@@ -117,6 +147,7 @@ TuiView::TuiView(const ScanOptions &options, const std::vector<Adapter> &venues)
     for (const auto &a : venues) {
         MarketRow row;
         row.venue = a.id;
+        row.docs = a.docs;
         row.quote = quote_;
         rows_.push_back(std::move(row));
     }
@@ -139,6 +170,10 @@ void TuiView::focus(int offset) {
             tape_page_.total = rows_[focus_].trades.size();
         }
     }
+}
+void TuiView::focus_edge(bool last) {
+    if (!rows_.empty())
+        focus(static_cast<int>(last ? rows_.size() - 1 : 0) - static_cast<int>(focus_));
 }
 void TuiView::Page::fit(size_t items, size_t visible) {
     total = items;
@@ -329,6 +364,21 @@ void TuiView::apply(const Json &j) {
             }
             (channel == "book" ? row->book : row->tape).state = "starting";
         }
+        // Venues are measured against the others that quote in their currency, so those sit
+        // together: the currencies in the order their first venue was given, and the venues of
+        // each in the order they were given.
+        const string focused = rows_.empty() ? string{} : rows_[focus_].venue;
+        std::vector<string> order;
+        for (const auto &row : rows_)
+            if (std::find(order.begin(), order.end(), row.quote) == order.end())
+                order.push_back(row.quote);
+        std::stable_sort(rows_.begin(), rows_.end(), [&](const MarketRow &a, const MarketRow &b) {
+            return std::find(order.begin(), order.end(), a.quote) <
+                   std::find(order.begin(), order.end(), b.quote);
+        });
+        for (size_t i = 0; i < rows_.size(); ++i)
+            if (rows_[i].venue == focused)
+                focus_ = i;
         compares_books_ = book_quotes.size() < book_lanes;
         if (!compares_books_) {
             coverage_ = book_lanes > 1 ? "No books share a quote"
@@ -474,16 +524,19 @@ string TuiView::interval_state(const Edge &e, Millis as_of) const {
                                                                                       : e.state;
 }
 
-std::vector<string> TuiView::lines(int columns, int height, Millis as_of) {
+std::vector<string> TuiView::lines(int columns, int height, Millis as_of, bool unicode) {
     if (columns <= 0 || height <= 0)
         return {};
     const auto width = static_cast<size_t>(std::min(columns, 512));
     const auto rows = static_cast<size_t>(std::min(height, 256));
     std::vector<string> screen;
     screen.reserve(rows);
+    // Text from a venue is made safe before it is measured, so that a column is as wide as what
+    // the terminal will draw in it.
+    const auto shown = [&](string s) { return unicode ? printable(std::move(s)) : clean(std::move(s)); };
     auto add = [&](string line) {
         if (screen.size() < rows)
-            screen.push_back(clean(clipped(std::move(line), width)));
+            screen.push_back(clipped(shown(std::move(line)), width));
     };
     if (width < 54 || rows < 10) {
         add("Resize terminal to at least 54 x 10");
@@ -496,6 +549,12 @@ std::vector<string> TuiView::lines(int columns, int height, Millis as_of) {
         for (const auto &entry : omissions_) {
             const string info = entry.venue + (entry.channels.empty() ? "" : " (" + entry.channels + ")");
             details.push_back(info);
+            if (unicode && !entry.reason.empty()) {
+                // A venue's own words may be Korean: they are broken between characters.
+                for (const auto &part : tui_wrap(printable(entry.reason), static_cast<int>(width) - 2))
+                    details.push_back("  " + part);
+                continue;
+            }
             for (size_t i = 0; i < entry.reason.size(); i += width - 2)
                 details.push_back("  " + entry.reason.substr(i, width - 2));
         }
@@ -531,9 +590,9 @@ std::vector<string> TuiView::lines(int columns, int height, Millis as_of) {
                     const string &ask, const string &state, const string &tape, const string &age,
                     bool header) {
         string line = focused ? "> " : "  ";
-        line += cell(venue, venue_w) + " ";
+        line += cell(shown(venue), venue_w) + " ";
         if (prod_w)
-            line += cell(product, prod_w);
+            line += cell(shown(product), prod_w);
         line += cell(bid, price_w, !header) + " " + cell(ask, price_w, !header) + " " + cell(state, book_w);
         line += cell(tape, tape_w) + age;
         return line;
@@ -656,8 +715,10 @@ std::vector<string> TuiView::lines(int columns, int height, Millis as_of) {
         const auto ms = e.opened > 0 && e.time >= e.opened ? std::to_string(e.time - e.opened) + "ms " : "";
         const string line =
             " " + utc(e.time) + " " + edge_state(e) + " " + ms + e.route.buy + ">" + e.route.sell;
+        // The amounts as the engine worked them out, with every digit where the screen has room.
+        const auto room = std::min<size_t>(28, (width - 22) / 2);
         const string values =
-            "gross " + number(e.gross, 17) + "  net " + number(e.net, 17) + " " + e.route.quote;
+            "gross " + number(e.gross, room) + "  net " + number(e.net, room) + " " + e.route.quote;
         if (line.size() + 2 + values.size() <= width) {
             add(line + "  " + values);
         } else if (screen.size() + 2 < rows) {

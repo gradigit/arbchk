@@ -1,6 +1,4 @@
 #include "arb/quotes.hpp"
-#include "arb/coinbase_l2.hpp"
-#include "arb/kraken_l2.hpp"
 #include "ws_cooldown.hpp"
 #include "ws_session.hpp"
 #include <algorithm>
@@ -159,27 +157,10 @@ Metadata lookup_market(Producer &producer, const Adapter &a, const ScanOptions &
 
 WireFeed book_feed(const string &venue, const Metadata &meta, const Get &get) {
     const auto &product = meta.product;
-    if (venue == "kraken") {
-        KrakenL2 decoder(product);
-        return {decoder.endpoint(), decoder.subscription(),
-                [decoder = std::move(decoder)](const string &text, Millis received) mutable {
-                    WireFrame frame;
-                    frame.book = decoder.apply(parse_wire(text), received);
-                    return frame;
-                }};
-    }
-    if (venue == "coinbase") {
-        CoinbaseL2 decoder(product);
-        return {decoder.endpoint(), decoder.subscription(),
-                [decoder = std::move(decoder)](const string &text, Millis received) mutable {
-                    WireFrame frame;
-                    const auto data = parse_wire(text);
-                    frame.book = decoder.apply(data, received);
-                    if (frame.book)
-                        frame.sequence = data.at("sequence_num").get<std::uint64_t>();
-                    return frame;
-                }};
-    }
+    if (venue == "kraken")
+        return make_kraken_book_wire(product);
+    if (venue == "coinbase")
+        return make_coinbase_book_wire(product);
     return make_wire_feed(venue, product, true, get, meta.market.get());
 }
 
@@ -206,32 +187,25 @@ struct Session {
     }
 };
 
-struct SessionThreads {
+// Ends a session's supervision and then its connection, in that order.
+struct SessionEnd {
     Session &session;
-    ix::WebSocket &socket;
-    std::thread watchdog;
-    bool closed = false;
+    std::optional<detail::WireSocket> &socket;
+    std::thread supervisor;
 
-    void shutdown(bool abort) {
-        if (closed)
-            return;
+    void stop() {
         {
             std::lock_guard lock(session.mutex);
             session.finished = true;
         }
         session.changed.notify_all();
-        if (watchdog.joinable())
-            watchdog.join();
-        if (abort)
-            socket.stop(ix::WebSocketCloseConstants::kAbnormalCloseCode,
-                        ix::WebSocketCloseConstants::kAbnormalCloseMessage);
-        else
-            socket.stop();
-        closed = true;
+        if (supervisor.joinable())
+            supervisor.join();
+        socket.reset(); // its handler is not running once this returns
     }
 
-    ~SessionThreads() {
-        shutdown(true);
+    ~SessionEnd() {
+        stop();
     }
 };
 
@@ -240,48 +214,43 @@ string run_session(Producer &producer, WireFeed &feed, const string &endpoint, b
                    const std::function<Metadata()> &refresh) {
     const auto deadline = producer.deadline;
     Session session{producer};
-    ix::WebSocket socket;
     detail::WireHeartbeat heartbeat(&feed);
-    detail::configure_wire_socket(socket, endpoint, 32ULL * 1024 * 1024, 5,
-                                  heartbeat.enabled() ? -1 : 10, feed.omit_origin);
     Millis subscribed_at = 0;
     auto opened_at = Deadline::max();
     auto last_input = Clock::now();
     bool first = true;
-    socket.setOnMessageCallback([&](const ix::WebSocketMessagePtr &msg) {
-        const auto arrival = Clock::now();
-        const auto received = now_ms();
-        // Even a late rejected handshake constrains other producers sharing this origin.
-        const auto delay =
-            msg->type == ix::WebSocketMessageType::Error ? cooldown.on_error(msg->errorInfo) : 0;
-        std::unique_lock lock(session.mutex);
-        if (session.finished || Clock::now() >= deadline || producer.stopped())
-            return;
+    using Send = detail::WireSocket::Send;
+    // Called with the session's lock held, which decoding lets go of.
+    const auto handle = [&](const detail::WireSocket::Event &event, const Send &send,
+                            std::unique_lock<std::mutex> &lock) {
+        using Kind = detail::WireSocket::Kind;
+        const auto arrival = event.arrival;
+        const auto received = event.received_ms;
         last_input = arrival;
         try {
-            switch (msg->type) {
-            case ix::WebSocketMessageType::Open:
+            switch (event.kind) {
+            case Kind::opened:
                 subscribed_at = received;
                 opened_at = arrival;
                 heartbeat.opened(arrival);
-                if (!detail::subscribe_wire(socket, feed, received))
+                if (!event.greeted)
                     session.finish("subscribe_failed");
                 session.changed.notify_all();
                 break;
-            case ix::WebSocketMessageType::Error: {
-                const int code = msg->errorInfo.http_status;
+            case Kind::refused: {
+                const int code = event.number;
                 const bool limited = code == 429 || code == 418;
                 session.finish((limited ? "rate_limited_" : "connection_error_") + std::to_string(code),
-                               limited ? std::optional<Millis>(delay) : std::nullopt);
+                               limited ? std::optional<Millis>(event.retry_after_ms) : std::nullopt);
                 break;
             }
-            case ix::WebSocketMessageType::Close:
-                session.finish("connection_closed_" + std::to_string(msg->closeInfo.code));
+            case Kind::closed:
+                session.finish("connection_closed_" + std::to_string(event.number));
                 break;
-            case ix::WebSocketMessageType::Message: {
+            case Kind::message: {
                 // A codec can fetch a REST seed before applying the first delta.
                 lock.unlock();
-                auto frame = feed.decode(msg->str, received);
+                auto frame = feed.decode(event.text, received);
                 lock.lock();
                 if (session.finished || Clock::now() >= deadline || producer.stopped())
                     return;
@@ -289,7 +258,7 @@ string run_session(Producer &producer, WireFeed &feed, const string &endpoint, b
                     session.finish("snapshot_timeout");
                     break;
                 }
-                if (!detail::reply_wire(socket, frame.reply)) {
+                if (!detail::reply_wire(send, frame.reply)) {
                     session.finish("heartbeat_reply_failed");
                     break;
                 }
@@ -307,8 +276,6 @@ string run_session(Producer &producer, WireFeed &feed, const string &endpoint, b
                 }
                 break;
             }
-            default:
-                break;
             }
         } catch (const WireSubscriptionRejected &error) {
             if (!lock.owns_lock())
@@ -323,12 +290,26 @@ string run_session(Producer &producer, WireFeed &feed, const string &endpoint, b
                 lock.lock();
             session.finish(managed_wire ? "invalid_wire_frame" : e.what());
         }
-    });
-    // Join both workers before any state captured by the callbacks can be destroyed.
-    SessionThreads threads{session, socket};
+    };
+    // The connection has a thread to itself, which receives, decodes and
+    // publishes each book.
+    std::optional<detail::WireSocket> socket;
+    // Stops the connection before any state its handler uses can be destroyed.
+    SessionEnd end{session, socket, {}};
+    socket.emplace(detail::WireSocket::Settings{.endpoint = endpoint,
+                                                .max_message_bytes = 32ULL * 1024 * 1024,
+                                                .handshake_seconds = 5,
+                                                .ping_seconds = heartbeat.enabled() ? 0 : 10,
+                                                .omit_origin = feed.omit_origin},
+                   cooldown, detail::wire_greeting(feed),
+                   [&](const detail::WireSocket::Event &event, const Send &send) {
+                       std::unique_lock lock(session.mutex);
+                       if (!session.finished && !producer.stopped() && Clock::now() < deadline)
+                           handle(event, send, lock);
+                   });
     if (managed_wire || heartbeat.enabled()) {
-        // Catalog refresh can block synchronously while the socket still needs supervision.
-        threads.watchdog = std::thread([&] {
+        // Catalog refresh can block this thread while the connection still needs supervision.
+        end.supervisor = std::thread([&] {
             std::unique_lock lock(session.mutex);
             while (!session.finished && !producer.stopped() && Clock::now() < deadline) {
                 const auto now = Clock::now();
@@ -344,7 +325,7 @@ string run_session(Producer &producer, WireFeed &feed, const string &endpoint, b
                     break;
                 }
                 try {
-                    if (!heartbeat.tick(socket, now)) {
+                    if (!heartbeat.tick(*socket, now)) {
                         session.finish("heartbeat_send_failed");
                         break;
                     }
@@ -357,7 +338,6 @@ string run_session(Producer &producer, WireFeed &feed, const string &endpoint, b
             }
         });
     }
-    socket.start();
     std::exception_ptr terminal_error;
     {
         std::unique_lock lock(session.mutex);
@@ -401,7 +381,7 @@ string run_session(Producer &producer, WireFeed &feed, const string &endpoint, b
         }
         session.finished = true;
     }
-    threads.shutdown(managed_wire);
+    end.stop();
     if (terminal_error)
         std::rethrow_exception(terminal_error);
     return session.reason;

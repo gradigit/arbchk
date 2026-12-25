@@ -114,6 +114,15 @@ void broken_pipe() {
     require(rc == 1 && !errors.str().empty(), "EPIPE incorrectly succeeded");
 }
 
+// How long a producer may take to notice a stalled reader. Serializing the
+// 4 MiB row dominates in unoptimized and instrumented builds, where it took
+// 2.5 to 3.8 s on a busy machine.
+#if defined(__OPTIMIZE__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+constexpr auto stall_limit = 1500ms;
+#else
+constexpr auto stall_limit = 10000ms;
+#endif
+
 void stalled_pipe(bool drip) {
     Pipe p;
     std::ostringstream errors;
@@ -126,8 +135,11 @@ void stalled_pipe(bool drip) {
         const int flags = fcntl(p.fds[0], F_GETFL);
         require(fcntl(p.fds[0], F_SETFL, flags | O_NONBLOCK) != -1, "test reader flags");
         reader = std::thread([&] {
+            // Keep reading for as long as the producer may take: it writes
+            // nothing until the row is serialized.
             char buf[8192];
-            for (int i = 0; i < 200 && !done.load(); ++i) {
+            const auto give_up = std::chrono::steady_clock::now() + stall_limit;
+            while (!done.load() && std::chrono::steady_clock::now() < give_up) {
                 std::this_thread::sleep_for(10ms);
                 if (read(p.fds[0], buf, sizeof buf) > 0)
                     ++positive_reads;
@@ -144,7 +156,7 @@ void stalled_pipe(bool drip) {
     if (reader.joinable())
         reader.join();
     const auto tail = read_all(p.fds[0]);
-    require(rc == 1 && !errors.str().empty() && elapsed < 1500ms, "slow pipe failed to stop");
+    require(rc == 1 && !errors.str().empty() && elapsed < stall_limit, "slow pipe failed to stop");
     require(!drip || positive_reads > 0, "slow-reader test did not drain any bytes");
     require(tail.find('\n') == string::npos, "truncated output included a commit delimiter");
 }

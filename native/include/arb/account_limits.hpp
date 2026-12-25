@@ -8,26 +8,26 @@
 namespace arb {
 struct AccountTransferLeg {
     string withdraw_venue, deposit_venue, asset, chain_id, asset_identity;
-    mpq_class debited_amount;
+    Rational debited_amount;
 };
 
 struct AccountOpeningDebit {
     string venue, asset;
-    mpq_class amount;
+    Rational amount;
 };
 
 class AccountLimits {
     struct Route {
         std::optional<bool> account, counterparty, address, travel_rule;
-        std::optional<mpq_class> per_transfer_max;
+        std::optional<Rational> per_transfer_max;
     };
 
     struct AssetLimit {
-        std::optional<mpq_class> spendable, quota_units_per_asset;
+        std::optional<Rational> spendable, quota_units_per_asset;
     };
 
     struct Outbound {
-        std::optional<mpq_class> daily_remaining;
+        std::optional<Rational> daily_remaining;
         std::map<string, AssetLimit> assets;
     };
 
@@ -35,7 +35,7 @@ class AccountLimits {
     Millis observed_at_ms_ = 0, expires_at_ms_ = 0;
     std::map<RouteKey, Route> routes_;
     std::map<string, Outbound> outbound_;
-    std::map<std::pair<string, string>, mpq_class> trading_balances_;
+    std::map<std::pair<string, string>, Rational> trading_balances_;
 
     AccountLimits() = default;
     friend AccountLimits parse_account_limits(const string &, Millis);

@@ -1,7 +1,10 @@
 #include "arb/wire.hpp"
 
+#include "wire_fast.hpp"
+
 #include <algorithm>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
@@ -22,6 +25,75 @@ std::uint64_t unsigned_field(const Json &value, const char *field) {
     if (!value.is_number_unsigned())
         throw std::runtime_error(string("invalid Binance ") + field);
     return value.get<std::uint64_t>();
+}
+
+struct FastDepth {
+    std::uint64_t sequence = 0;
+    Ladder bids{true}, asks{false};
+};
+
+// A partial-depth frame in its usual form: {"stream":S,"data":{"lastUpdateId":N,
+// "bids":[["p","q"],...],"asks":[...]}} with an optional "s" naming the symbol.
+// Anything else is declined (see wire_fast.hpp).
+bool fast_depth(fast::Reader &reader, std::string_view raw, std::string_view stream, std::string_view symbol,
+                FastDepth &out) {
+    using namespace fast;
+    json::document document;
+    json::object root;
+    if (raw.size() > max_frame_bytes || reader.open(raw).get(document) || document.get_object().get(root))
+        return false;
+    out.bids.reserve(depth);
+    out.asks.reserve(depth);
+    bool have_stream = false, have_data = false;
+    for (auto field : root) {
+        std::string_view key;
+        json::value value;
+        if (field.escaped_key().get(key) || field.value().get(value))
+            return false;
+        if (key == "stream" && !have_stream) {
+            std::string_view name;
+            if (value.get_string().get(name) || name != stream)
+                return false;
+            have_stream = true;
+        } else if (key == "data" && !have_data) {
+            json::object data;
+            if (value.get_object().get(data))
+                return false;
+            bool have_sequence = false, have_bids = false, have_asks = false, have_symbol = false;
+            for (auto item : data) {
+                std::string_view name;
+                json::value inner;
+                if (item.escaped_key().get(name) || item.value().get(inner))
+                    return false;
+                if (name == "lastUpdateId" && !have_sequence) {
+                    if (inner.get_uint64().get(out.sequence))
+                        return false;
+                    have_sequence = true;
+                } else if (name == "bids" && !have_bids) {
+                    if (!read_string_levels(inner, out.bids, depth))
+                        return false;
+                    have_bids = true;
+                } else if (name == "asks" && !have_asks) {
+                    if (!read_string_levels(inner, out.asks, depth))
+                        return false;
+                    have_asks = true;
+                } else if (name == "s" && !have_symbol) {
+                    std::string_view text;
+                    if (inner.get_string().get(text) || text != symbol)
+                        return false;
+                    have_symbol = true;
+                } else {
+                    return false;
+                }
+            }
+            if (!have_sequence || !have_bids || !have_asks)
+                return false;
+            have_data = true;
+        } else {
+            return false;
+        }
+    }
+    return have_stream && have_data && document.at_end();
 }
 } // namespace
 
@@ -48,8 +120,35 @@ WireFeed make_binance_spot_wire(const string &base_endpoint, const string &produ
         feed.endpoint = base_endpoint + "?streams=" + escape(lower(symbol)) + channel;
     }
     if (book) {
-        feed.decode = [stream, symbol, previous = Json{}](const string &raw, Millis received) mutable {
-            auto frame = parse_wire(raw);
+        // The last published frame is kept as text: it is read again only when a
+        // later frame repeats its update ID.
+        struct State {
+            fast::Reader reader;
+            std::optional<std::uint64_t> sequence;
+            string frame;
+        };
+        feed.decode = [stream, symbol, state = std::make_shared<State>()](const string &raw,
+                                                                          Millis received) {
+            // Each message replaces the published window. Its update ID can
+            // jump and the partial-depth payload has no exchange timestamp.
+            const auto publish = [&](Book book, std::uint64_t sequence) {
+                WireFrame result;
+                result.book = std::move(book);
+                result.sequence = sequence;
+                result.confirmed = true;
+                state->sequence = sequence;
+                state->frame = raw;
+                return result;
+            };
+            if (FastDepth quick; fast::enabled() && fast_depth(state->reader, raw, stream, symbol, quick) &&
+                                 (!state->sequence || quick.sequence > *state->sequence)) {
+                fast::count_frame();
+                return publish(
+                    wire_book(std::move(quick.bids), std::move(quick.asks), std::nullopt, received, depth),
+                    quick.sequence);
+            }
+
+            const auto frame = parse_wire(raw);
             const auto &data = binance_data(frame, stream);
             if (data.contains("s") && data.at("s") != symbol)
                 throw std::runtime_error("unexpected Binance depth symbol");
@@ -58,25 +157,17 @@ WireFeed make_binance_spot_wire(const string &base_endpoint, const string &produ
             const auto &asks = data.at("asks");
             if (bids.size() > depth || asks.size() > depth)
                 throw std::runtime_error("Binance partial depth exceeds subscription limit");
-            if (!previous.is_null()) {
-                const auto last = previous.at("lastUpdateId").get<std::uint64_t>();
-                if (sequence < last)
+            if (state->sequence) {
+                if (sequence < *state->sequence)
                     throw std::runtime_error("Binance depth update ID regressed");
-                if (sequence == last) {
-                    if (bids != previous.at("bids") || asks != previous.at("asks"))
+                if (sequence == *state->sequence) {
+                    const auto previous = parse_wire(state->frame);
+                    if (bids != previous.at("data").at("bids") || asks != previous.at("data").at("asks"))
                         throw std::runtime_error("conflicting Binance depth update ID");
                     return WireFrame{};
                 }
             }
-
-            // Each message replaces the published window. Its update ID can
-            // jump and the partial-depth payload has no exchange timestamp.
-            WireFrame result;
-            result.book = wire_book(bids, asks, std::nullopt, received, depth);
-            result.sequence = sequence;
-            result.confirmed = true;
-            previous = std::move(frame.at("data"));
-            return result;
+            return publish(wire_book(bids, asks, std::nullopt, received, depth), sequence);
         };
     } else {
         feed.decode = [stream, symbol, subscribe, previous = Json{}](const string &raw, Millis) mutable {

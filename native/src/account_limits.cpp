@@ -117,7 +117,7 @@ std::optional<bool> read_eligibility(const Json &record, const char *key) {
     return value.get<bool>();
 }
 
-std::optional<mpq_class> read_amount(const Json &value, bool strictly_positive = false) {
+std::optional<Rational> read_amount(const Json &value, bool strictly_positive = false) {
     if (value.is_null())
         return {};
     try {
@@ -153,8 +153,8 @@ struct Assessment {
             issue(denied, true);
     }
 
-    void check_limit(const std::optional<mpq_class> &limit, const mpq_class &debit,
-                     const char *missing, const char *exceeded) {
+    void check_limit(const std::optional<Rational> &limit, const Rational &debit, const char *missing,
+                     const char *exceeded) {
         if (!limit)
             issue(missing);
         else if (debit > *limit)
@@ -174,7 +174,7 @@ struct Assessment {
 };
 
 struct QuotaUsage {
-    mpq_class known_total;
+    Rational known_total;
     bool incomplete = false;
 };
 
@@ -276,7 +276,7 @@ Json assess_account_limits(const AccountLimits *limits, std::span<const AccountT
         result.issue("public_transfer_legs_unavailable");
 
     if (result.reasons.empty()) {
-        std::map<std::pair<string, string>, mpq_class> total_debits;
+        std::map<std::pair<string, string>, Rational> total_debits;
         std::map<string, QuotaUsage> total_quota;
         for (const auto &leg : legs) {
             if (!valid_leg(leg))
@@ -354,7 +354,7 @@ Json assess_opening_balances(const AccountLimits *limits, std::span<const Accoun
         result.issue("opening_debits_unavailable");
 
     if (result.reasons.empty()) {
-        std::map<std::pair<string, string>, mpq_class> required;
+        std::map<std::pair<string, string>, Rational> required;
         for (const auto &debit : debits) {
             if (debit.amount <= 0 || !valid_venue(debit.venue) || !valid_asset(debit.asset))
                 result.issue("opening_debit_invalid");

@@ -114,7 +114,7 @@ struct BitfinexLevel {
     string price, amount;
 };
 
-using BitfinexSide = std::map<mpq_class, BitfinexLevel>;
+using BitfinexSide = std::map<Rational, BitfinexLevel>;
 
 void update_bitfinex_level(BitfinexSide &bids, BitfinexSide &asks, const Json &row, bool snapshot) {
     require(row.is_array() && row.size() >= 3, "invalid Bitfinex price level");

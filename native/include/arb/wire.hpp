@@ -42,12 +42,23 @@ string wire_product(const string &venue, const string &base, const string &quote
 std::size_t live_depth_limit(const string &venue);
 WireFeed make_wire_feed(const string &venue, const string &product, bool book, const Get &get,
                         const Market *market = nullptr);
+// Kraken and Coinbase keep their books with their own decoders (kraken_l2.hpp,
+// coinbase_l2.hpp); these are the feeds that carry them.
+WireFeed make_kraken_book_wire(const string &product);
+WireFeed make_coinbase_book_wire(const string &product);
 WireFeed make_lbank_wire(const string &product, bool book, const Get &get);
 WireFeed make_bitstamp_wire(const string &product, bool book, const Get &get);
 
 // Both ladders must be complete, sorted, two-sided, positive and uncrossed.
 // Validate all supplied levels before publishing at most limit on either side.
 Book wire_book(Json bids, Json asks, std::optional<Millis> exchange_ms, Millis received, std::size_t limit);
+// The same publication checks for sides a codec already maintains as ladders.
+Book wire_book(Ladder bids, Ladder asks, std::optional<Millis> exchange_ms, Millis received,
+               std::size_t limit);
+// Tests switch the fast frame decoders off to compare them with the reference
+// decoders, and read how many frames the fast ones handled.
+void wire_fast_decoding(bool enabled) noexcept;
+std::uint64_t wire_fast_frames() noexcept;
 Json wire_trade(const Json &id, const Json &price, const Json &amount, Millis exchange_ms, Json side,
                 const string &side_basis);
 } // namespace arb
