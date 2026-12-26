@@ -24,6 +24,7 @@
 
 ### Changed
 
+- A spot market whose venue publishes neither order permissions nor a restriction (Upbit, Bithumb, GOPAX, Digital X) is priced, with `taker_basis: "assumed"` on its legs and book rows. It was left out as `restricted`, so no route with one of these venues could be priced. A published restriction still leaves a market out, and `--require-confirmed-taker` (`require_confirmed_taker` in MCP) restores the old rule.
 - Documented the nested-member meaning of `--max-rows` and the 0/1/2 exit-status contract.
 - `arb-check --help` is now a one-page index (about 3 kB, down from 8 kB); the option lists moved to each command's own help.
 - `fee_provenance` and `venue_fee_bps` in `scan`, `routes`, `premium`, `quotes`, `live` and `observe` output list the venues the command asked, no longer every adapter that has a default fee (about 6 kB less per result).
@@ -37,6 +38,7 @@
 
 ### Fixed
 
+- A budget decision with no priced plan reported `blocker: null`. It now names the market that was left out or the reason routes were excluded, with the observed and allowed skew for a clock gap.
 - A crash no longer leaves the terminal in `tui`'s hands. On a fault, an abort or an exception that nothing catches (on any thread), the alternate screen is left, the cursor shown, the keyboard mode popped, mouse reporting and bracketed paste switched off and the line discipline put back before the process dies with the signal it would have died with.
 - The executable asks the machine it runs on for the C library and for nothing else. It still loaded `libzstd.so.1`: OpenSSL's zstd dependency was linked from the shared library although the archive was named. A test now reads the dependencies of the built program.
 

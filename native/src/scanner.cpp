@@ -358,11 +358,12 @@ bool supplies_fx(const Market &fx, const Market &asset, const string &report_quo
 }
 
 bool regional_asset(const Market &market, const ScanOptions &opts) {
-    return market.type == "spot" && market.base == opts.asset && taker_allowed(market);
+    return market.type == "spot" && market.base == opts.asset &&
+           taker_allowed(market, opts.pricing);
 }
 
 bool regional_fx(const Market &market, const State &state, const ScanOptions &opts) {
-    return market.type == "spot" && taker_allowed(market) &&
+    return market.type == "spot" && taker_allowed(market, opts.pricing) &&
            std::ranges::any_of(state.observations, [&](const Observation &entry) {
                return regional_asset(entry.market, opts) && supplies_fx(market, entry.market, opts.report_quote);
            });

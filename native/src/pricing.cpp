@@ -282,11 +282,21 @@ bool distinct_liquidity(const PriceInput &a, const PriceInput &b) {
     return independent_sources(a, market_liquidity_source(a), b, market_liquidity_source(b));
 }
 
-bool taker_allowed(const Market &market) {
-    if (!market.tradable || !market.details.is_object() || restricted(market.details))
-        return false;
-    const auto f = market.details.find("order_flags");
-    return f == market.details.end() || (f->is_object() && !restricted(*f));
+const char *taker_basis(const Market &market) {
+    if (!market.details.is_object() || restricted(market.details))
+        return "unavailable";
+    const auto flags = market.details.find("order_flags");
+    if (flags != market.details.end() && (!flags->is_object() || restricted(*flags)))
+        return "unavailable";
+    if (market.tradable)
+        return "confirmed";
+    const auto status = market.details.find("taker_status");
+    return status != market.details.end() && *status == "unknown" ? "assumed" : "unavailable";
+}
+
+bool taker_allowed(const Market &market, const PricingOptions &options) {
+    const std::string_view basis = taker_basis(market);
+    return basis == "confirmed" || (basis == "assumed" && !options.require_confirmed_taker);
 }
 
 string detail::SpreadPricing::qualify(PreparedSpotBook &p, const Market &market, const Book &book,
@@ -296,7 +306,7 @@ string detail::SpreadPricing::qualify(PreparedSpotBook &p, const Market &market,
     if (p.operator_id.empty() || p.venue.empty() || market.id.empty() || market.base.empty() ||
         market.quote.empty() || market.base == market.quote || !market.details.is_object())
         return "invalid_metadata";
-    if (!taker_allowed(market))
+    if (!taker_allowed(market, options_))
         return "restricted";
     auto window = observed_window(book, as_of);
     if (!window)
@@ -371,6 +381,7 @@ detail::PreparedSpotBook detail::SpreadPricing::prepare(const string &venue, con
                                                         Millis as_of) const {
     PreparedSpotBook p{venue, operator_id, market.id, market.base, market.quote};
     try {
+        p.taker_basis = arb::taker_basis(market);
         p.quality = qualify(p, market, book, as_of);
     } catch (const std::invalid_argument &) {
         p.quality = "invalid_book_or_metadata";
@@ -476,6 +487,8 @@ Json detail::SpreadPricing::report(std::span<const PreparedSpotBook *const> inpu
                             {"fee_adjusted_quote", std::move(net)},
                             {"buy_fee_bps", fee_text(buy.fee)},
                             {"sell_fee_bps", fee_text(sell.fee)},
+                            {"buy_taker_basis", buy.taker_basis},
+                            {"sell_taker_basis", sell.taker_basis},
                             {"identity_basis", pinned ? "operator_pinned" : "normalized_ticker"},
                             {"base_identity", pinned ? Json(buy.base_id) : Json(nullptr)},
                             {"quote_identity", pinned ? Json(buy.quote_id) : Json(nullptr)},

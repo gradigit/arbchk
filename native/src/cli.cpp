@@ -94,6 +94,9 @@ constexpr Option identity_file{"--identity-file", "FILE",
                                "Asset identity pins: venue -> market ID -> base_identity, quote_identity"};
 constexpr Option require_identity{"--require-identity", "",
                                   "Compare only markets whose two currencies have matching pins"};
+constexpr Option require_confirmed_taker{
+    "--require-confirmed-taker", "",
+    "Leave out markets whose venue does not publish that it takes taker orders"};
 constexpr Option max_age{"--max-age", "SECONDS", "Oldest book that is compared (default 15)"};
 constexpr Option max_age_ms{"--max-age-ms", "N", "The same bound in milliseconds, in place of --max-age"};
 constexpr Option max_skew{"--max-skew", "SECONDS",
@@ -119,7 +122,7 @@ constexpr Option input{"--input", "FILE", "JSON document to read"};
 const Options selection = {venues, preset, allowlist};
 const Options fees = {fee_bps,      venue_fee, maker,       maker_fee_bps, venue_maker_fee,
                       fee_currency, volume,    fee_profile, fee_group};
-const Options identity = {identity_file, require_identity};
+const Options identity = {identity_file, require_identity, require_confirmed_taker};
 const Options clocks = {max_age, max_age_ms, max_skew, max_skew_ms};
 const Options fetching = {max_markets, tape, no_transfers, timeout, jobs};
 const Options budgeting = {budget, report_quote, korea_overseas, account_limits};
@@ -140,6 +143,7 @@ const Options streaming = {worded(quote, "Common quote currency of the selected 
                            fee_group,
                            identity_file,
                            require_identity,
+                           require_confirmed_taker,
                            max_age,
                            max_age_ms,
                            max_skew,

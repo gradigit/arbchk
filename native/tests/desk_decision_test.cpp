@@ -76,9 +76,57 @@ const Json &resolve(const Json &report, const Json &loc) {
         throw std::runtime_error("snapshot locator must point to line 1");
     return report.at(Json::json_pointer(loc.at("pointer").get<string>()));
 }
+
+Json book_row(const char *venue, const char *role, const char *region, const char *quality, Millis at) {
+    return {{"venue", venue}, {"market_id", "ABC"}, {"role", role}, {"region", region}, {"quality", quality},
+            {"taker_basis", "confirmed"}, {"window_oldest_ms", at}, {"window_latest_ms", at}};
+}
+
+// A snapshot with books but no plan names what kept them from being priced.
+void unpriced_snapshot_names_the_cause() {
+    auto report = snapshot();
+    auto &capacity = mixed(report);
+    for (const auto *key : {"allocation_at_target", "allocation"})
+        capacity[key] = {{"status", "unavailable"}, {"reason", "no_qualified_fill"}};
+    capacity["rebalance_candidate"] = {{"status", "none_found"}, {"reason", "no_modeled_base_candidate"}};
+    capacity["max_skew_ms"] = 2000;
+    auto &coverage = capacity["coverage"];
+    coverage["books"] = {book_row("bithumb", "asset", "korea", "usable", 95000),
+                         book_row("bithumb", "fx", "korea", "usable", 99500),
+                         book_row("gate", "asset", "overseas", "usable", 99600)};
+    coverage["exclusions"] = {{"clock_skew", 2}, {"market_scope", 9}};
+    const auto skewed = desk_decision(report, 100500).at("blocker");
+    check(skewed.at("reason") == "clock_skew" && skewed.at("observed_skew_ms") == 4600 &&
+              skewed.at("max_skew_ms") == 2000 && resolve(report, skewed.at("evidence")) == 2,
+          "a clock gap is named with its size and limit");
+
+    coverage["books"][0]["quality"] = "restricted";
+    coverage["books"][0]["taker_basis"] = "assumed";
+    const auto strict = desk_decision(report, 100500).at("blocker");
+    check(strict.at("kind") == "market" && strict.at("reason") == "restricted" && strict.at("venue") == "bithumb" &&
+              strict.at("action") == "Drop --require-confirmed-taker to price bithumb ABC" &&
+              resolve(report, strict.at("evidence")) == "restricted",
+          "a book left out by the strict option is named");
+    coverage["books"][0]["taker_basis"] = "unavailable";
+    check(desk_decision(report, 100500).at("blocker").at("action") == "Wait for bithumb ABC to take taker orders",
+          "a published restriction is not described as an option");
+    coverage["books"][0].erase("taker_basis");
+    check(desk_decision(report, 100500).at("blocker").at("action") == "Check whether bithumb ABC takes taker orders",
+          "an older capture does not claim a published restriction");
+
+    coverage["books"].erase(0);
+    check(desk_decision(report, 100500).at("blocker").at("reason") == "missing_asset_book", "a missing side is named");
+    const auto expired = desk_decision(report, 200000);
+    check(expired.at("blocker").at("kind") == "snapshot" &&
+              expired.at("captured_blocker").at("reason") == "missing_asset_book",
+          "an expired snapshot still asks for a refresh first");
+    coverage.erase("books");
+    check(desk_decision(report, 100500).at("blocker").is_null(), "an older capture without book rows stays unknown");
+}
 } // namespace
 
 void test_desk_decision() {
+    unpriced_snapshot_names_the_cause();
     auto report = snapshot();
     auto decision = desk_decision(report, 105000);
     check(decision.at("status") == "current" && decision.at("budget_quote") == "1000000" &&

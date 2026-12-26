@@ -60,7 +60,7 @@ string prepare(Prepared &p, const PriceInput &input, const PricingOptions &optio
         return "non_spot";
     if (input.venue.empty() || input.operator_id.empty() || market.id.empty() || !market.details.is_object())
         return "invalid_metadata";
-    if (!taker_allowed(market))
+    if (!taker_allowed(market, options))
         return "restricted";
     const auto window = observed_window(input.book, options.as_of);
     if (!window)

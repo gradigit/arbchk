@@ -352,6 +352,8 @@ Json preview(const Json &route, size_t line) {
             {"sell", short_value(field(field(route, "sell"), "venue"))},
             {"buy_fee_bps", short_value(field(field(route, "buy"), "fee_bps"))},
             {"sell_fee_bps", short_value(field(field(route, "sell"), "fee_bps"))},
+            {"buy_taker_basis", short_value(field(field(route, "buy"), "taker_basis"))},
+            {"sell_taker_basis", short_value(field(field(route, "sell"), "taker_basis"))},
             {"pricing", short_value(field(adjusted, "status"))},
             {"profit_after_trading_fees", short_value(field(adjusted, "profit"))},
             {"bps", short_value(field(adjusted, "bps"))},

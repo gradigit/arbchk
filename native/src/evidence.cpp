@@ -1218,7 +1218,8 @@ Json decision(Source &source, const std::filesystem::path &path) {
         const auto &rows = field(report, "spot_spreads");
         for (std::size_t i = 0; i < rows.size() && i < 8; ++i) {
             auto brief = select(rows[i], {"buy_venue", "sell_venue", "quote", "size", "gross_bps", "gross_quote",
-                                          "fee_adjusted_quote", "classification", "identity_basis"});
+                                          "fee_adjusted_quote", "classification", "identity_basis",
+                                          "buy_taker_basis", "sell_taker_basis"});
             brief["evidence"] = {{"pointer", child("/spot_spreads", std::to_string(i))}};
             spreads.push_back(std::move(brief));
         }
@@ -1976,7 +1977,8 @@ Json replay(const Options &o, Source &source, const std::filesystem::path &path)
         market.base = book.base;
         market.quote = book.quote;
         market.type = "spot";
-        market.tradable = true;
+        // A capture does not record order permissions, so replay cannot confirm them.
+        market.details = {{"taker_status", "unknown"}};
         Book priced;
         priced.bids = book.bids;
         priced.asks = book.asks;

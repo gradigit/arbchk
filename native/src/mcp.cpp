@@ -90,7 +90,10 @@ const Arguments pricing = {
     {"fee_bps", "--fee-bps", Kind::decimal,
      "Taker fee per leg in basis points, overriding the venue defaults."},
     {"venue_fee", "--venue-fee", Kind::map, "Per-venue taker fee in basis points, as {adapter_id: bps}."},
-    {"volume", "--volume", Kind::decimal, "30-day quote volume used to pick each venue's fee tier."}};
+    {"volume", "--volume", Kind::decimal, "30-day quote volume used to pick each venue's fee tier."},
+    {"require_confirmed_taker", "--require-confirmed-taker", Kind::flag,
+     "Leave out markets whose venue does not publish that it takes taker orders. By default they are "
+     "priced with taker_basis \"assumed\"."}};
 
 const Arguments freshness = {
     {"max_age_ms",

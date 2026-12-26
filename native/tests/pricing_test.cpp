@@ -278,6 +278,30 @@ void integer_oracle() {
 }
 } // namespace
 
+void unconfirmed_taker_permission() {
+    auto buy = book("x", "90", "100");
+    const auto sell = book("y", "110", "120");
+    auto opts = options();
+    buy.market.tradable = false;
+    buy.market.details = {{"taker_status", "unknown"}, {"market_warning", "NONE"}};
+    const auto result = price_spreads({buy, sell}, opts);
+    const auto &row = only_spread(result);
+    check(row.at("buy_taker_basis") == "assumed" && row.at("sell_taker_basis") == "confirmed",
+          "an unpublished permission is priced and labelled");
+    opts.require_confirmed_taker = true;
+    excluded(buy, sell, opts, "unpublished permission under the strict option");
+    opts.require_confirmed_taker = false;
+    for (const char *flag : {"post_only", "cancel_only", "trading_disabled"}) {
+        buy.market.details = {{"taker_status", "unknown"}, {flag, true}};
+        excluded(buy, sell, opts, string("published restriction ") + flag);
+        check(string(taker_basis(buy.market)) == "unavailable", "a restriction outranks an assumption");
+    }
+    for (const auto &details : {Json{{"taker_status", "disabled"}}, Json{{"taker_status", 1}}, Json::object(), Json()}) {
+        buy.market.details = details;
+        check(!taker_allowed(buy.market, opts), "only an explicit unknown status is assumed");
+    }
+}
+
 void test_pricing() {
     decimal_input_contract();
     exact_costs_and_fees();
@@ -285,5 +309,6 @@ void test_pricing() {
     quote_settlement();
     malformed_books_and_clocks();
     venue_order_rules();
+    unconfirmed_taker_permission();
     integer_oracle();
 }

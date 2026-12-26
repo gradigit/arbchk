@@ -805,6 +805,7 @@ int run(int argc, char **argv, std::ostream &out, std::ostream &err) {
     opts.pricing.max_age_ms = clock_budget(v, "--max-age", 15, 1);
     opts.pricing.max_skew_ms = clock_budget(v, "--max-skew", 2, 0);
     opts.pricing.require_verified_identity = v.contains("--require-identity");
+    opts.pricing.require_confirmed_taker = v.contains("--require-confirmed-taker");
     if (v.contains("--identity-file"))
         opts.identities = pins(value(v, "--identity-file", ""));
     if (v.contains("--fee-bps")) {
