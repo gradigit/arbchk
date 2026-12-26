@@ -296,7 +296,35 @@ void smaller_candidate_respects_observed_chain_cap() {
 }
 } // namespace
 
+void unconfirmed_korean_books_are_priced() {
+    std::vector<PriceInput> books = {market("bithumb", "ABC", "KRW", "139000", "140000", "100"),
+                                     market("bithumb", "USDT", "KRW", "1400", "1401", "100000"),
+                                     market("gate", "ABC", "USDT", "110", "111", "100")};
+    for (auto *book : {&books[0], &books[1]}) {
+        book->market.tradable = false;
+        book->market.details["taker_status"] = "unknown";
+    }
+    auto opt = options();
+    const auto priced = price_mixed_capacity(books, opt, "ABC", "USDT", "1000", {}, true);
+    const auto &coverage = priced.at("coverage");
+    check(priced.at("allocation").at("net_profit_quote") == "100" && coverage.at("assumed_taker_books") == 2,
+          "books without published permissions are priced and counted");
+    for (const auto &row : coverage.at("books")) {
+        const bool confirmed = row.at("venue") == "gate";
+        check(row.at("quality") == "usable" && row.at("taker_eligible_confirmed") == confirmed &&
+                  row.at("taker_basis") == (confirmed ? "confirmed" : "assumed"),
+              "an assumed book is never reported as confirmed");
+    }
+    opt.require_confirmed_taker = true;
+    const auto strict = price_mixed_capacity(books, opt, "ABC", "USDT", "1000", {}, true);
+    check(strict.at("allocation").at("status") == "unavailable" &&
+              strict.at("coverage").at("book_quality").at("restricted") == 2 &&
+              strict.at("coverage").at("assumed_taker_books") == 0,
+          "the strict option leaves them out");
+}
+
 void test_mixed_capacity() {
+    unconfirmed_korean_books_are_priced();
     enclosing_book_window_uses_full_skew();
     asset_book_cap_respects_scope();
     overseas_buy_shared_korean_asks();

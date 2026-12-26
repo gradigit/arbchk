@@ -72,7 +72,8 @@ Json describe(const PriceInput &input, const string &quality,
                  {"market_id", input.market.id},
                  {"base", input.market.base},
                  {"quote", input.market.quote},
-                 {"quality", quality}});
+                 {"quality", quality},
+                 {"taker_basis", taker_basis(input.market)}});
     return json;
 }
 
@@ -134,7 +135,7 @@ string qualify_fx(FxBook &fx, const PricingOptions &options) {
         return "invalid_metadata";
     if (missing_book(input.book))
         return "missing_book";
-    if (!taker_allowed(input.market))
+    if (!taker_allowed(input.market, options))
         return "restricted";
     fx.window = observed_window(input.book, options.as_of);
     if (!fx.window)

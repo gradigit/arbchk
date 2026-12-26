@@ -23,6 +23,9 @@ struct PricingOptions {
     std::map<string, string> venue_fee_currency;
     Millis max_age_ms = 15000, max_skew_ms = 2000, as_of = 0;
     bool require_verified_identity = false;
+    // Price only markets whose venue publishes that it takes taker orders. Otherwise a market
+    // with taker_status "unknown" is priced too, and labelled "assumed".
+    bool require_confirmed_taker = false;
 };
 
 // At most 64 mantissa digits and an explicit exponent between -128 and 128.
@@ -37,7 +40,10 @@ Millis observation_skew(ObservationWindow a, ObservationWindow b);
 std::optional<Rational> resolve_fee(const PricingOptions &, const string &venue); // fractional rate
 string market_liquidity_source(const PriceInput &);
 bool distinct_liquidity(const PriceInput &, const PriceInput &);
-bool taker_allowed(const Market &);
+// "confirmed", "assumed" (the venue publishes no order permissions and no restriction)
+// or "unavailable".
+const char *taker_basis(const Market &);
+bool taker_allowed(const Market &, const PricingOptions &);
 bool size_allowed(const Json &details, const Rational &size);
 bool notional_allowed(const Json &details, const Rational &amount);
 
@@ -93,6 +99,7 @@ struct PreparedSpotBook {
     string source, base_id, quote_id, quote_settlement;
     ObservationWindow window{};
     bool base_fee = false;
+    const char *taker_basis = "unavailable";
     std::optional<Rational> buy, sell, min_notional, max_notional, fee;
 };
 

@@ -343,6 +343,87 @@ Json cost_blocker(const Json &closure, const string &path) {
     return nullptr;
 }
 
+// Why no plan could be priced: a book that was left out, or the most frequent
+// reason that the routes between usable books were.
+Json pricing_blocker(const Json &mixed) {
+    const auto &coverage = field(mixed, "coverage");
+    const auto &books = field(coverage, "books");
+    if (!books.is_array())
+        return nullptr;
+    const auto path = mixed_path + "/coverage";
+    const auto excluded = [&](const char *role, const char *region) -> Json {
+        for (size_t i = 0; i < books.size(); ++i) {
+            const auto &book = books[i];
+            const auto venue = value(book, "venue"), market = value(book, "market_id"), reason = value(book, "quality");
+            if (field(book, "role") != role || (region && field(book, "region") != region) || reason == "usable" ||
+                reason.empty() || venue.empty())
+                continue;
+            const auto name = venue + " " + market;
+            string action = "Check " + name + " / " + words(reason);
+            if (reason == "restricted") {
+                const auto basis = value(book, "taker_basis");
+                action = basis == "assumed"       ? "Drop --require-confirmed-taker to price " + name
+                         : basis == "unavailable" ? "Wait for " + name + " to take taker orders"
+                                                  : "Check whether " + name + " takes taker orders"; // older capture
+            } else if (reason == "missing_fee")
+                action = "Supply a taker fee for " + venue;
+            else if (reason == "stale")
+                action = "Refresh " + name + ", or raise --max-age";
+            return {{"kind", "market"}, {"reason", reason}, {"venue", venue}, {"market_id", market},
+                    {"action", action}, {"evidence", locator(path + "/books/" + std::to_string(i) + "/quality")}};
+        }
+        return nullptr;
+    };
+    size_t korean = 0, overseas = 0;
+    Millis oldest = 0, latest = 0;
+    for (const auto &book : books) {
+        if (field(book, "quality") != "usable")
+            continue;
+        if (field(book, "role") == "asset")
+            ++(field(book, "region") == "korea" ? korean : overseas);
+        oldest = earlier(oldest, stamp(book, "window_oldest_ms"));
+        latest = std::max(latest, stamp(book, "window_latest_ms"));
+    }
+    const bool regional = field(mixed, "scope") == "korea_overseas";
+    if (regional ? korean == 0 || overseas == 0 : korean + overseas < 2) {
+        const char *region = !regional ? nullptr : korean == 0 ? "korea" : "overseas";
+        if (auto book = excluded("asset", region); !book.is_null())
+            return book;
+        return {{"kind", "market"}, {"reason", "missing_asset_book"},
+                {"action", "Select " + (region ? (korean == 0 ? string("a Korean") : string("an overseas"))
+                                               : string("another")) + " venue that lists the asset"},
+                {"evidence", locator(path + "/books")}};
+    }
+    const auto &exclusions = field(coverage, "exclusions");
+    if (!exclusions.is_object())
+        return nullptr;
+    string reason;
+    Millis most = 0;
+    for (const auto &[key, unused] : exclusions.items()) {
+        // These pairs are never routes, whatever the market does.
+        if (key == "market_scope" || key == "shared_asset_liquidity" || key == "shared_fx_alias")
+            continue;
+        if (const auto times = stamp(exclusions, key.c_str()); times > most) {
+            most = times;
+            reason = short_text(key);
+        }
+    }
+    if (reason.empty())
+        return nullptr;
+    if (reason == "no_usable_fx")
+        if (auto book = excluded("fx", nullptr); !book.is_null())
+            return book;
+    Json blocker = {{"kind", "pricing"}, {"reason", reason}, {"action", "Check route pricing / " + words(reason)},
+                    {"evidence", locator(path + "/exclusions/" + reason)}};
+    if (reason == "clock_skew" && latest > oldest && oldest > 0) {
+        blocker["observed_skew_ms"] = latest - oldest;
+        blocker["max_skew_ms"] = nonnegative_integer(mixed, "max_skew_ms");
+        blocker["action"] = "Refresh, or raise --max-skew: book times are up to " +
+                            std::to_string(latest - oldest) + " ms apart";
+    }
+    return blocker;
+}
+
 } // namespace
 
 Json desk_decision(const Json &snapshot_or_report, Millis now) {
@@ -434,6 +515,8 @@ Json desk_decision(const Json &snapshot_or_report, Millis now) {
         blocker = cost_blocker(closure, closure_path);
     if (blocker.is_null() && field(closure, "status") == "priced" && !desk_proof)
         blocker = desk_blocker(closure, closure_path);
+    if (blocker.is_null() && !filled(target) && field(marginal, "status") == "unavailable")
+        blocker = pricing_blocker(mixed);
     Json captured_blocker;
     const bool return_expired = candidate.is_object() && public_clock == std::string_view("expired");
     if (focus_freshness == "expired" || focus_freshness == "future" || focus_freshness == "unknown" || return_expired) {
@@ -465,7 +548,8 @@ Json desk_decision(const Json &snapshot_or_report, Millis now) {
     if (coverage.is_object()) {
         locators["coverage"] = locator(mixed_path + "/coverage");
         for (const auto key : {"korean_asset_books", "usable_korean_asset_books",
-                               "overseas_asset_books", "usable_overseas_asset_books", "fx_books", "usable_fx_books"})
+                               "overseas_asset_books", "usable_overseas_asset_books", "fx_books", "usable_fx_books",
+                               "assumed_taker_books"})
             if (auto count = nonnegative_integer(coverage, key); !count.is_null())
                 books[key] = std::move(count);
         if (field(mixed, "scope") == "all_venues") {

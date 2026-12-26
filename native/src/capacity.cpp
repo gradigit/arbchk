@@ -102,7 +102,7 @@ string qualify(Prepared &p, const PricingOptions &options, const string &report_
     if (identity(m.details, "quote_settlement", m.quote) != report_quote)
         return "reporting_quote_settlement";
     p.source = market_liquidity_source(input);
-    if (!taker_allowed(m))
+    if (!taker_allowed(m, options))
         return "restricted";
     if (b.transport.requested_ms == 0 && b.bids.is_null() && b.asks.is_null())
         return "missing_book";

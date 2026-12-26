@@ -1069,7 +1069,7 @@ Json rebalance_candidates(const Books &books, const std::vector<Edge> &edges, co
     return result;
 }
 
-Json coverage_report(const Books &books, const Search &search) {
+Json coverage_report(const Books &books, const PricingOptions &options, const Search &search) {
     auto rows = Json::array();
     Counts counts, qualities;
     std::map<string, Counts> by_venue;
@@ -1083,7 +1083,8 @@ Json coverage_report(const Books &books, const Search &search) {
         const auto role = asset ? "asset" : "fx";
         const auto region = korea ? "korea" : "overseas";
         const bool spot = input.market.type == "spot";
-        const bool taker = spot && taker_allowed(input.market);
+        const bool taker = spot && taker_allowed(input.market, options);
+        const std::string_view basis = spot ? taker_basis(input.market) : "unavailable";
         const auto status = !spot                                 ? "derivative_or_other"
                             : !taker && input.market.details.is_object() ? "restricted"
                             : info.quality == "usable" && !info.fee       ? "missing_fee"
@@ -1094,6 +1095,7 @@ Json coverage_report(const Books &books, const Search &search) {
         ++by_venue[input.venue][asset ? "asset_books" : "fx_books"];
         ++qualities[status];
         if (usable) {
+            counts["assumed_taker_books"] += basis == "assumed";
             ++counts[string("usable_") + key];
             ++by_venue[input.venue][asset ? "usable_asset_books" : "usable_fx_books"];
         }
@@ -1104,7 +1106,8 @@ Json coverage_report(const Books &books, const Search &search) {
                         {"quote", input.market.quote},
                         {"role", role},
                         {"region", region},
-                        {"taker_eligible_confirmed", taker},
+                        {"taker_eligible_confirmed", basis == "confirmed"},
+                        {"taker_basis", basis},
                         {"quality", status},
                         {"liquidity_source", nullable(info.source)},
                         {"requested_at_ms", input.book.transport.requested_ms > 0
@@ -1154,7 +1157,7 @@ Json coverage_report(const Books &books, const Search &search) {
                        {"conversion_limit_reached", search.omitted_conversions},
                        {"truncated", truncated}}}};
     for (const auto *key : {"korean_asset_books", "overseas_asset_books", "usable_korean_asset_books",
-                           "usable_overseas_asset_books", "fx_books", "usable_fx_books"})
+                           "usable_overseas_asset_books", "fx_books", "usable_fx_books", "assumed_taker_books"})
         coverage[key] = counts[key];
     return coverage;
 }
@@ -1282,6 +1285,6 @@ Json price_mixed_capacity(const std::vector<PriceInput> &inputs, const PricingOp
               {"split_at_target", plan_summary(target.split, budget, options, false)},
               {"standalone_positive", plan_summary(positive.single, budget, options, true)},
               {"split_positive", plan_summary(positive.split, budget, options, true)}}},
-            {"coverage", coverage_report(books, search)}};
+            {"coverage", coverage_report(books, options, search)}};
 }
 } // namespace arb
